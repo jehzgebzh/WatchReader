@@ -44,7 +44,37 @@ data class ReaderUiState(
     val actionNotice: String? = null,
     val isSearchingAltSources: Boolean = false,
     val alternativeSources: List<OnlineBookResult> = emptyList()
-)
+) {
+    /**
+     * Pure state transition when browser capture or force-read succeeds.
+     */
+    fun withRescuedContent(content: String, notice: String): ReaderUiState {
+        val clean = content.trim()
+        if (clean.isEmpty()) return withRescueFailure(errorMessage ?: "抓取正文为空，请重试或换源")
+        return copy(
+            chapterText = clean,
+            targetCharOffset = 0,
+            landing = ChapterLanding.START,
+            chapterChangeToken = chapterChangeToken + 1,
+            isLoading = false,
+            isForceLoading = false,
+            errorMessage = null,
+            actionNotice = notice
+        )
+    }
+
+    /**
+     * Pure state transition when browser capture or force-read fails/returns empty:
+     * guarantees `isLoading` and `isForceLoading` are strictly cleared so the reader never stalls.
+     */
+    fun withRescueFailure(reason: String): ReaderUiState {
+        return copy(
+            isLoading = false,
+            isForceLoading = false,
+            errorMessage = if (chapterText.isBlank()) reason.ifBlank { errorMessage ?: "本章正文为空" } else errorMessage
+        )
+    }
+}
 
 class ReaderViewModel(
     private val bookId: Long,
@@ -75,22 +105,16 @@ class ReaderViewModel(
 
     internal fun applyRescuedChapterContent(chapterIndex: Int, content: String) {
         val clean = content.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) {
+            _uiState.update { it.withRescueFailure(it.errorMessage ?: "本章正文为空，请尝试网页直看或换源") }
+            return
+        }
         val cur = _uiState.value
         if (cur.currentChapterIndex != chapterIndex) return
-        if (cur.errorMessage == null && cur.chapterText == clean) return
+        if (cur.errorMessage == null && cur.chapterText == clean && !cur.isLoading && !cur.isForceLoading) return
         bookRepository.saveProgressFireAndForget(bookId, chapterIndex, 0)
         _uiState.update {
-            it.copy(
-                chapterText = clean,
-                targetCharOffset = 0,
-                landing = ChapterLanding.START,
-                chapterChangeToken = it.chapterChangeToken + 1,
-                isLoading = false,
-                isForceLoading = false,
-                errorMessage = null,
-                actionNotice = "已从网页抓取并自动刷新本章正文"
-            )
+            it.withRescuedContent(clean, "已从网页抓取并自动刷新本章正文")
         }
     }
 
@@ -291,7 +315,7 @@ class ReaderViewModel(
     fun reloadFromCacheIfRescued() {
         val state = _uiState.value
         val book = state.book ?: return
-        if (!book.isOnlineBook || state.isLoading) return
+        if (!book.isOnlineBook) return
         if (!isCheckingRescuedCache.compareAndSet(false, true)) return
         val idx = state.currentChapterIndex
         viewModelScope.launch {
@@ -299,7 +323,13 @@ class ReaderViewModel(
                 val hasCache = withContext(Dispatchers.IO) {
                     bookRepository.isOnlineChapterCached(book.id, idx)
                 }
-                if (!hasCache) return@launch
+                if (!hasCache) {
+                    // Browser capture failed or user exited without saving: guarantee no residual loading spinner!
+                    if (_uiState.value.isForceLoading || (_uiState.value.isLoading && _uiState.value.errorMessage != null)) {
+                        _uiState.update { it.withRescueFailure(it.errorMessage ?: "未抓取到正文，请重试或换源") }
+                    }
+                    return@launch
+                }
                 val chapter = _uiState.value.chapters.getOrNull(idx)
                     ?: bookRepository.getChapterAtIndex(book.id, idx)
                     ?: return@launch
@@ -307,6 +337,13 @@ class ReaderViewModel(
                     .onSuccess { fresh ->
                         if (fresh.isNotBlank()) {
                             applyRescuedChapterContent(idx, fresh)
+                        } else {
+                            _uiState.update { it.withRescueFailure(it.errorMessage ?: "未抓取到正文，请重试或换源") }
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.withRescueFailure(err.message ?: it.errorMessage ?: "读取缓存正文失败")
                         }
                     }
             } finally {

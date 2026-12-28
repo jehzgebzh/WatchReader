@@ -6,6 +6,7 @@ import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.repo.ChapterRescueBus
 import com.watchreader.data.repo.RescuedChapterEvent
 import com.watchreader.ui.navigation.WatchBackStackEntry
+import com.watchreader.ui.reader.ReaderUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -342,5 +344,132 @@ class Android7CompatAndPerfTest {
             assertEquals(1, vm.receivedCount.get())
         }
         assertEquals(0, ChapterRescueBus.activeSubscriberCount)
+    }
+
+    @Test
+    fun android7LowSpec_browserCaptureFailureNeverLeavesStuckLoadingState() {
+        val android7LowRam = WatchPerfProfile.resolveProfile(sdkInt = 24, isLowRamDevice = true, totalMemMb = 512L)
+        WatchPerfProfile.overrideForTest(android7LowRam)
+
+        // 1. Blank/whitespace capture failures MUST be rejected by ChapterRescueBus without emitting
+        assertFalse(ChapterRescueBus.publish(bookId = 77L, chapterIndex = 2, content = ""))
+        assertFalse(ChapterRescueBus.publish(bookId = 77L, chapterIndex = 2, content = "   \n\t  "))
+
+        // 2. If Reader was showing an empty-body error or force-loading spinner when browser capture fails,
+        //    transitioning with failure or blank content must ALWAYS clear isLoading & isForceLoading!
+        val stuckLoadingState = ReaderUiState(
+            currentChapterIndex = 2,
+            currentChapterTitle = "第3章 暗夜突围",
+            chapterText = "",
+            isLoading = true,
+            isForceLoading = true,
+            errorMessage = null
+        )
+        val afterBlankRescue = stuckLoadingState.withRescuedContent("   ", "已更新")
+        assertFalse("isLoading must be cleared on blank capture", afterBlankRescue.isLoading)
+        assertFalse("isForceLoading must be cleared on blank capture", afterBlankRescue.isForceLoading)
+        assertTrue("Actionable error message must remain visible", !afterBlankRescue.errorMessage.isNullOrBlank())
+
+        val afterNetworkFail = stuckLoadingState.withRescueFailure("当前页面未检测到可读正文（需登录）")
+        assertFalse("isLoading must never linger after browser capture failure", afterNetworkFail.isLoading)
+        assertFalse("isForceLoading must never linger after browser capture failure", afterNetworkFail.isForceLoading)
+        assertEquals("当前页面未检测到可读正文（需登录）", afterNetworkFail.errorMessage)
+
+        // 3. If Reader already had readable text and user tried browser re-capture that failed,
+        //    existing chapter text stays intact AND loading flags stay false!
+        val existingReadable = ReaderUiState(
+            currentChapterIndex = 2,
+            currentChapterTitle = "第3章 暗夜突围",
+            chapterText = "原有章节正文内容",
+            isLoading = false,
+            isForceLoading = true,
+            errorMessage = null
+        )
+        val preserved = existingReadable.withRescueFailure("网络超时")
+        assertFalse(preserved.isLoading)
+        assertFalse(preserved.isForceLoading)
+        assertEquals("原有章节正文内容", preserved.chapterText)
+        assertEquals(null, preserved.errorMessage)
+
+        // 4. Subsequent valid capture succeeds cleanly: clears error, increments token, zero loading flags
+        val recovered = afterNetworkFail.withRescuedContent("浏览器抓回的完整正文。", "已从网页抓取并自动刷新本章正文")
+        assertFalse(recovered.isLoading)
+        assertFalse(recovered.isForceLoading)
+        assertEquals(null, recovered.errorMessage)
+        assertEquals("浏览器抓回的完整正文。", recovered.chapterText)
+        assertEquals(afterNetworkFail.chapterChangeToken + 1, recovered.chapterChangeToken)
+    }
+
+    @Test
+    fun android7LowSpec_captureTimeoutRecoversAndAllowsCleanRetry() = runBlocking {
+        val android7LowRam = WatchPerfProfile.resolveProfile(sdkInt = 24, isLowRamDevice = true, totalMemMb = 512L)
+        WatchPerfProfile.overrideForTest(android7LowRam)
+
+        var isExtracting = false
+        var readerState = ReaderUiState(
+            currentChapterIndex = 4,
+            currentChapterTitle = "第5章 破局",
+            chapterText = "",
+            isLoading = false,
+            isForceLoading = false,
+            errorMessage = "本章正文为空"
+        )
+
+        // Attempt 1: WebView JS hangs indefinitely -> timeout guard triggers -> finally resets isExtracting
+        isExtracting = true
+        val t0 = System.nanoTime()
+        try {
+            val renderedHtml = withTimeoutOrNull(120L) {
+                delay(10_000L) // simulated frozen Android 7 WebView JS thread
+                "<html>never</html>"
+            }.orEmpty()
+            assertEquals("Frozen WebView must time out cleanly to empty string", "", renderedHtml)
+            readerState = readerState.withRescueFailure("抓取超时，请重试或换源")
+        } finally {
+            isExtracting = false
+        }
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertFalse("isExtracting must be released immediately after timeout", isExtracting)
+        assertTrue("Timeout guard must abort promptly without hanging (took ${elapsedMs}ms)", elapsedMs < 1_000L)
+        assertFalse("Reader isLoading must be false after timeout", readerState.isLoading)
+        assertFalse("Reader isForceLoading must be false after timeout", readerState.isForceLoading)
+        assertEquals("抓取超时，请重试或换源", readerState.errorMessage)
+
+        // Attempt 2 (Immediate Retry): succeeds and updates ReaderUiState cleanly via ChapterRescueBus
+        val received = CompletableDeferred<RescuedChapterEvent>()
+        val collector = launch {
+            ChapterRescueBus.events.collect { ev ->
+                if (ev.bookId == 88L && ev.chapterIndex == 4 && !received.isCompleted) {
+                    received.complete(ev)
+                }
+            }
+        }
+        kotlinx.coroutines.yield()
+
+        isExtracting = true
+        try {
+            val retryHtml = withTimeoutOrNull(120L) {
+                "<html><body><div id='BookText'><p>超时重试后成功抓回完整正文。</p></div></body></html>"
+            }.orEmpty()
+            val rescued = com.watchreader.engine.web.WebBookExtractor.extractDeepChapterContent(
+                retryHtml,
+                "https://novel.test/c5",
+                aggressive = true
+            )
+            assertTrue(ChapterRescueBus.publish(bookId = 88L, chapterIndex = 4, content = rescued))
+            val ev = withTimeout(1_000L) { received.await() }
+            readerState = readerState.withRescuedContent(ev.content, "已从网页抓取并自动刷新本章正文")
+        } finally {
+            isExtracting = false
+            collector.cancel()
+        }
+
+        assertFalse(isExtracting)
+        assertFalse(readerState.isLoading)
+        assertFalse(readerState.isForceLoading)
+        assertEquals(null, readerState.errorMessage)
+        assertTrue(readerState.chapterText.contains("超时重试后成功抓回完整正文"))
+        assertEquals(1, readerState.chapterChangeToken)
     }
 }

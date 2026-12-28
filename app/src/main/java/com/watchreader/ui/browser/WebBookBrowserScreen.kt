@@ -96,6 +96,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -440,49 +441,57 @@ fun WebBookBrowserScreen(
         activeOverlay = BrowserOverlay.NONE
         isExtracting = true
         scope.launch {
-            runCatching {
-                val targetUrl = overrideUrl?.takeIf { it.isNotBlank() }
-                    ?: webViewRef.value?.url?.takeIf { it.isNotBlank() }
-                    ?: currentUrl
+            try {
+                runCatching {
+                    val targetUrl = overrideUrl?.takeIf { it.isNotBlank() }
+                        ?: webViewRef.value?.url?.takeIf { it.isNotBlank() }
+                        ?: currentUrl
 
-                // Absorb fresh WebView cookies back into SourceCookieStore so subsequent chapters stay logged in
-                if (sourceId > 0L && targetUrl.startsWith("http", ignoreCase = true)) {
-                    val freshCookie = runCatching { CookieManager.getInstance().getCookie(targetUrl).orEmpty() }.getOrDefault("")
-                    if (freshCookie.isNotBlank()) {
-                        val existingHeaders = com.watchreader.engine.source.SourceCookieStore
-                            .getCredentials(sourceId)?.customHeaders.orEmpty()
-                        com.watchreader.engine.source.SourceCookieStore.saveLoginCredentials(
-                            sourceId = sourceId,
-                            urlOrDomain = targetUrl,
-                            cookieHeader = freshCookie,
-                            customHeaders = existingHeaders
-                        )
+                    // Absorb fresh WebView cookies back into SourceCookieStore so subsequent chapters stay logged in
+                    if (sourceId > 0L && targetUrl.startsWith("http", ignoreCase = true)) {
+                        val freshCookie = runCatching { CookieManager.getInstance().getCookie(targetUrl).orEmpty() }.getOrDefault("")
+                        if (freshCookie.isNotBlank()) {
+                            val existingHeaders = com.watchreader.engine.source.SourceCookieStore
+                                .getCredentials(sourceId)?.customHeaders.orEmpty()
+                            com.watchreader.engine.source.SourceCookieStore.saveLoginCredentials(
+                                sourceId = sourceId,
+                                urlOrDomain = targetUrl,
+                                cookieHeader = freshCookie,
+                                customHeaders = existingHeaders
+                            )
+                        }
                     }
-                }
 
-                val renderedHtml = if (webViewRef.value != null) captureRenderedHtml() else ""
-                val extracted = withContext(Dispatchers.IO) {
-                    val fromDom = if (renderedHtml.length > 40) {
-                        WebBookExtractor.extractDeepChapterContent(renderedHtml, targetUrl, aggressive = true)
+                    // 4s timeout protects Android 7 low-spec WebView from hanging forever in "抓取中..."
+                    val renderedHtml = if (webViewRef.value != null) {
+                        withTimeoutOrNull(4_000L) { captureRenderedHtml() }.orEmpty()
                     } else {
                         ""
                     }
-                    if (fromDom.isNotBlank()) {
-                        fromDom
-                    } else {
-                        val resp = SourceHttpClient.getText(targetUrl)
-                        WebBookExtractor.extractDeepChapterContent(resp.bodyText, resp.finalUrl.ifBlank { targetUrl }, aggressive = true)
+                    val extracted = withContext(Dispatchers.IO) {
+                        val fromDom = if (renderedHtml.length > 40) {
+                            WebBookExtractor.extractDeepChapterContent(renderedHtml, targetUrl, aggressive = true)
+                        } else {
+                            ""
+                        }
+                        if (fromDom.isNotBlank()) {
+                            fromDom
+                        } else {
+                            val resp = SourceHttpClient.getText(targetUrl)
+                            WebBookExtractor.extractDeepChapterContent(resp.bodyText, resp.finalUrl.ifBlank { targetUrl }, aggressive = true)
+                        }
                     }
+                    if (extracted.isBlank()) {
+                        throw IllegalStateException("当前页面未检测到可读正文（若需登录请先完成登录后再点抓取）")
+                    }
+                    bookRepository.saveManualOnlineChapterContent(attachBookId, attachChapterIndex, extracted)
+                    onBack()
+                }.onFailure { err ->
+                    showToast(err.message ?: "抓取回阅读器失败", danger = true)
                 }
-                if (extracted.isBlank()) {
-                    throw IllegalStateException("当前页面未检测到可读正文（若需登录请先完成登录后再点抓取）")
-                }
-                bookRepository.saveManualOnlineChapterContent(attachBookId, attachChapterIndex, extracted)
-                onBack()
-            }.onFailure { err ->
-                showToast(err.message ?: "抓取回阅读器失败", danger = true)
+            } finally {
+                isExtracting = false
             }
-            isExtracting = false
         }
     }
 

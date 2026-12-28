@@ -49,8 +49,14 @@ object ChapterRescueBus {
     internal val activeSubscriberCount: Int
         get() = _events.subscriptionCount.value
 
-    fun publish(bookId: Long, chapterIndex: Int, content: String) {
-        _events.tryEmit(RescuedChapterEvent(bookId, chapterIndex, content))
+    /**
+     * Publishes rescued non-blank chapter content. Blank/failed captures are strictly rejected
+     * so ReaderViewModel never wipes its actionable error state or enters an empty loading state.
+     */
+    fun publish(bookId: Long, chapterIndex: Int, content: String): Boolean {
+        val clean = content.trim()
+        if (clean.isEmpty()) return false
+        return _events.tryEmit(RescuedChapterEvent(bookId, chapterIndex, clean))
     }
 }
 
