@@ -52,6 +52,7 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.source.BundledLegadoPack
 import com.watchreader.engine.source.GoNovelSourceCatalog
 import com.watchreader.engine.source.SourceType
 import com.watchreader.server.LanAddressResolver
@@ -284,6 +285,20 @@ fun SourceManagerScreen(
                             scope.launch {
                                 val cnt = sourceRepository.restoreGoNovelSources()
                                 feedbackBanner = "已载入并启用 $cnt 个 go-novel-dl 书源（首批 ${GoNovelSourceCatalog.entries.size}/${GoNovelSourceCatalog.UPSTREAM_TOTAL}）"
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "补全预置 Legado 书源（${BundledLegadoPack.EXPECTED_COUNT} 个）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                val cnt = sourceRepository.restoreBundledLegadoSources()
+                                feedbackBanner = if (cnt > 0) {
+                                    "已补入 $cnt 个预置 Legado 书源（默认停用，可按需启用）"
+                                } else {
+                                    "预置 Legado 书源已齐全（默认停用，可按需启用）"
+                                }
                             }
                         }
                     )

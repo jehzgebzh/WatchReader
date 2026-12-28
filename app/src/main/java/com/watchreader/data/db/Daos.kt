@@ -98,8 +98,14 @@ interface BookSourceDao {
     @Query("SELECT * FROM book_sources WHERE baseUrl = :baseUrl AND type = :type LIMIT 1")
     suspend fun findByBaseUrlAndType(baseUrl: String, type: String): BookSourceEntity?
 
+    @Query("SELECT baseUrl FROM book_sources WHERE type = :type")
+    suspend fun getSourceBaseUrlsByType(type: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSource(source: BookSourceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSources(sources: List<BookSourceEntity>): List<Long>
 
     @Query("UPDATE book_sources SET enabled = :enabled WHERE id = :sourceId")
     suspend fun setSourceEnabled(sourceId: Long, enabled: Boolean)

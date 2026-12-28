@@ -23,6 +23,7 @@
 - **Wi-Fi 无线助手与链接备忘**：扫码支持无线传书、PDF 自动转 TXT/EPUB、文件逐本询问入架、书源管理、网页转书、手机备忘录批量解析导入「链接备忘」页（纯展示复制不跳转），带跨网段/蓝牙代理检测与 Wi-Fi 保活锁。
 - **多源搜书、浏览器与无 WebView 兜底**：兼容导入网站/下载站/Legado/OPDS/WebDAV；搜书浏览器采用左下角可校准悬浮菜单、历史记录与严格仅允许 TXT/EPUB 下载，缺少系统 WebView 时支持主动引导安装并自动提供纯 HTTP 极速抓书模式。
 - **go-novel-dl 原生书源（首批 6 个）**：内置 Kotlin 纯 HTTP 解析器，启动时自动加入「3A电子书、笔趣阁·345、笔趣阁·biquge5、笔趣阁·fsshu、轻之文库、书海阁」，不依赖 Legado 规则或 WebView。[适配范围](docs/GO_NOVEL_SOURCES.md)
+- **预置 Legado 书源包（670 个）**：内置 v2.2.2 的 Rhino 脚本引擎配套书源包，首次启动自动写入书源库并默认停用，避免一次聚合搜索同时请求数百个站点；在书源管理中可按需启用，也可一键补全。[说明](docs/PRESET_LEGADO_PACK.md)
 - **线上自主更新体系**：电脑端统一正式签名 + 三项强制自检发包（[tools/release-publisher/publish_release.ps1](tools/release-publisher/publish_release.ps1)），手表端自主拉取 `latest.json` 并执行文件大小、SHA-256、包名、版本号与同证书签名三重复验，支持三层 APK 安装器。
 
 ## 构建与正式签名打包
