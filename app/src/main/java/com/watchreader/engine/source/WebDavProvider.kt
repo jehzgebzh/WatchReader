@@ -83,9 +83,13 @@ class WebDavProvider : OnlineBookProvider {
                 downloadUrl = resolvedUrl,
                 downloadFormat = ext
             )
-            if (SearchResultFilter.matchesFilter(item.title, item.author, keyword, filterMode) ||
-                decodedName.contains(keyword.trim(), ignoreCase = true)
-            ) {
+            val matched = if (filterMode == SearchFilterMode.AUTHOR) {
+                SearchResultFilter.matchesFilter(item.title, item.author, keyword, filterMode)
+            } else {
+                SearchResultFilter.matchesFilter(item.title, item.author, keyword, filterMode) ||
+                    decodedName.contains(keyword.trim(), ignoreCase = true)
+            }
+            if (matched) {
                 results.add(item)
             }
         }

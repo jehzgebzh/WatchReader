@@ -128,11 +128,15 @@ class LegadoWebServiceProvider : OnlineBookProvider {
                 lastChapter = latest.ifBlank { "手机 Legado 书架" }
             )
 
-            val matched = showAllShelf ||
-                SearchResultFilter.matchesFilter(item.title, item.author, cleanKw, filterMode) ||
-                (filterMode == SearchFilterMode.SIMILAR_CONTENT &&
-                    SimilarBookMatcher.queryContentSimilarity(cleanKw, item).first >= 0.22f) ||
-                intro.contains(cleanKw, ignoreCase = true)
+            val matched = if (filterMode == SearchFilterMode.AUTHOR) {
+                SearchResultFilter.matchesFilter(item.title, item.author, cleanKw, filterMode)
+            } else {
+                showAllShelf ||
+                    SearchResultFilter.matchesFilter(item.title, item.author, cleanKw, filterMode) ||
+                    (filterMode == SearchFilterMode.SIMILAR_CONTENT &&
+                        SimilarBookMatcher.queryContentSimilarity(cleanKw, item).first >= 0.22f) ||
+                    intro.contains(cleanKw, ignoreCase = true)
+            }
 
             if (matched) {
                 results.add(item)

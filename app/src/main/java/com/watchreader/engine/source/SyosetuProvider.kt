@@ -43,10 +43,15 @@ class SyosetuProvider : OnlineBookProvider {
         if (resp.code !in 200..299) {
             throw IllegalStateException("HTTP ${resp.code}")
         }
-        return parseSearchJson(resp.bodyText, source)
+        return parseSearchJson(resp.bodyText, source, clean, filterMode)
     }
 
-    internal fun parseSearchJson(jsonText: String, source: BookSourceEntity): List<OnlineBookResult> {
+    internal fun parseSearchJson(
+        jsonText: String,
+        source: BookSourceEntity,
+        keyword: String = "",
+        filterMode: SearchFilterMode = SearchFilterMode.ALL
+    ): List<OnlineBookResult> {
         val arr = runCatching { JsonParser.parseString(jsonText.trim()).asJsonArray }.getOrNull()
             ?: return emptyList()
         val results = mutableListOf<OnlineBookResult>()
@@ -60,6 +65,11 @@ class SyosetuProvider : OnlineBookProvider {
 
             val writer = obj.get("writer")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
                 .ifBlank { "Syosetu" }
+            if (filterMode == SearchFilterMode.AUTHOR && keyword.isNotBlank() &&
+                !SearchResultFilter.matchesAuthorExact(writer, keyword)
+            ) {
+                continue
+            }
             val story = obj.get("story")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
             val episodes = obj.get("general_all_no")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
 

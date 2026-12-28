@@ -360,7 +360,7 @@ object SimilarBookMatcher {
                     cReason to cSim
                 }
                 SearchFilterMode.AUTHOR -> {
-                    if (normAuthor.contains(normalizeText(keyword))) "作者命中" to 1f
+                    if (SearchResultFilter.matchesAuthorExact(item.author, keyword)) "作者精确命中" to 1f
                     else "关联作者" to 0.5f
                 }
                 SearchFilterMode.TITLE, SearchFilterMode.ALL -> {

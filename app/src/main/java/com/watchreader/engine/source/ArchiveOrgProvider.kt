@@ -40,10 +40,15 @@ class ArchiveOrgProvider : OnlineBookProvider {
         if (resp.code !in 200..299) {
             throw IllegalStateException("HTTP ${resp.code}")
         }
-        return parseSearchJson(resp.bodyText, source)
+        return parseSearchJson(resp.bodyText, source, clean, filterMode)
     }
 
-    internal fun parseSearchJson(jsonText: String, source: BookSourceEntity): List<OnlineBookResult> {
+    internal fun parseSearchJson(
+        jsonText: String,
+        source: BookSourceEntity,
+        keyword: String = "",
+        filterMode: SearchFilterMode = SearchFilterMode.ALL
+    ): List<OnlineBookResult> {
         val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull()
             ?: return emptyList()
         val docs = root.getAsJsonObject("response")?.getAsJsonArray("docs") ?: return emptyList()
@@ -56,6 +61,11 @@ class ArchiveOrgProvider : OnlineBookProvider {
             if (id.isBlank() || title.isBlank()) continue
 
             val author = readStringOrFirst(obj.get("creator")).ifBlank { "公开馆藏" }
+            if (filterMode == SearchFilterMode.AUTHOR && keyword.isNotBlank() &&
+                !SearchResultFilter.matchesAuthorExact(author, keyword)
+            ) {
+                continue
+            }
             val formats = readStringList(obj.get("format"))
             val hasEpub = formats.any { it.contains("epub", ignoreCase = true) }
             val fmt = if (hasEpub) "EPUB" else "TXT"

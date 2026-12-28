@@ -43,10 +43,15 @@ class OpenLibraryProvider : OnlineBookProvider {
         if (resp.code !in 200..299) {
             throw IllegalStateException("HTTP ${resp.code}")
         }
-        return parseSearchJson(resp.bodyText, source)
+        return parseSearchJson(resp.bodyText, source, clean, filterMode)
     }
 
-    internal fun parseSearchJson(jsonText: String, source: BookSourceEntity): List<OnlineBookResult> {
+    internal fun parseSearchJson(
+        jsonText: String,
+        source: BookSourceEntity,
+        keyword: String = "",
+        filterMode: SearchFilterMode = SearchFilterMode.ALL
+    ): List<OnlineBookResult> {
         val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull()
             ?: return emptyList()
         val docs = root.getAsJsonArray("docs") ?: return emptyList()
@@ -68,6 +73,11 @@ class OpenLibraryProvider : OnlineBookProvider {
                 .take(2)
                 .joinToString(" / ")
                 .ifBlank { "Open Library" }
+            if (filterMode == SearchFilterMode.AUTHOR && keyword.isNotBlank() &&
+                !SearchResultFilter.matchesAuthorExact(author, keyword)
+            ) {
+                continue
+            }
             val workKey = obj.get("key")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 
             results.add(

@@ -82,7 +82,7 @@ class OpdsProvider : OnlineBookProvider {
         )
         // Helpful fallback for Project Gutenberg: Chinese classics in Gutenberg are often indexed in
         // Traditional Chinese (e.g. 三國志演義 instead of 三国演义), so try full traditional and 2-char stem.
-        if (results.isEmpty() && config.searchUrlTemplate.isNotBlank()) {
+        if (results.isEmpty() && config.searchUrlTemplate.isNotBlank() && filterMode != SearchFilterMode.AUTHOR) {
             val cleanKw = keyword.trim()
             val fallbackQueries = linkedSetOf<String>()
             toTraditionalChineseHint(cleanKw)?.let { if (it != cleanKw) fallbackQueries.add(it) }

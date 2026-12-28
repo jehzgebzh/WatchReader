@@ -86,7 +86,9 @@ class GenericWebsiteProvider : OnlineBookProvider {
             // Skip common non-book navigation links unless direct TXT/EPUB download
             if (downloadExt.isEmpty() && isLikelyNavLink(rawTitle, absUrl)) continue
 
-            if (!listAll && !SearchResultFilter.matchesFilter(rawTitle, source.name, keyword, filterMode, serverFiltered = serverSearched && results.size < 18)) {
+            val extractedAuthor = if (downloadExt.isNotEmpty()) "直连下载 ($downloadExt)" else "自定义网站"
+            val matchAuthorArg = if (filterMode == SearchFilterMode.AUTHOR) extractedAuthor else source.name
+            if (!listAll && !SearchResultFilter.matchesFilter(rawTitle, matchAuthorArg, keyword, filterMode, serverFiltered = serverSearched && results.size < 18)) {
                 continue
             }
 
@@ -113,7 +115,7 @@ class GenericWebsiteProvider : OnlineBookProvider {
         }
 
         // If the target page itself is a readable article/TOC page with no matching sub-links
-        if (results.isEmpty() && (listAll || doc.title().contains(keyword, ignoreCase = true))) {
+        if (results.isEmpty() && filterMode != SearchFilterMode.AUTHOR && (listAll || doc.title().contains(keyword, ignoreCase = true))) {
             val pageTitle = doc.title().trim().ifBlank { source.name }
             results.add(
                 OnlineBookResult(
