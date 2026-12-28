@@ -15,6 +15,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -106,6 +107,7 @@ fun WatchReaderNavHost(
     readerPreferences: ReaderPreferences
 ) {
     var nextEntryId by remember { mutableLongStateOf(2L) }
+    var savedHomePageIndex by remember { mutableIntStateOf(0) }
     val backStack = remember {
         mutableStateListOf(WatchBackStackEntry(id = 1L, route = WatchRoute.Home))
     }
@@ -213,6 +215,8 @@ fun WatchReaderNavHost(
                         bookRepository = bookRepository,
                         sourceRepository = sourceRepository,
                         readerPreferences = readerPreferences,
+                        initialPageIndex = savedHomePageIndex,
+                        onActivePageChanged = { savedHomePageIndex = it },
                         onOpenBookshelf = { navigate(WatchRoute.Bookshelf) },
                         onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
                         onOpenOnlineSearch = { navigate(WatchRoute.OnlineSearch) },

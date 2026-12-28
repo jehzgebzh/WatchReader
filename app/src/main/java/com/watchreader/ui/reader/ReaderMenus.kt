@@ -78,10 +78,12 @@ fun ReaderQuickMenuOverlay(
     val latestSpeed by rememberUpdatedState(crownScrollSpeed)
 
     LaunchedEffect(scrollState) {
-        CrownEventBus.events.collect { raw ->
-            val delta = if (latestInvert) -raw.deltaPixels else raw.deltaPixels
-            scrollState.dispatchRawDelta(delta * latestSpeed)
-        }
+        CrownEventBus.collectCoalescedScrollDeltas(
+            transform = { raw ->
+                (if (latestInvert) -raw.deltaPixels else raw.deltaPixels) * latestSpeed
+            },
+            onFrameDelta = { delta -> scrollState.dispatchRawDelta(delta) }
+        )
     }
 
     Box(
@@ -249,10 +251,12 @@ fun ReaderTocOverlay(
     }
 
     LaunchedEffect(listState) {
-        CrownEventBus.events.collect { raw ->
-            val delta = if (latestInvert) -raw.deltaPixels else raw.deltaPixels
-            listState.dispatchRawDelta(delta * latestSpeed)
-        }
+        CrownEventBus.collectCoalescedScrollDeltas(
+            transform = { raw ->
+                (if (latestInvert) -raw.deltaPixels else raw.deltaPixels) * latestSpeed
+            },
+            onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
+        )
     }
 
     Column(
@@ -345,10 +349,12 @@ fun ReaderSettingsOverlay(
     val latestSettings by rememberUpdatedState(settings)
 
     LaunchedEffect(scrollState) {
-        CrownEventBus.events.collect { raw ->
-            val delta = latestSettings.applyCrownDirection(raw.deltaPixels)
-            scrollState.dispatchRawDelta(delta * latestSettings.crownScrollSpeed)
-        }
+        CrownEventBus.collectCoalescedScrollDeltas(
+            transform = { raw ->
+                latestSettings.applyCrownDirection(raw.deltaPixels) * latestSettings.crownScrollSpeed
+            },
+            onFrameDelta = { delta -> scrollState.dispatchRawDelta(delta) }
+        )
     }
 
     Column(
@@ -556,11 +562,13 @@ fun ScrollSensitivityOverlay(
 
     // Crown directly drives the live preview box so user feels speed changes immediately
     LaunchedEffect(previewScroll) {
-        CrownEventBus.events.collect { raw ->
-            val s = latestSettings
-            val directed = s.applyCrownDirection(raw.deltaPixels)
-            previewScroll.dispatchRawDelta(directed * s.crownScrollSpeed)
-        }
+        CrownEventBus.collectCoalescedScrollDeltas(
+            transform = { raw ->
+                val s = latestSettings
+                s.applyCrownDirection(raw.deltaPixels) * s.crownScrollSpeed
+            },
+            onFrameDelta = { delta -> previewScroll.dispatchRawDelta(delta) }
+        )
     }
 
     Column(
@@ -680,10 +688,12 @@ fun ReaderSwitchSourceOverlay(
     val latestSpeed by rememberUpdatedState(crownScrollSpeed)
 
     LaunchedEffect(listState) {
-        CrownEventBus.events.collect { raw ->
-            val delta = if (latestInvert) -raw.deltaPixels else raw.deltaPixels
-            listState.dispatchRawDelta(delta * latestSpeed.coerceIn(4f, 24f))
-        }
+        CrownEventBus.collectCoalescedScrollDeltas(
+            transform = { raw ->
+                (if (latestInvert) -raw.deltaPixels else raw.deltaPixels) * latestSpeed.coerceIn(4f, 24f)
+            },
+            onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
+        )
     }
 
     Column(

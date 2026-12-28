@@ -2,18 +2,9 @@ package com.watchreader.ui.reader
 
 import android.content.Context
 import android.os.BatteryManager
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,9 +45,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -83,7 +72,6 @@ import com.watchreader.engine.crown.CrownPageAction
 import com.watchreader.engine.crown.CrownTurnAccumulator
 import com.watchreader.engine.crown.CrownTurnConfig
 import com.watchreader.engine.crown.HardwareKeyAction
-import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.layout.PageSplitter
 import com.watchreader.engine.layout.ReaderPage
 import com.watchreader.engine.layout.ScrollParagraph
@@ -154,7 +142,7 @@ fun ReaderScreen(
     // Anchor char offset synced cleanly across PAGE_TURN <-> SCROLL switches
     var modeSwitchAnchorOffset by remember { mutableIntStateOf(-1) }
     val crownProgressState = remember { mutableFloatStateOf(0f) }
-    val swipeOffsetState = remember { mutableFloatStateOf(0f) }
+    val bookTurnController = rememberBookPageTurnController()
 
     val scrollListState = rememberLazyListState()
 
@@ -340,7 +328,6 @@ fun ReaderScreen(
         }
     }
 
-    val swipeThresholdPx = with(density) { 28.dp.toPx() }
     val leftEdgeGuardPx = with(density) { shapeSpec.leftSwipeEdgeGuardDp.toPx() }
 
     Box(
@@ -582,7 +569,9 @@ fun ReaderScreen(
 
                             val pages = paginatedPages ?: listOf(fallbackPreviewPage)
                             val safePageIdx = currentPageIndex.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
-                            val currentPage = pages[safePageIdx]
+                            val totalCh = maxOf(uiState.chapters.size, uiState.totalChaptersCount)
+                            val hasNextChapter = uiState.currentChapterIndex + 1 < totalCh
+                            val hasPrevChapter = uiState.currentChapterIndex > 0
 
                             // Mid-chapter reinforcement preload when user passes 60% of current chapter
                             LaunchedEffect(safePageIdx, pages.size, uiState.currentChapterIndex) {
@@ -595,114 +584,68 @@ fun ReaderScreen(
                                 }
                             }
 
-                            pageCallbacks.onNext = {
-                                if (!isPaginating) {
-                                    if (safePageIdx + 1 < pages.size) {
-                                        val next = safePageIdx + 1
-                                        currentPageIndex = next
-                                        currentCharOffsetRef[0] = pages[next].startCharOffset
-                                        viewModel.saveProgress(uiState.currentChapterIndex, currentCharOffsetRef[0])
-                                    } else {
-                                        viewModel.nextChapter()
-                                    }
-                                }
-                            }
-                            pageCallbacks.onPrev = {
-                                if (!isPaginating) {
-                                    if (safePageIdx - 1 >= 0) {
-                                        val prev = safePageIdx - 1
-                                        currentPageIndex = prev
-                                        currentCharOffsetRef[0] = pages[prev].startCharOffset
-                                        viewModel.saveProgress(uiState.currentChapterIndex, currentCharOffsetRef[0])
-                                    } else {
-                                        viewModel.prevChapter(landAtEnd = true)
-                                    }
-                                }
-                            }
+                            val latestPages by rememberUpdatedState(pages)
+                            val latestIsPaginating by rememberUpdatedState(isPaginating)
+                            val latestHasNextCh by rememberUpdatedState(hasNextChapter)
+                            val latestHasPrevCh by rememberUpdatedState(hasPrevChapter)
 
-                            // Stable pointerInput keys (zero coroutine teardown/recreation on page flip!)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .pointerInput(swipeThresholdPx, leftEdgeGuardPx) {
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            // Leave left edge unconsumed so NavHost smoothly handles edge-swipe exit.
-                                            if (down.position.x < leftEdgeGuardPx) {
-                                                return@awaitEachGesture
-                                            }
-                                            var totalDragX = 0f
-                                            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                                                change.consume()
-                                                totalDragX = over
-                                                swipeOffsetState.floatValue =
-                                                    (totalDragX * 0.25f).coerceIn(-30f, 30f)
-                                            }
-                                            if (drag != null) {
-                                                val completed = horizontalDrag(drag.id) { change ->
-                                                    val dx = change.positionChange().x
-                                                    if (dx != 0f) {
-                                                        change.consume()
-                                                        totalDragX += dx
-                                                        swipeOffsetState.floatValue =
-                                                            (totalDragX * 0.25f).coerceIn(-30f, 30f)
-                                                    }
-                                                }
-                                                val delta = totalDragX
-                                                swipeOffsetState.floatValue = 0f
-                                                if (completed) {
-                                                    when {
-                                                        delta <= -swipeThresholdPx -> pageCallbacks.onNext()
-                                                        delta >= swipeThresholdPx -> pageCallbacks.onPrev()
-                                                    }
-                                                }
-                                            } else {
-                                                swipeOffsetState.floatValue = 0f
-                                            }
+                            bookTurnController.bindCallbacks(
+                                canNext = {
+                                    val pList = latestPages
+                                    val idx = currentPageIndex.coerceIn(0, pList.lastIndex.coerceAtLeast(0))
+                                    !latestIsPaginating && (idx + 1 < pList.size || latestHasNextCh)
+                                },
+                                canPrev = {
+                                    val pList = latestPages
+                                    val idx = currentPageIndex.coerceIn(0, pList.lastIndex.coerceAtLeast(0))
+                                    !latestIsPaginating && (idx - 1 >= 0 || latestHasPrevCh)
+                                },
+                                commitNext = {
+                                    if (!latestIsPaginating) {
+                                        val pList = latestPages
+                                        val idx = currentPageIndex.coerceIn(0, pList.lastIndex.coerceAtLeast(0))
+                                        if (idx + 1 < pList.size) {
+                                            val next = idx + 1
+                                            currentPageIndex = next
+                                            currentCharOffsetRef[0] = pList[next].startCharOffset
+                                            viewModel.saveProgress(latestUiState.currentChapterIndex, currentCharOffsetRef[0])
+                                        } else if (latestHasNextCh) {
+                                            viewModel.nextChapter()
                                         }
                                     }
-                                    .pointerInput(Unit) {
-                                        detectTapGestures { offset ->
-                                            val ratioX = offset.x / size.width.toFloat().coerceAtLeast(1f)
-                                            when {
-                                                !latestSettings.tapPageTurnEnabled -> {
-                                                    activeOverlay = ReaderOverlay.QUICK_MENU
-                                                }
-                                                ratioX < 0.26f -> pageCallbacks.onPrev()
-                                                ratioX > 0.74f -> pageCallbacks.onNext()
-                                                else -> activeOverlay = ReaderOverlay.QUICK_MENU
-                                            }
+                                },
+                                commitPrev = {
+                                    if (!latestIsPaginating) {
+                                        val pList = latestPages
+                                        val idx = currentPageIndex.coerceIn(0, pList.lastIndex.coerceAtLeast(0))
+                                        if (idx - 1 >= 0) {
+                                            val prev = idx - 1
+                                            currentPageIndex = prev
+                                            currentCharOffsetRef[0] = pList[prev].startCharOffset
+                                            viewModel.saveProgress(latestUiState.currentChapterIndex, currentCharOffsetRef[0])
+                                        } else if (latestHasPrevCh) {
+                                            viewModel.prevChapter(landAtEnd = true)
                                         }
-                                    }
-                            ) {
-                                if (WatchPerfProfile.current.disablePageTurnAnimation) {
-                                    // Zero offscreen fade composition on Android 7 / low-RAM watches for instant 60fps page flips
-                                    Text(
-                                        text = currentPage.text,
-                                        style = readerTextStyle,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer { translationX = swipeOffsetState.floatValue }
-                                    )
-                                } else {
-                                    AnimatedContent(
-                                        targetState = currentPage.pageIndex to currentPage.text,
-                                        transitionSpec = {
-                                            fadeIn(animationSpec = tween(75)) togetherWith
-                                                fadeOut(animationSpec = tween(55))
-                                        },
-                                        label = "reader_page_fade"
-                                    ) { (_, pageText) ->
-                                        Text(
-                                            text = pageText,
-                                            style = readerTextStyle,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer { translationX = swipeOffsetState.floatValue }
-                                        )
                                     }
                                 }
-                            }
+                            )
+
+                            pageCallbacks.onNext = { bookTurnController.triggerNext() }
+                            pageCallbacks.onPrev = { bookTurnController.triggerPrev() }
+
+                            BookPageTurnViewport(
+                                controller = bookTurnController,
+                                pages = pages,
+                                currentPageIndex = safePageIdx,
+                                hasNextChapter = hasNextChapter,
+                                hasPrevChapter = hasPrevChapter,
+                                chapterChangeToken = uiState.chapterChangeToken,
+                                readerTextStyle = readerTextStyle,
+                                leftEdgeGuardPx = leftEdgeGuardPx,
+                                tapPageTurnEnabled = latestSettings.tapPageTurnEnabled,
+                                onOpenQuickMenu = { activeOverlay = ReaderOverlay.QUICK_MENU },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         } else {
                             // Virtualized LazyColumn SCROLL mode: <16ms mode switch even on huge chapters!
                             LaunchedEffect(

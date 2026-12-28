@@ -402,14 +402,18 @@ fun WebBookBrowserScreen(
     // Support rotary crown scrolling inside the WebView
     LaunchedEffect(webView, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { raw ->
-                if (activeOverlay == BrowserOverlay.NONE && analysisResult == null && !isDownloading && savedBookId == null) {
-                    val s = latestSettings
-                    val directed = s.applyCrownDirection(raw.deltaPixels)
-                    val dy = (directed * s.crownScrollSpeed.coerceIn(4f, 26f) * 1.4f).toInt()
-                    webView?.scrollBy(0, dy)
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { raw ->
+                    if (activeOverlay == BrowserOverlay.NONE && analysisResult == null && !isDownloading && savedBookId == null) {
+                        val s = latestSettings
+                        s.applyCrownDirection(raw.deltaPixels) * s.crownScrollSpeed.coerceIn(4f, 26f) * 1.4f
+                    } else 0f
+                },
+                onFrameDelta = { dy ->
+                    val px = dy.toInt()
+                    if (px != 0) webView?.scrollBy(0, px)
                 }
-            }
+            )
         }
     }
 

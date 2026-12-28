@@ -84,12 +84,14 @@ fun BrowserSettingsScreen(
 
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { event ->
-                if (!showCalibrator && !showWebViewMirrorOverlay) {
-                    val directed = latestSettings.applyCrownDirection(event.deltaPixels)
-                    listState.dispatchRawDelta(directed * latestSettings.crownScrollSpeed)
-                }
-            }
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { event ->
+                    if (!showCalibrator && !showWebViewMirrorOverlay) {
+                        latestSettings.applyCrownDirection(event.deltaPixels) * latestSettings.crownScrollSpeed
+                    } else 0f
+                },
+                onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
+            )
         }
     }
 

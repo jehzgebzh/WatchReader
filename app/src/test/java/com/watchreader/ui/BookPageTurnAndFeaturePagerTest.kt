@@ -1,0 +1,148 @@
+package com.watchreader.ui
+
+import com.watchreader.ui.home.HomeCrownPagerStepper
+import com.watchreader.ui.home.HomeFeaturePageId
+import com.watchreader.ui.reader.BookPageTurnDirection
+import com.watchreader.ui.reader.BookPageTurnPhysics
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BookPageTurnAndFeaturePagerTest {
+
+    @Test
+    fun bookPageTurnPhysics_nextPageFrameCurvesAndShadowsProperly() {
+        val width = 466f
+
+        val start = BookPageTurnPhysics.evaluateFrame(0f, width, BookPageTurnDirection.NEXT, lowSpec = false)
+        assertEquals(0f, start.topPageTranslationX, 0.01f)
+        assertEquals(0f, start.curlLipWidthPx, 0.01f)
+        assertTrue(start.underPageDimAlpha > 0.35f)
+
+        val midStd = BookPageTurnPhysics.evaluateFrame(0.5f, width, BookPageTurnDirection.NEXT, lowSpec = false)
+        assertEquals(-width / 2f, midStd.topPageTranslationX, 0.01f)
+        assertEquals(width / 2f, midStd.foldEdgeX, 0.01f)
+        assertTrue("Standard tier lifts sheet in 3D", midStd.topPageRotationY < -5f)
+        assertTrue("Curved paper lip visible mid-turn", midStd.curlLipWidthPx > 25f)
+        assertTrue("Cast drop shadow visible mid-turn", midStd.castShadowWidthPx > 50f)
+        assertTrue("Spine gleam peaks mid-turn", midStd.spineHighlightAlpha > 0.5f)
+        assertTrue("Underneath page subtly scales up as it rises", midStd.underPageScale in 0.985f..0.999f)
+
+        val midLowSpec = BookPageTurnPhysics.evaluateFrame(0.5f, width, BookPageTurnDirection.NEXT, lowSpec = true)
+        assertEquals("Android 7 low-spec skips 3D rotation matrix", 0f, midLowSpec.topPageRotationY, 0.001f)
+        assertEquals("Android 7 low-spec skips scale transform", 1f, midLowSpec.underPageScale, 0.001f)
+        assertTrue("Android 7 low-spec still renders lightweight paper curl & shadow", midLowSpec.curlLipWidthPx > 10f && midLowSpec.castShadowWidthPx > 30f)
+
+        val end = BookPageTurnPhysics.evaluateFrame(1f, width, BookPageTurnDirection.NEXT, lowSpec = false)
+        assertEquals(-width, end.topPageTranslationX, 0.01f)
+        assertEquals(0f, end.underPageDimAlpha, 0.001f)
+        assertEquals(1f, end.underPageScale, 0.001f)
+    }
+
+    @Test
+    fun bookPageTurnPhysics_prevPageSweepsFromLeftWithReverseShadow() {
+        val width = 400f
+        val start = BookPageTurnPhysics.evaluateFrame(0f, width, BookPageTurnDirection.PREV, lowSpec = false)
+        assertEquals(-width, start.topPageTranslationX, 0.01f)
+        assertEquals(0f, start.foldEdgeX, 0.01f)
+        assertEquals(0f, start.underPageDimAlpha, 0.001f)
+
+        val mid = BookPageTurnPhysics.evaluateFrame(0.5f, width, BookPageTurnDirection.PREV, lowSpec = false)
+        assertEquals(-width / 2f, mid.topPageTranslationX, 0.01f)
+        assertEquals(width / 2f, mid.foldEdgeX, 0.01f)
+        assertTrue(mid.curlLipWidthPx > 20f)
+        assertTrue(mid.castShadowWidthPx > 40f)
+        assertTrue(mid.underPageDimAlpha > 0.15f)
+
+        val end = BookPageTurnPhysics.evaluateFrame(1f, width, BookPageTurnDirection.PREV, lowSpec = false)
+        assertEquals(0f, end.topPageTranslationX, 0.01f)
+        assertEquals(width, end.foldEdgeX, 0.01f)
+    }
+
+    @Test
+    fun bookPageTurnPhysics_dragCommitAndCancelThresholds() {
+        val width = 300f
+
+        // Wrong-direction drags clamp cleanly to 0f
+        assertEquals(0f, BookPageTurnPhysics.computeDragProgress(45f, width, BookPageTurnDirection.NEXT), 0.001f)
+        assertEquals(0f, BookPageTurnPhysics.computeDragProgress(-45f, width, BookPageTurnDirection.PREV), 0.001f)
+        assertEquals(0.5f, BookPageTurnPhysics.computeDragProgress(-150f, width, BookPageTurnDirection.NEXT), 0.001f)
+        assertEquals(0.5f, BookPageTurnPhysics.computeDragProgress(150f, width, BookPageTurnDirection.PREV), 0.001f)
+
+        // Small slow drag cancels back to original page
+        assertFalse(BookPageTurnPhysics.shouldCommitTurn(0.12f, -120f, BookPageTurnDirection.NEXT))
+        assertFalse(BookPageTurnPhysics.shouldCommitTurn(0.12f, 120f, BookPageTurnDirection.PREV))
+
+        // Dragging past 22% commits even with zero velocity
+        assertTrue(BookPageTurnPhysics.shouldCommitTurn(0.24f, 0f, BookPageTurnDirection.NEXT))
+        assertTrue(BookPageTurnPhysics.shouldCommitTurn(0.24f, 0f, BookPageTurnDirection.PREV))
+
+        // Quick flick commits even at small distance
+        assertTrue(BookPageTurnPhysics.shouldCommitTurn(0.08f, -650f, BookPageTurnDirection.NEXT))
+        assertTrue(BookPageTurnPhysics.shouldCommitTurn(0.08f, 650f, BookPageTurnDirection.PREV))
+
+        // Remaining duration scales proportionally and stays bounded
+        val halfDur = BookPageTurnPhysics.remainingDurationMs(0.5f, 1f, 240)
+        assertEquals(120, halfDur)
+        val tinyDur = BookPageTurnPhysics.remainingDurationMs(0.98f, 1f, 240)
+        assertTrue(tinyDur >= 55)
+    }
+
+    @Test
+    fun homeCrownPagerStepper_stepsCleanlyAcrossAll16StandaloneFeaturePages() {
+        val pages = HomeFeaturePageId.entries
+        assertEquals("All 16 standalone feature pages must be registered", 16, pages.size)
+        assertEquals(HomeFeaturePageId.CONTINUE_READING, pages.first())
+        assertEquals(HomeFeaturePageId.APP_UPDATE_ABOUT, pages.last())
+
+        val stepper = HomeCrownPagerStepper(stepThresholdPx = 40f, minStepIntervalMs = 95L)
+        var current = 0
+        var t = 1_000L
+
+        // Step through every single page cleanly from 0 -> 15
+        for (expected in 1..pages.lastIndex) {
+            // Partial tick below threshold does not jump early
+            assertNull(stepper.onRotaryDelta(22f, t, current, pages.size))
+            t += 20L
+            // Second tick crosses 40f -> steps by exactly 1
+            val next = stepper.onRotaryDelta(22f, t, current, pages.size)
+            assertNotNull("Expected step to page $expected", next)
+            assertEquals(expected, next)
+            current = next!!
+            t += 120L
+        }
+
+        // Clamped at last page
+        assertNull(stepper.onRotaryDelta(60f, t, current, pages.size))
+        t += 150L
+
+        // Micro-bounce inside 95ms cooldown after stepping back is ignored
+        val steppedBack = stepper.onRotaryDelta(-45f, t, current, pages.size)
+        assertEquals(14, steppedBack)
+        current = steppedBack!!
+        assertNull("Bounce inside cooldown must be suppressed", stepper.onRotaryDelta(-50f, t + 40L, current, pages.size))
+
+        // Direction reversal clears opposite-direction residual accumulator immediately
+        t += 150L
+        assertNull(stepper.onRotaryDelta(30f, t, current, pages.size))
+        // Immediately reverse: needs full -40f, so -25f alone does not step
+        assertNull(stepper.onRotaryDelta(-25f, t + 20L, current, pages.size))
+        assertEquals(13, stepper.onRotaryDelta(-20f, t + 40L, current, pages.size))
+    }
+
+    @Test
+    fun homeCrownPagerStepper_idlePauseClearsResidualAndThresholdClampsSafely() {
+        val stepper = HomeCrownPagerStepper(stepThresholdPx = 40f, minStepIntervalMs = 95L, idleResetMs = 520L)
+        assertNull(stepper.onRotaryDelta(32f, 1_000L, 2, 16))
+        // After 700ms pause, previous 32f residual is cleared, so 15f does NOT accidentally flip
+        assertNull(stepper.onRotaryDelta(15f, 1_700L, 2, 16))
+
+        // Extreme reader thresholds clamp smoothly to responsive home detent bounds
+        assertEquals(HomeCrownPagerStepper.MIN_STEP_THRESHOLD_PX, HomeCrownPagerStepper.resolveStepThreshold(10f), 0.01f)
+        assertEquals(HomeCrownPagerStepper.MAX_STEP_THRESHOLD_PX, HomeCrownPagerStepper.resolveStepThreshold(3000f), 0.01f)
+        assertEquals(42f, HomeCrownPagerStepper.resolveStepThreshold(60f), 0.01f)
+    }
+}

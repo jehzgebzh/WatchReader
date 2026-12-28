@@ -127,12 +127,14 @@ fun CustomLinksScreen(
 
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { event ->
-                if (!showAddOverlay) {
-                    val directed = latestSettings.applyCrownDirection(event.deltaPixels)
-                    listState.dispatchRawDelta(directed * latestSettings.crownScrollSpeed)
-                }
-            }
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { event ->
+                    if (!showAddOverlay) {
+                        latestSettings.applyCrownDirection(event.deltaPixels) * latestSettings.crownScrollSpeed
+                    } else 0f
+                },
+                onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
+            )
         }
     }
 

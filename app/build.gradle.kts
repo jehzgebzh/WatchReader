@@ -34,8 +34,8 @@ android {
         // including Huawei Watch 2/3/4, OPPO/OnePlus/Xiaomi/Samsung/Pixel/TicWatch & AOSP watches
         minSdk = 24
         targetSdk = 34
-        versionCode = 51
-        versionName = "3.0.7"
+        versionCode = 52
+        versionName = "3.1.0"
 
         // Strip unused AndroidX locales to keep smartwatch APK compact
         resourceConfigurations += listOf("zh", "zh-rCN", "en")

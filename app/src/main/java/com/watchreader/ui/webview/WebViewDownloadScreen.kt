@@ -122,10 +122,12 @@ fun WebViewDownloadScreen(
 
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { event ->
-                val directed = latestSettings.applyCrownDirection(event.deltaPixels)
-                listState.dispatchRawDelta(directed * latestSettings.crownScrollSpeed)
-            }
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { event ->
+                    latestSettings.applyCrownDirection(event.deltaPixels) * latestSettings.crownScrollSpeed
+                },
+                onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
+            )
         }
     }
 
