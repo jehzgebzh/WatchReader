@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>腕阅 · Wi-Fi 三合一助手</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #151c28;
+      --card-elev: #1e2736;
+      --text: #e6edf7;
+      --muted: #8d9ab0;
+      --accent: #60a5fa;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --border: #263246;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 16px 14px 44px;
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    header {
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    h1 { font-size: 19px; font-weight: 700; }
+    .badge {
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.16);
+      color: var(--green);
+      font-weight: 600;
+    }
+    .badge.warn { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
+    .badge.err { background: rgba(248, 113, 113, 0.18); color: var(--red); }
+    .net-banner {
+      display: none;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 13px;
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.12);
+      color: #fde68a;
+    }
+    .net-banner.err {
+      border-color: rgba(248, 113, 113, 0.5);
+      background: rgba(248, 113, 113, 0.14);
+      color: #fecaca;
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      padding: 10px 6px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: rgba(96, 165, 250, 0.2);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px;
+      margin-bottom: 14px;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .drop-zone {
+      border: 2px dashed var(--accent);
+      border-radius: 12px;
+      padding: 24px 14px;
+      text-align: center;
+      background: rgba(96, 165, 250, 0.06);
+      cursor: pointer;
+    }
+    .drop-zone.dragover { background: rgba(96, 165, 250, 0.18); }
+    .drop-zone strong { display: block; font-size: 15px; color: var(--accent); margin-bottom: 4px; }
+    .drop-zone span { font-size: 12px; color: var(--muted); }
+    input[type="file"] { display: none; }
+    .field, textarea, select {
+      width: 100%;
+      background: var(--card-elev);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      color: var(--text);
+      padding: 9px 11px;
+      font-size: 14px;
+      margin-bottom: 8px;
+      font-family: inherit;
+    }
+    textarea { min-height: 92px; resize: vertical; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row > * { flex: 1; }
+    .btn {
+      border: none;
+      border-radius: 9px;
+      padding: 9px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--accent); color: #071426; }
+    .btn-green { background: rgba(52, 211, 153, 0.2); color: var(--green); }
+    .btn-ghost { background: var(--card-elev); color: var(--accent); border: 1px solid var(--border); }
+    .btn-del { background: rgba(248, 113, 113, 0.16); color: var(--red); }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .list-row {
+      background: var(--card-elev);
+      border-radius: 10px;
+      padding: 11px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .list-info { min-width: 0; flex: 1; }
+    .list-title { font-size: 14px; font-weight: 600; word-break: break-word; }
+    .list-meta { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+    .pill {
+      display: inline-block;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      margin-right: 4px;
+      background: rgba(96, 165, 250, 0.16);
+      color: var(--accent);
+    }
+    .pill.warn { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
+    .queue { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .queue-item { background: var(--card-elev); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+    .queue-top { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .queue-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+    .queue-state { flex-shrink: 0; font-size: 12px; color: var(--muted); }
+    .queue-state.ok { color: var(--green); }
+    .queue-state.err { color: var(--red); }
+    .bar-track { height: 5px; background: var(--border); border-radius: 4px; overflow: hidden; }
+    .bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+    .bar-fill.ok { background: var(--green); }
+    .bar-fill.err { background: var(--red); }
+    .msg { font-size: 13px; margin-top: 8px; color: var(--green); }
+    .msg.err { color: var(--red); }
+    .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 14px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>腕阅 · 手机助手</h1>
+    <span class="badge" id="connBadge">检测网段...</span>
+  </header>
+
+  <div class="net-banner" id="netBanner"></div>
+
+  <nav class="tabs">
+    <button class="tab-btn active" onclick="switchTab('transfer', this)">传书</button>
+    <button class="tab-btn" onclick="switchTab('sources', this)">书源</button>
+    <button class="tab-btn" onclick="switchTab('search', this)">代搜</button>
+    <button class="tab-btn" onclick="switchTab('webgrab', this)">转书</button>
+    <button class="tab-btn" onclick="switchTab('memos', this)">备忘</button>
+  </nav>
+
+  <!-- Tab 1: Book Transfer -->
+  <div id="pane-transfer" class="tab-pane active">
+    <section class="card">
+      <div class="card-title">
+        <span>上传本地电子书 / PDF 转书</span>
+        <span style="font-size:12px;color:var(--muted);">TXT / EPUB / PDF</span>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <select id="pdfTargetFmt" style="margin-bottom:0;">
+          <option value="txt">PDF 自动转为 TXT（推荐）</option>
+          <option value="epub">PDF 自动转为 EPUB</option>
+        </select>
+        <select id="uploadConfirmMode" style="margin-bottom:0;">
+          <option value="stage">先询问入架 / 不加则删</option>
+          <option value="direct">直接入架并自动分章</option>
+        </select>
+      </div>
+      <div class="drop-zone" id="dropZone">
+        <strong>点击选择文件（TXT / EPUB / PDF）</strong>
+        <span>支持多选或拖拽 · PDF 自动提取文字转 TXT/EPUB</span>
+      </div>
+      <div style="margin-top:8px;">
+        <button class="btn btn-green" style="width:100%;" onclick="document.getElementById('folderInput').click()">📂 扫描整个文件夹（自动筛选 TXT / EPUB / PDF）</button>
+      </div>
+      <input type="file" id="fileInput" multiple accept=".txt,.epub,.pdf,text/plain,application/epub+zip,application/pdf" />
+      <input type="file" id="folderInput" webkitdirectory directory multiple />
+      <div class="queue" id="uploadQueue"></div>
+    </section>
+
+    <section class="card" id="stagedCard" style="display:none;">
+      <div class="card-title">
+        <span id="stagedCount" style="color:var(--amber);">待确认入架（自动分章 / 不加则删）</span>
+        <button class="btn btn-ghost btn-sm" onclick="loadStaged()">刷新</button>
+      </div>
+      <div class="list" id="stagedList"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span id="shelfCount">手表书架</span>
+        <button class="btn btn-ghost btn-sm" onclick="loadBooks()">刷新</button>
+      </div>
+      <div class="list" id="bookList"><div class="empty">读取中...</div></div>
+    </section>
+  </div>
+
+  <!-- Tab 2: Book Sources -->
+  <div id="pane-sources" class="tab-pane">
+    <section class="card">
+      <div class="card-title">
+        <span>导入 Legado 通用 JSON 书源</span>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('jsonFileInput').click()">选 JSON 文件</button>
+      </div>
+      <input type="file" id="jsonFileInput" accept=".json,application/json,text/plain" />
+      <textarea id="legadoJsonInput" placeholder="直接粘贴 Legado 书源 JSON（单个或数组），或粘贴 http(s):// 书源订阅链接..."></textarea>
+      <button class="btn btn-primary" style="width:100%;" onclick="importLegado()">导入到手表</button>
+      <div id="legadoMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title"><span>直连网站 / 下载站 / Legado Web / OPDS / WebDAV</span></div>
+      <select id="protoType" onchange="toggleProtoFields()">
+        <option value="CUSTOM_WEBSITE">直连任意小说网站 / TXT·EPUB 下载站（推荐）</option>
+        <option value="LEGADO_WEB">Legado Web 服务（连手机开源阅读 App / 自建服务）</option>
+        <option value="OPDS">OPDS 标准电子书库（Calibre / Komga / 公版库）</option>
+        <option value="WEBDAV">WebDAV 个人网盘（Alist / 坚果云 / Nextcloud）</option>
+      </select>
+      <input class="field" id="protoName" placeholder="名称（可留空自动取域名）" />
+      <input class="field" id="protoUrl" placeholder="网站 / 下载站地址（例如：https://...）" />
+      <input class="field" id="protoSearchTpl" placeholder="可选：站内搜索模板（含 {key} 或 {searchTerms}，留空自动扫描站内链接）" />
+      <div class="row">
+        <input class="field" id="protoUser" style="display:none;" placeholder="可选：用户名" />
+        <input class="field" id="protoPass" type="password" style="display:none;" placeholder="可选：访问令牌 / 密码" />
+      </div>
+      <button class="btn btn-primary" style="width:100%;" onclick="addProtocolSource()">添加到手表</button>
+      <div id="protoMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span id="sourceCount">手表已导入书源</span>
+        <button class="btn btn-ghost btn-sm" onclick="loadSources()">刷新</button>
+      </div>
+      <div class="list" id="sourceList"><div class="empty">读取中...</div></div>
+    </section>
+  </div>
+
+  <!-- Tab 3: Phone-Assisted Online Search -->
+  <div id="pane-search" class="tab-pane">
+    <section class="card">
+      <div class="card-title"><span>手机输入搜书，一键推送到手表</span></div>
+      <input class="field" id="searchKeyword" placeholder="输入作品名或作者名..." onkeydown="if(event.key==='Enter') runOnlineSearch()" />
+      <div class="row" style="margin-bottom:8px;">
+        <select id="searchMode" style="margin-bottom:0;">
+          <option value="ALL">综合匹配（作品名 + 作者名 + 相似书名）</option>
+          <option value="TITLE">仅按作品名 / 相似书名</option>
+          <option value="AUTHOR">仅按作者名</option>
+          <option value="SIMILAR_CONTENT">按相似内容 / 题材搜</option>
+        </select>
+        <button class="btn btn-primary" style="flex:0 0 auto;" onclick="runOnlineSearch()">搜索</button>
+      </div>
+      <div id="searchMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title"><span id="searchCount">搜索结果</span></div>
+      <div class="list" id="searchResultList"><div class="empty">输入书名或作者名开始搜索手表已启用书源</div></div>
+    </section>
+  </div>
+
+  <!-- Tab 4: Web Page Summary, Chapter Detection & Offline Download -->
+  <div id="pane-webgrab" class="tab-pane">
+    <section class="card">
+      <div class="card-title"><span>粘贴公开文章或目录页网址，总结分章并下载到手表</span></div>
+      <input class="field" id="webGrabUrl" placeholder="https://...（例如公开古籍目录页、文章页或连载页）" />
+      <input class="field" id="webGrabTitle" placeholder="可选：自定义保存书名（留空自动提取）" />
+      <div class="row" style="margin-bottom:8px;">
+        <select id="webGrabMaxCh" style="margin-bottom:0;">
+          <option value="20">最多抓取 20 章</option>
+          <option value="50" selected>最多抓取 50 章</option>
+          <option value="100">最多抓取 100 章</option>
+          <option value="150">最多抓取 150 章</option>
+        </select>
+        <button class="btn btn-ghost" style="flex:0 0 auto;" onclick="analyzeWebUrl()">先分析目录</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" style="flex:1;" onclick="downloadWebBook('auto')">智能分章下载到手表</button>
+        <button class="btn btn-ghost" style="flex:0 0 auto;" onclick="downloadWebBook('single')">仅抓本页</button>
+      </div>
+      <div id="webGrabMsg" class="msg"></div>
+    </section>
+
+    <section class="card" id="webGrabPreviewCard" style="display:none;">
+      <div class="card-title"><span id="webGrabPreviewTitle">网页总结预览</span></div>
+      <div id="webGrabPreviewBody" style="font-size:13px;line-height:1.55;color:var(--muted);"></div>
+    </section>
+  </div>
+
+  <!-- Tab 5: Blank Custom Link Memos + Phone Notes Batch Importer -->
+  <div id="pane-memos" class="tab-pane">
+    <section class="card">
+      <div class="card-title">
+        <span>快捷导入手机备忘录</span>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('memoFileInput').click()">上传导出文件</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+        支持粘贴或上传 <strong>小米 / 华为 / OPPO / vivo / 三星 / 苹果</strong> 备忘录导出的纯文本（.txt / .md）或 HTML（.html），导入前可预览、勾选与编辑，绝不静默丢弃内容。
+      </div>
+      <input type="file" id="memoFileInput" accept=".txt,.html,.htm,.md,.csv,.json,text/plain,text/html" />
+      <textarea id="memoImportInput" style="min-height:110px;" placeholder="直接粘贴手机备忘录全文，或点击右上角上传导出的 .txt / .html 文件..."></textarea>
+      <div class="row">
+        <button class="btn btn-primary" onclick="parsePhoneMemoImport()">解析并预览</button>
+        <button class="btn btn-ghost" style="flex:0 0 auto;" onclick="clearMemoImportDraft()">清空</button>
+      </div>
+      <div id="memoImportMsg" class="msg"></div>
+
+      <!-- Editable Preview Panel -->
+      <div id="memoPreviewPanel" style="display:none;margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
+        <div class="card-title" style="margin-bottom:6px;">
+          <span id="memoPreviewMeta" style="font-size:13px;color:var(--accent);">解析预览</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-ghost btn-sm" onclick="toggleAllMemoDrafts(true)">全选</button>
+            <button class="btn btn-ghost btn-sm" onclick="toggleAllMemoDrafts(false)">反选</button>
+          </div>
+        </div>
+        <div id="memoPreviewWarnings" style="display:none;margin-bottom:8px;padding:8px 10px;border-radius:9px;background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.4);color:#fde68a;font-size:12px;"></div>
+        <div id="memoPreviewList" class="list"></div>
+        <div id="memoUnparsedBox" style="display:none;margin-top:10px;padding:9px 10px;border-radius:9px;background:rgba(248,113,113,0.1);border:1px solid rgba(248,113,113,0.35);font-size:12px;color:#fecaca;">
+          <div style="font-weight:600;margin-bottom:4px;">⚠️ 未识别出链接的原文段落（已保留，未丢弃）：</div>
+          <div id="memoUnparsedList" style="white-space:pre-wrap;word-break:break-word;color:var(--text);"></div>
+        </div>
+        <button class="btn btn-green" id="confirmMemoImportBtn" style="width:100%;margin-top:10px;" onclick="confirmMemoBatchImport()">确认写入已勾选条目到手表</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>手动添加单条链接备忘</span>
+        <span style="font-size:12px;color:var(--amber);">纯展示·不跳转</span>
+      </div>
+      <input class="field" id="memoTitle" placeholder="名称（例如：我的个人书库 / 某公版站）" />
+      <input class="field" id="memoUrl" placeholder="网址链接（https://...）" />
+      <textarea id="memoNote" style="min-height:60px;" placeholder="可选：链接说明、用途备注或注意事项..."></textarea>
+      <button class="btn btn-primary" style="width:100%;" onclick="addLinkMemo()">保存到手表备忘页</button>
+      <div id="memoMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span id="memoCount">已保存链接备忘</span>
+        <button class="btn btn-ghost btn-sm" onclick="loadMemos()">刷新</button>
+      </div>
+      <div class="list" id="memoList"><div class="empty">当前为空白列表</div></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>线上更新源 & WebView 下载镜像</span>
+        <span style="font-size:12px;color:var(--accent);">手表自主拉取</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+        配置电脑端发布的 <strong>latest.json</strong> 地址与可选的 <strong>WebView APK 镜像直链</strong>（支持 <code>{abi}</code> 占位符自动替换 <code>arm</code>/<code>arm64</code>/<code>x86</code>，留空使用内置开源源）。
+      </div>
+      <input class="field" id="updateManifestUrlInput" placeholder="线上更新地址：https://.../latest.json" />
+      <input class="field" id="webviewMirrorUrlInput" placeholder="可选 WebView 镜像：https://.../{abi}_SystemWebView.apk（留空默认）" />
+      <button class="btn btn-primary" style="width:100%;" onclick="saveUpdateManifestUrl()">同步配置到手表</button>
+      <div id="updateConfigMsg" class="msg"></div>
+    </section>
+  </div>
+
+  <script>
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const folderInput = document.getElementById('folderInput');
+    const jsonFileInput = document.getElementById('jsonFileInput');
+    const uploadQueue = document.getElementById('uploadQueue');
+    const stagedCard = document.getElementById('stagedCard');
+    const stagedList = document.getElementById('stagedList');
+    const stagedCount = document.getElementById('stagedCount');
+    const bookList = document.getElementById('bookList');
+    const shelfCount = document.getElementById('shelfCount');
+    const connBadge = document.getElementById('connBadge');
+    const netBanner = document.getElementById('netBanner');
+    let lastSubnetHint = '';
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('pane-' + name).classList.add('active');
+      if (name === 'sources') loadSources();
+      if (name === 'transfer') { loadBooks(); loadStaged(); }
+      if (name === 'memos') { loadMemos(); loadUpdateConfig(); }
+    }
+
+    function toggleProtoFields() {
+      const t = document.getElementById('protoType').value;
+      const isWebsite = t === 'CUSTOM_WEBSITE';
+      const isOpds = t === 'OPDS';
+      const isLegadoWeb = t === 'LEGADO_WEB';
+      document.getElementById('protoSearchTpl').style.display = (isOpds || isWebsite) ? 'block' : 'none';
+      document.getElementById('protoUser').style.display = (isOpds || t === 'WEBDAV') ? 'block' : 'none';
+      document.getElementById('protoPass').style.display = isWebsite ? 'none' : 'block';
+      document.getElementById('protoUrl').placeholder = isWebsite
+        ? '网站 / 下载站 / 书源订阅 URL（例如：https://...）'
+        : (isLegadoWeb
+          ? '服务地址（例如：http://192.168.1.100:1122）'
+          : (isOpds ? '书库 URL（例如：http://192.168.1.10:8083/opds）' : 'WebDAV 地址（例如：https://dav.jianguoyun.com/dav/books/）'));
+      document.getElementById('protoPass').placeholder = isLegadoWeb
+        ? '可选：访问令牌 (X-Legado-Token)'
+        : '可选：密码';
+    }
+
+    async function checkWatchConnection() {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        const resp = await fetch('/api/ping', { signal: controller.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        const data = await resp.json();
+        if (data && data.ok) {
+          if (data.subnetHint) lastSubnetHint = data.subnetHint;
+          if (data.sameSubnet === false) {
+            connBadge.textContent = '跨网段连接';
+            connBadge.className = 'badge warn';
+            netBanner.textContent = '⚠️ ' + (data.warning || ('手机与手表不在同一网段（手表网段 ' + lastSubnetHint + '）'));
+            netBanner.className = 'net-banner';
+            netBanner.style.display = 'block';
+          } else {
+            connBadge.textContent = '同网段已连';
+            connBadge.className = 'badge';
+            netBanner.style.display = 'none';
+          }
+          return;
+        }
+      } catch (e) {
+        connBadge.textContent = '连接断开';
+        connBadge.className = 'badge err';
+        netBanner.textContent = '❌ 无法连接手表：请确认手机与手表在同一网段' + (lastSubnetHint ? ('（' + lastSubnetHint + '）') : '') + '，且手表停留在 Wi-Fi 助手页面。';
+        netBanner.className = 'net-banner err';
+        netBanner.style.display = 'block';
+      }
+    }
+
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files.length) enqueueFiles(Array.from(e.dataTransfer.files));
+    });
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files && fileInput.files.length) {
+        enqueueFiles(Array.from(fileInput.files), false);
+        fileInput.value = '';
+      }
+    });
+    folderInput.addEventListener('change', () => {
+      if (folderInput.files && folderInput.files.length) {
+        const matched = Array.from(folderInput.files).filter(f => {
+          const ext = (f.name.split('.').pop() || '').toLowerCase();
+          return ext === 'txt' || ext === 'epub' || ext === 'pdf';
+        });
+        if (!matched.length) {
+          alert('所选文件夹内未发现 TXT / EPUB / PDF 文件');
+        } else {
+          enqueueFiles(matched, true);
+        }
+        folderInput.value = '';
+      }
+    });
+    jsonFileInput.addEventListener('change', async () => {
+      const f = jsonFileInput.files && jsonFileInput.files[0];
+      if (!f) return;
+      document.getElementById('legadoJsonInput').value = await f.text();
+      jsonFileInput.value = '';
+    });
+
+    function formatSize(bytes) {
+      if (!bytes) return '在线书';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    async function enqueueFiles(files, forceStage) {
+      for (const file of files) await uploadOneFile(file, forceStage);
+      loadStaged();
+      loadBooks();
+    }
+
+    function uploadOneFile(file, forceStage) {
+      return new Promise((resolve) => {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        row.innerHTML = `<div class="queue-top"><span class="queue-name"></span><span class="queue-state">准备上传...</span></div><div class="bar-track"><div class="bar-fill"></div></div>`;
+        row.querySelector('.queue-name').textContent = file.name + ' (' + formatSize(file.size) + ')';
+        const stateEl = row.querySelector('.queue-state');
+        const fillEl = row.querySelector('.bar-fill');
+        uploadQueue.prepend(row);
+
+        const ext = (file.name.split('.').pop() || '').toLowerCase();
+        if (ext !== 'txt' && ext !== 'epub' && ext !== 'pdf') {
+          stateEl.textContent = '仅支持 TXT / EPUB / PDF';
+          stateEl.className = 'queue-state err';
+          fillEl.style.width = '100%';
+          fillEl.className = 'bar-fill err';
+          resolve();
+          return;
+        }
+
+        const pdfTarget = document.getElementById('pdfTargetFmt').value || 'txt';
+        const mode = forceStage ? 'stage' : (document.getElementById('uploadConfirmMode').value || 'stage');
+        const xhr = new XMLHttpRequest();
+        xhr.open(
+          'POST',
+          '/api/upload?name=' + encodeURIComponent(file.name) +
+            '&pdfTarget=' + encodeURIComponent(pdfTarget) +
+            '&mode=' + encodeURIComponent(mode),
+          true
+        );
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            fillEl.style.width = pct + '%';
+            stateEl.textContent = pct >= 99
+              ? (ext === 'pdf' ? ('正在转换 PDF→' + pdfTarget.toUpperCase() + '...') : '手表处理中...')
+              : ('上传中 ' + pct + '%');
+          }
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
+              fillEl.style.width = '100%';
+              fillEl.className = 'bar-fill ok';
+              if (data.staged) {
+                stateEl.textContent = '已就绪 · 等待确认入架/删除';
+              } else {
+                stateEl.textContent = '已自动分章入架 (' + (data.book ? data.book.totalChapters : 0) + '章)';
+              }
+              stateEl.className = 'queue-state ok';
+            } else {
+              fillEl.style.width = '100%';
+              fillEl.className = 'bar-fill err';
+              stateEl.textContent = data.error || ('上传失败 ' + xhr.status);
+              stateEl.className = 'queue-state err';
+            }
+          } catch (e) {
+            fillEl.style.width = '100%';
+            fillEl.className = 'bar-fill err';
+            stateEl.textContent = '响应解析失败';
+            stateEl.className = 'queue-state err';
+          }
+          resolve();
+        };
+        xhr.onerror = () => {
+          fillEl.style.width = '100%';
+          fillEl.className = 'bar-fill err';
+          stateEl.textContent = '网络中断';
+          stateEl.className = 'queue-state err';
+          resolve();
+        };
+        xhr.send(file);
+      });
+    }
+
+    async function loadStaged() {
+      try {
+        const resp = await fetch('/api/staged');
+        const data = await resp.json();
+        const items = (data && data.staged) ? data.staged : [];
+        if (!items.length) {
+          stagedCard.style.display = 'none';
+          stagedList.innerHTML = '';
+          return;
+        }
+        stagedCard.style.display = 'block';
+        stagedCount.textContent = '待确认入架（' + items.length + '本 · 加入将自动分章，不加则删除）';
+        stagedList.innerHTML = '';
+        for (const s of items) {
+          const item = document.createElement('div');
+          item.className = 'list-row';
+          item.innerHTML = `<div class="list-info"><div class="list-title"></div><div class="list-meta"></div></div><div style="display:flex;gap:6px;"><button class="btn btn-primary btn-sm">加入书架</button><button class="btn btn-del btn-sm">不加并删</button></div>`;
+          item.querySelector('.list-title').textContent = s.displayTitle;
+          item.querySelector('.list-meta').textContent = s.format + ' · ' + formatSize(s.sizeBytes) + ' · 是否加入并自动分章？';
+          const [addBtn, delBtn] = item.querySelectorAll('button');
+          addBtn.onclick = async () => {
+            addBtn.disabled = true;
+            addBtn.textContent = '分章中...';
+            await fetch('/api/staged/decide', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify({ fileName: s.fileName, action: 'add' })
+            });
+            loadStaged();
+            loadBooks();
+          };
+          delBtn.onclick = async () => {
+            delBtn.disabled = true;
+            await fetch('/api/staged/decide', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify({ fileName: s.fileName, action: 'delete' })
+            });
+            loadStaged();
+          };
+          stagedList.appendChild(item);
+        }
+      } catch (e) {}
+    }
+
+    async function loadBooks() {
+      try {
+        const resp = await fetch('/api/books');
+        const data = await resp.json();
+        const books = (data && data.books) ? data.books : [];
+        shelfCount.textContent = '手表书架（' + books.length + '本）';
+        if (!books.length) {
+          bookList.innerHTML = '<div class="empty">手表书架暂无书籍</div>';
+          return;
+        }
+        bookList.innerHTML = '';
+        for (const b of books) {
+          const item = document.createElement('div');
+          item.className = 'list-row';
+          item.innerHTML = `<div class="list-info"><div class="list-title"></div><div class="list-meta"></div></div><button class="btn btn-del btn-sm">移除</button>`;
+          item.querySelector('.list-title').textContent = b.title;
+          item.querySelector('.list-meta').textContent =
+            b.format + ' · ' + b.author + ' · ' + b.totalChapters + '章 · ' + formatSize(b.fileSizeBytes);
+          item.querySelector('button').onclick = async () => {
+            if (!confirm('移除《' + b.title + '》？')) return;
+            await fetch('/api/books?id=' + encodeURIComponent(b.id), { method: 'DELETE' });
+            loadBooks();
+          };
+          bookList.appendChild(item);
+        }
+      } catch (e) {
+        bookList.innerHTML = '<div class="empty">读取书架失败</div>';
+      }
+    }
+
+    async function importLegado() {
+      const text = document.getElementById('legadoJsonInput').value.trim();
+      const msg = document.getElementById('legadoMsg');
+      if (!text) { msg.className = 'msg err'; msg.textContent = '请先粘贴 JSON 或订阅 URL'; return; }
+      msg.className = 'msg';
+      msg.textContent = '正在导入...';
+      try {
+        const resp = await fetch('/api/sources/import-legado', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: text
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          msg.className = 'msg';
+          msg.textContent = '导入成功：' + data.importedCount + ' 个书源' +
+            (data.jsWarningCount ? ('（其中 ' + data.jsWarningCount + ' 个含 @js 脚本，手表精简引擎可能受限）') : '');
+          document.getElementById('legadoJsonInput').value = '';
+          loadSources();
+        } else {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '导入失败';
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '请求失败，请检查网络连接';
+      }
+    }
+
+    async function addProtocolSource() {
+      const type = document.getElementById('protoType').value;
+      const name = document.getElementById('protoName').value.trim();
+      const url = document.getElementById('protoUrl').value.trim();
+      const tpl = document.getElementById('protoSearchTpl').value.trim();
+      const user = document.getElementById('protoUser').value.trim();
+      const pass = document.getElementById('protoPass').value;
+      const msg = document.getElementById('protoMsg');
+      if (!url) { msg.className = 'msg err'; msg.textContent = '请输入书库地址'; return; }
+      const endpoint = type === 'CUSTOM_WEBSITE'
+        ? '/api/sources/add-website'
+        : (type === 'LEGADO_WEB'
+          ? '/api/sources/add-legado-web'
+          : (type === 'OPDS' ? '/api/sources/add-opds' : '/api/sources/add-webdav'));
+      const payload = type === 'CUSTOM_WEBSITE'
+        ? { name, siteUrl: url, searchUrlTemplate: tpl }
+        : (type === 'LEGADO_WEB'
+          ? { name, serverUrl: url, accessToken: pass }
+          : (type === 'OPDS'
+            ? { name, catalogUrl: url, searchUrlTemplate: tpl, username: user, password: pass }
+            : { name, serverUrl: url, username: user, password: pass }));
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          msg.className = 'msg';
+          msg.textContent = '添加成功！';
+          document.getElementById('protoName').value = '';
+          document.getElementById('protoUrl').value = '';
+          loadSources();
+        } else {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '添加失败';
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '请求失败';
+      }
+    }
+
+    async function loadSources() {
+      const el = document.getElementById('sourceList');
+      try {
+        const resp = await fetch('/api/sources');
+        const data = await resp.json();
+        const sources = (data && data.sources) ? data.sources : [];
+        document.getElementById('sourceCount').textContent = '手表书源（' + sources.length + '个）';
+        if (!sources.length) {
+          el.innerHTML = '<div class="empty">暂无书源，请在上方导入 Legado JSON 或添加 OPDS/WebDAV</div>';
+          return;
+        }
+        el.innerHTML = '';
+        for (const s of sources) {
+          const item = document.createElement('div');
+          item.className = 'list-row';
+          item.innerHTML = `
+            <div class="list-info">
+              <div class="list-title"></div>
+              <div class="list-meta"></div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm ${s.enabled ? 'btn-green' : 'btn-ghost'}">${s.enabled ? '已启用' : '已停用'}</button>
+              <button class="btn btn-del btn-sm">删</button>
+            </div>
+          `;
+          const titleDiv = item.querySelector('.list-title');
+          titleDiv.innerHTML = '<span class="pill">' + s.type + '</span>' +
+            (s.hasUnsupportedJs ? '<span class="pill warn">含@js</span>' : '');
+          titleDiv.appendChild(document.createTextNode(s.name));
+          item.querySelector('.list-meta').textContent = s.baseUrl;
+          const btns = item.querySelectorAll('button');
+          btns[0].onclick = async () => {
+            await fetch('/api/sources/toggle?id=' + s.id + '&enabled=' + (!s.enabled), { method: 'POST' });
+            loadSources();
+          };
+          btns[1].onclick = async () => {
+            if (!confirm('删除书源「' + s.name + '」？')) return;
+            await fetch('/api/sources?id=' + s.id, { method: 'DELETE' });
+            loadSources();
+          };
+          el.appendChild(item);
+        }
+      } catch (e) {
+        el.innerHTML = '<div class="empty">读取书源失败</div>';
+      }
+    }
+
+    async function runOnlineSearch() {
+      const q = document.getElementById('searchKeyword').value.trim();
+      const mode = document.getElementById('searchMode').value;
+      const msg = document.getElementById('searchMsg');
+      const listEl = document.getElementById('searchResultList');
+      if (!q) { msg.className = 'msg err'; msg.textContent = '请输入作品名或作者名'; return; }
+      msg.className = 'msg';
+      msg.textContent = '正在通过手表聚合搜索已启用书源（限流防发热，请稍候）...';
+      listEl.innerHTML = '<div class="empty">搜索中...</div>';
+      try {
+        const resp = await fetch('/api/search?q=' + encodeURIComponent(q) + '&mode=' + encodeURIComponent(mode));
+        const data = await resp.json();
+        const results = (data && data.results) ? data.results : [];
+        document.getElementById('searchCount').textContent = '搜索结果（' + results.length + '本）';
+        msg.textContent = results.length ? ('找到 ' + results.length + ' 本，点击右侧即可推送到手表书架') : '未找到匹配书籍，可检查书源是否已启用';
+        if (!results.length) {
+          listEl.innerHTML = '<div class="empty">无匹配结果</div>';
+          return;
+        }
+        listEl.innerHTML = '';
+        for (const r of results) {
+          const item = document.createElement('div');
+          item.className = 'list-row';
+          item.innerHTML = `
+            <div class="list-info">
+              <div class="list-title"></div>
+              <div class="list-meta"></div>
+            </div>
+            <button class="btn btn-primary btn-sm">推到手表</button>
+          `;
+          item.querySelector('.list-title').textContent = r.title;
+          item.querySelector('.list-meta').textContent =
+            r.author + ' · ' + r.sourceName + (r.lastChapter ? (' · ' + r.lastChapter) : '');
+          const pushBtn = item.querySelector('button');
+          pushBtn.onclick = async () => {
+            pushBtn.disabled = true;
+            pushBtn.textContent = '拉取中...';
+            try {
+              const pr = await fetch('/api/push-book', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                body: JSON.stringify(r)
+              });
+              const pd = await pr.json();
+              if (pd.ok) {
+                pushBtn.textContent = '已入架 ✓';
+                pushBtn.className = 'btn btn-green btn-sm';
+              } else {
+                pushBtn.disabled = false;
+                pushBtn.textContent = '重试';
+                alert(pd.error || '推送失败');
+              }
+            } catch (e) {
+              pushBtn.disabled = false;
+              pushBtn.textContent = '重试';
+            }
+          };
+          listEl.appendChild(item);
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '搜索请求失败，请检查手表网络';
+      }
+    }
+
+    async function analyzeWebUrl() {
+      const url = document.getElementById('webGrabUrl').value.trim();
+      const msg = document.getElementById('webGrabMsg');
+      const card = document.getElementById('webGrabPreviewCard');
+      const body = document.getElementById('webGrabPreviewBody');
+      if (!url) { msg.className = 'msg err'; msg.textContent = '请先粘贴网页网址'; return; }
+      msg.className = 'msg';
+      msg.textContent = '正在分析网页摘要与章节目录...';
+      card.style.display = 'none';
+      try {
+        const resp = await fetch('/api/web/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ url })
+        });
+        const data = await resp.json();
+        if (!data.ok) {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '网页分析失败';
+          return;
+        }
+        if (data.isAccessBlocked) {
+          msg.className = 'msg err';
+          msg.textContent = data.blockReason || '目标网页受限或需要人机验证';
+          return;
+        }
+        if (!document.getElementById('webGrabTitle').value.trim()) {
+          document.getElementById('webGrabTitle').value = data.title || '';
+        }
+        msg.className = 'msg';
+        msg.textContent = '分析完成：识别目录 ' + data.chapterCount + ' 章，本页约 ' + data.singlePageCharCount + ' 字';
+        document.getElementById('webGrabPreviewTitle').textContent = data.title || '网页总结预览';
+        let previewHtml = '<div><strong>摘要：</strong>' + escapeHtml(data.summary || '无') + '</div>';
+        if (data.previewChapters && data.previewChapters.length) {
+          previewHtml += '<div style="margin-top:8px;"><strong>目录预览（共 ' + data.chapterCount + ' 章）：</strong><br>' +
+            data.previewChapters.map((c, i) => (i + 1) + '. ' + escapeHtml(c)).join('<br>') + '</div>';
+        }
+        body.innerHTML = previewHtml;
+        card.style.display = 'block';
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '分析请求失败，请检查手表连接与网络';
+      }
+    }
+
+    async function downloadWebBook(mode) {
+      const url = document.getElementById('webGrabUrl').value.trim();
+      const title = document.getElementById('webGrabTitle').value.trim();
+      const maxChapters = parseInt(document.getElementById('webGrabMaxCh').value || '50', 10);
+      const msg = document.getElementById('webGrabMsg');
+      if (!url) { msg.className = 'msg err'; msg.textContent = '请先粘贴网页网址'; return; }
+      msg.className = 'msg';
+      msg.textContent = '正在抓取网页正文、自动分章并写入手表书架（多章需数十秒，请勿关闭页面）...';
+      try {
+        const resp = await fetch('/api/web/download', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ url, mode, maxChapters, title })
+        });
+        const data = await resp.json();
+        if (data.ok && data.book) {
+          msg.className = 'msg';
+          msg.textContent = '已整理入架：《' + data.book.title + '》（共 ' + data.book.totalChapters + ' 章）';
+          loadBooks();
+        } else {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '网页抓取失败';
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '下载请求超时或失败，请重试或减少抓取章数';
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    let cachedMemos = [];
+    let memoImportDrafts = [];
+    let memoImportFileName = '';
+
+    const memoFileInput = document.getElementById('memoFileInput');
+    if (memoFileInput) {
+      memoFileInput.addEventListener('change', () => {
+        const f = memoFileInput.files && memoFileInput.files[0];
+        if (!f) return;
+        memoImportFileName = f.name || '';
+        const lower = memoImportFileName.toLowerCase();
+        const msg = document.getElementById('memoImportMsg');
+        if (/\.(sdocx|spd|zip|pdf|docx|png|jpg|jpeg|apk|epub)$/.test(lower)) {
+          msg.className = 'msg err';
+          msg.textContent = '文件「' + memoImportFileName + '」为二进制/压缩格式，无法直接作为备忘录文本解析。请从手机备忘录导出 .txt / .html，或全选复制文字粘贴到输入框。';
+          memoFileInput.value = '';
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          document.getElementById('memoImportInput').value = String(reader.result || '');
+          msg.className = 'msg';
+          msg.textContent = '已读取文件：' + memoImportFileName + '，正在解析...';
+          parsePhoneMemoImport();
+        };
+        reader.onerror = () => {
+          msg.className = 'msg err';
+          msg.textContent = '读取文件失败，请尝试复制文件内容直接粘贴';
+        };
+        reader.readAsText(f, 'UTF-8');
+        memoFileInput.value = '';
+      });
+    }
+
+    function clearMemoImportDraft() {
+      document.getElementById('memoImportInput').value = '';
+      document.getElementById('memoImportMsg').textContent = '';
+      document.getElementById('memoPreviewPanel').style.display = 'none';
+      memoImportDrafts = [];
+      memoImportFileName = '';
+    }
+
+    async function parsePhoneMemoImport() {
+      const content = document.getElementById('memoImportInput').value;
+      const msg = document.getElementById('memoImportMsg');
+      const panel = document.getElementById('memoPreviewPanel');
+      const metaEl = document.getElementById('memoPreviewMeta');
+      const warnEl = document.getElementById('memoPreviewWarnings');
+      const listEl = document.getElementById('memoPreviewList');
+      const unparsedBox = document.getElementById('memoUnparsedBox');
+      const unparsedList = document.getElementById('memoUnparsedList');
+      const confirmBtn = document.getElementById('confirmMemoImportBtn');
+
+      if (!content || !content.trim()) {
+        msg.className = 'msg err';
+        msg.textContent = '请先粘贴手机备忘录内容，或点击右上角上传导出的 .txt / .html 文件';
+        panel.style.display = 'none';
+        return;
+      }
+
+      msg.className = 'msg';
+      msg.textContent = '正在智能解析手机备忘录...';
+      try {
+        const resp = await fetch('/api/memos/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ content, fileName: memoImportFileName })
+        });
+        const data = await resp.json();
+        const items = Array.isArray(data.items) ? data.items : [];
+        const unparsed = Array.isArray(data.unparsedBlocks) ? data.unparsedBlocks : [];
+        const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+
+        memoImportDrafts = items.map(it => ({
+          checked: true,
+          title: it.title || '',
+          url: it.url || '',
+          note: it.note || ''
+        }));
+
+        panel.style.display = 'block';
+        metaEl.textContent = '识别格式：' + (data.detectedFormat || '未知') + ' · 解析出 ' + memoImportDrafts.length + ' 条链接';
+
+        if (warnings.length) {
+          warnEl.style.display = 'block';
+          warnEl.textContent = warnings.join(' ');
+        } else {
+          warnEl.style.display = 'none';
+        }
+
+        if (unparsed.length) {
+          unparsedBox.style.display = 'block';
+          unparsedList.textContent = unparsed.map((u, i) => (i + 1) + '. ' + u).join('\n');
+        } else {
+          unparsedBox.style.display = 'none';
+        }
+
+        if (!data.ok || !memoImportDrafts.length) {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '未能解析出有效链接，请查看下方提示与保留的原文段落';
+          listEl.innerHTML = '<div class="empty">未解析到可写入的链接条目（原文未被丢弃，见下方）</div>';
+          confirmBtn.style.display = 'none';
+          return;
+        }
+
+        msg.className = 'msg';
+        msg.textContent = '解析成功：共 ' + memoImportDrafts.length + ' 条，请在下方勾选/编辑后点击「确认写入」';
+        confirmBtn.style.display = 'block';
+        renderMemoDraftPreview();
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '解析请求失败，请检查与手表的局域网连接';
+      }
+    }
+
+    function renderMemoDraftPreview() {
+      const listEl = document.getElementById('memoPreviewList');
+      const confirmBtn = document.getElementById('confirmMemoImportBtn');
+      const selectedCount = memoImportDrafts.filter(d => d.checked).length;
+      confirmBtn.textContent = '确认写入已勾选条目到手表（' + selectedCount + ' / ' + memoImportDrafts.length + '）';
+      listEl.innerHTML = memoImportDrafts.map((d, idx) =>
+        '<div class="list-row" style="flex-direction:column;align-items:stretch;gap:6px;">' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;">' +
+            '<input type="checkbox" ' + (d.checked ? 'checked ' : '') + 'onchange="updateMemoDraft(' + idx + ', \'checked\', this.checked)" />' +
+            '<span>条目 #' + (idx + 1) + '</span>' +
+          '</label>' +
+          '<input class="field" style="margin-bottom:0;" value="' + escapeAttr(d.title) + '" placeholder="标题" oninput="updateMemoDraft(' + idx + ', \'title\', this.value)" />' +
+          '<input class="field" style="margin-bottom:0;color:var(--accent);" value="' + escapeAttr(d.url) + '" placeholder="链接网址" oninput="updateMemoDraft(' + idx + ', \'url\', this.value)" />' +
+          '<input class="field" style="margin-bottom:0;" value="' + escapeAttr(d.note) + '" placeholder="备注 / 说明（可选）" oninput="updateMemoDraft(' + idx + ', \'note\', this.value)" />' +
+        '</div>'
+      ).join('');
+    }
+
+    function updateMemoDraft(idx, field, val) {
+      if (!memoImportDrafts[idx]) return;
+      memoImportDrafts[idx][field] = val;
+      if (field === 'checked') {
+        const selectedCount = memoImportDrafts.filter(d => d.checked).length;
+        document.getElementById('confirmMemoImportBtn').textContent =
+          '确认写入已勾选条目到手表（' + selectedCount + ' / ' + memoImportDrafts.length + '）';
+      }
+    }
+
+    function toggleAllMemoDrafts(selectAll) {
+      memoImportDrafts.forEach(d => { d.checked = selectAll ? true : !d.checked; });
+      renderMemoDraftPreview();
+    }
+
+    async function confirmMemoBatchImport() {
+      const selected = memoImportDrafts.filter(d => d.checked && d.url && d.url.trim());
+      const msg = document.getElementById('memoImportMsg');
+      if (!selected.length) {
+        msg.className = 'msg err';
+        msg.textContent = '请至少勾选 1 条包含有效链接的条目';
+        return;
+      }
+      msg.className = 'msg';
+      msg.textContent = '正在批量写入手表链接备忘清单...';
+      try {
+        const resp = await fetch('/api/memos/import-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ items: selected })
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          msg.className = 'msg';
+          msg.textContent = '导入完成：新写入 ' + data.imported + ' 条' +
+            (data.skipped > 0 ? ('（跳过 ' + data.skipped + ' 条重复链接）') : '') +
+            '，手表端已实时更新';
+          document.getElementById('memoPreviewPanel').style.display = 'none';
+          document.getElementById('memoImportInput').value = '';
+          memoImportDrafts = [];
+          memoImportFileName = '';
+          loadMemos();
+        } else {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '批量写入失败';
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '批量写入请求失败，请检查手表连接';
+      }
+    }
+
+    function escapeAttr(str) {
+      return escapeHtml(str).replace(/"/g, '&quot;');
+    }
+
+    async function loadMemos() {
+      const box = document.getElementById('memoList');
+      const countEl = document.getElementById('memoCount');
+      try {
+        const resp = await fetch('/api/memos', { cache: 'no-store' });
+        const data = await resp.json();
+        cachedMemos = (data && data.memos) ? data.memos : [];
+        countEl.textContent = '已保存链接备忘（' + cachedMemos.length + '）';
+        if (!cachedMemos.length) {
+          box.innerHTML = '<div class="empty">当前为空白列表，可在上方自行添加</div>';
+          return;
+        }
+        box.innerHTML = cachedMemos.map((m, idx) =>
+          '<div class="list-row" style="flex-direction:column;align-items:stretch;">' +
+            '<div class="list-info">' +
+              '<div class="list-title">' + escapeHtml(m.title) + '</div>' +
+              '<div class="list-meta" style="color:var(--accent);word-break:break-all;">' + escapeHtml(m.url) + '</div>' +
+              (m.note ? '<div class="list-meta">' + escapeHtml(m.note) + '</div>' : '') +
+            '</div>' +
+            '<div class="row" style="margin-top:8px;">' +
+              '<button class="btn btn-primary btn-sm" onclick="copyMemo(' + idx + ', false)">复制链接</button>' +
+              '<button class="btn btn-ghost btn-sm" onclick="copyMemo(' + idx + ', true)">复制转发</button>' +
+              '<button class="btn btn-del btn-sm" style="flex:0 0 auto;" onclick="deleteMemo(\'' + encodeURIComponent(m.id) + '\')">删除</button>' +
+            '</div>' +
+          '</div>'
+        ).join('');
+      } catch (e) {
+        box.innerHTML = '<div class="empty">读取失败，请点击刷新</div>';
+      }
+    }
+
+    async function addLinkMemo() {
+      const title = document.getElementById('memoTitle').value.trim();
+      const url = document.getElementById('memoUrl').value.trim();
+      const note = document.getElementById('memoNote').value.trim();
+      const msg = document.getElementById('memoMsg');
+      if (!url) { msg.className = 'msg err'; msg.textContent = '请先输入网址链接'; return; }
+      msg.className = 'msg';
+      msg.textContent = '正在保存到手表...';
+      try {
+        const resp = await fetch('/api/memos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ title, url, note })
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          document.getElementById('memoTitle').value = '';
+          document.getElementById('memoUrl').value = '';
+          document.getElementById('memoNote').value = '';
+          msg.className = 'msg';
+          msg.textContent = '已同步保存到手表「链接备忘」页面';
+          loadMemos();
+        } else {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '保存失败';
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '保存失败，请检查与手表的局域网连接';
+      }
+    }
+
+    async function deleteMemo(encodedId) {
+      const msg = document.getElementById('memoMsg');
+      try {
+        await fetch('/api/memos?id=' + encodedId, { method: 'DELETE' });
+        msg.className = 'msg';
+        msg.textContent = '已删除该备忘链接';
+        loadMemos();
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '删除失败';
+      }
+    }
+
+    function copyMemo(idx, withMeta) {
+      const m = cachedMemos[idx];
+      if (!m) return;
+      const text = withMeta
+        ? ('【' + m.title + '】\n' + m.url + (m.note ? ('\n说明：' + m.note) : ''))
+        : m.url;
+      const msg = document.getElementById('memoMsg');
+      const done = () => {
+        msg.className = 'msg';
+        msg.textContent = withMeta ? '已复制完整备忘信息，可直接粘贴转发' : '已复制链接';
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      } else {
+        fallbackCopy(text, done);
+      }
+    }
+
+    function fallbackCopy(text, cb) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      cb();
+    }
+
+    async function loadUpdateConfig() {
+      try {
+        const resp = await fetch('/api/update-config', { cache: 'no-store' });
+        const data = await resp.json();
+        if (data && data.ok) {
+          document.getElementById('updateManifestUrlInput').value = data.manifestUrl || '';
+          document.getElementById('webviewMirrorUrlInput').value = data.webviewDownloadUrl || '';
+        }
+      } catch (e) {}
+    }
+
+    async function saveUpdateManifestUrl() {
+      const url = document.getElementById('updateManifestUrlInput').value.trim();
+      const wvUrl = document.getElementById('webviewMirrorUrlInput').value.trim();
+      const msg = document.getElementById('updateConfigMsg');
+      msg.className = 'msg';
+      msg.textContent = '正在同步到手表...';
+      try {
+        const resp = await fetch('/api/update-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ manifestUrl: url, webviewDownloadUrl: wvUrl })
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          msg.className = 'msg';
+          msg.textContent = '配置已同步到手表（留空项自动恢复默认）';
+        } else {
+          msg.className = 'msg err';
+          msg.textContent = data.error || '保存失败';
+        }
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = '请求失败，请检查与手表的局域网连接';
+      }
+    }
+
+    checkWatchConnection();
+    setInterval(checkWatchConnection, 5000);
+    loadStaged();
+    loadBooks();
+  </script>
+</body>
+</html>

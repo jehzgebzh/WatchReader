@@ -1,0 +1,842 @@
+package com.watchreader.ui.files
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.wear.compose.material.Text
+import com.watchreader.data.prefs.ReaderPreferences
+import com.watchreader.data.prefs.ReaderSettings
+import com.watchreader.data.repo.BookRepository
+import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.ui.bookshelf.CompactActionPill
+import com.watchreader.ui.components.IosTactileCard
+import com.watchreader.ui.theme.WatchPalette
+import com.watchreader.ui.theme.rememberScreenShapeSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+private enum class BrowserTab(val title: String, val subtitle: String) {
+    STORAGE("手表存储根目录", "/sdcard 全部文件夹"),
+    DOWNLOAD("下载目录", "Download 文件夹"),
+    MEDIA_INDEX("公共媒体书库", "系统索引到的 TXT / EPUB"),
+    APP_BOOKS("应用专属书库", "免权限目录（ADB / 传书）")
+}
+
+private data class FileEntryItem(
+    val key: String,
+    val displayName: String,
+    val file: File? = null,
+    val contentUri: Uri? = null,
+    val isDirectory: Boolean,
+    val isSupportedBook: Boolean,
+    val formatTag: String,
+    val sizeText: String
+)
+
+@Composable
+fun LocalFileBrowserScreen(
+    bookRepository: BookRepository,
+    readerPreferences: ReaderPreferences,
+    onOpenBook: (Long) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    val latestSettings by rememberUpdatedState(settings)
+    val shapeSpec = rememberScreenShapeSpec(settings)
+
+    val externalStorageRoot = remember { Environment.getExternalStorageDirectory() }
+    val downloadDir = remember {
+        File(externalStorageRoot, Environment.DIRECTORY_DOWNLOADS).takeIf { it.exists() }
+            ?: File(externalStorageRoot, "Download")
+    }
+    val appBooksDir = remember { bookRepository.adbImportBooksDir }
+    val hasDocPicker = remember { hasSystemDocumentPicker(context) }
+    var pendingConfirmFile by remember { mutableStateOf<FileEntryItem?>(null) }
+
+    var activeTab by remember {
+        mutableStateOf(
+            if (hasExternalStorageAccess(context) && externalStorageRoot.exists()) {
+                BrowserTab.STORAGE
+            } else {
+                BrowserTab.APP_BOOKS
+            }
+        )
+    }
+    var currentDir by remember {
+        mutableStateOf(
+            if (hasExternalStorageAccess(context) && externalStorageRoot.exists()) {
+                externalStorageRoot
+            } else {
+                appBooksDir
+            }
+        )
+    }
+    var onlyBooksFilter by remember { mutableStateOf(true) }
+    var refreshToken by remember { mutableIntStateOf(0) }
+    var hasStoragePerm by remember { mutableStateOf(hasExternalStorageAccess(context)) }
+    var entries by remember { mutableStateOf<List<FileEntryItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    // Re-check storage permission whenever returning from system Settings
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val nowHasPerm = hasExternalStorageAccess(context)
+            if (nowHasPerm != hasStoragePerm) {
+                hasStoragePerm = nowHasPerm
+                refreshToken++
+            }
+        }
+    }
+
+    val readPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasStoragePerm = granted || hasExternalStorageAccess(context)
+        refreshToken++
+        if (!hasStoragePerm) {
+            statusMessage = if (hasDocPicker) {
+                "存储权限被拒，可使用「系统选书」或「应用专属书库」"
+            } else {
+                "存储权限被拒，请先授权或浏览「应用专属书库」"
+            }
+            isError = true
+        } else {
+            statusMessage = "已获得存储读取权限"
+            isError = false
+        }
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                statusMessage = "正在导入文件..."
+                isError = false
+                runCatching { bookRepository.importFromContentUri(uri) }
+                    .onSuccess { book ->
+                        statusMessage = "已导入：${book.title}"
+                        onOpenBook(book.id)
+                    }
+                    .onFailure { err ->
+                        statusMessage = "导入失败：${err.message ?: "格式不支持"}"
+                        isError = true
+                    }
+            }
+        }
+    }
+
+    // Load directory or MediaStore listing off the main thread
+    LaunchedEffect(activeTab, currentDir, onlyBooksFilter, refreshToken) {
+        isLoading = true
+        entries = withContext(Dispatchers.IO) {
+            if (activeTab == BrowserTab.MEDIA_INDEX) {
+                queryMediaStoreBooks(context)
+            } else {
+                listDirectoryEntries(currentDir, onlyBooksFilter)
+            }
+        }
+        isLoading = false
+    }
+
+    // Crown scrolling support inside file browser
+    LaunchedEffect(listState, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            CrownEventBus.events.collect { raw ->
+                val s = latestSettings
+                val directed = s.applyCrownDirection(raw.deltaPixels)
+                listState.dispatchRawDelta(directed * s.crownScrollSpeed.coerceIn(4f, 24f))
+            }
+        }
+    }
+
+    fun requestStoragePermission() {
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val allFilesIntents = listOf(
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                ),
+                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")
+                )
+            )
+            var opened = false
+            for (intent in allFilesIntents) {
+                if (runCatching { intent.resolveActivity(pm) != null }.getOrDefault(false)) {
+                    opened = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                    if (opened) break
+                }
+            }
+            if (!opened && Build.VERSION.SDK_INT <= 32) {
+                readPermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+            } else if (!opened) {
+                statusMessage = "当前手表系统无全盘授权页，可使用「应用专属书库」或 Wi-Fi 传书"
+                isError = true
+            }
+        } else {
+            readPermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    // Index of the "file_section_header" item inside LazyColumn so clicking a directory jumps right to files
+    val fileSectionIndex = remember(hasStoragePerm, hasDocPicker, activeTab) {
+        // 0: title, 1..4: 4 quick tabs, 5: filter (if not MEDIA_INDEX), optional perm, optional docPicker -> section header
+        var idx = 1 + BrowserTab.entries.size
+        if (activeTab != BrowserTab.MEDIA_INDEX) idx++
+        if (!hasStoragePerm) idx++
+        if (hasDocPicker) idx++
+        idx
+    }
+
+    fun switchTab(tab: BrowserTab) {
+        activeTab = tab
+        statusMessage = null
+        when (tab) {
+            BrowserTab.STORAGE -> {
+                currentDir = externalStorageRoot
+                if (!hasStoragePerm) {
+                    statusMessage = "访问手表根目录需先点「授权访问手表存储」"
+                    isError = false
+                }
+            }
+            BrowserTab.DOWNLOAD -> {
+                currentDir = downloadDir
+                if (!hasStoragePerm) {
+                    statusMessage = "访问下载目录需先点「授权访问手表存储」"
+                    isError = false
+                }
+            }
+            BrowserTab.MEDIA_INDEX -> {
+                if (!hasStoragePerm) {
+                    statusMessage = "检索媒体书库需先点「授权访问手表存储」"
+                    isError = false
+                }
+            }
+            BrowserTab.APP_BOOKS -> {
+                currentDir = appBooksDir
+            }
+        }
+        refreshToken++
+        scope.launch {
+            listState.animateScrollToItem(fileSectionIndex)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WatchPalette.PureBlack)
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = shapeSpec.listHorizontalDp,
+                end = shapeSpec.listHorizontalDp,
+                top = shapeSpec.listVerticalEdgeDp,
+                bottom = shapeSpec.listVerticalEdgeDp + 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 0. Top header row
+            item(key = "title_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "本地文件",
+                        color = WatchPalette.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WatchPalette.SurfaceElevated)
+                            .clickable(onClick = onBack)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "返回",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // 1..4. Quick root directories stacked vertically, full-width, large readable text
+            items(BrowserTab.entries, key = { "tab_${it.name}" }) { tab ->
+                val selected = activeTab == tab
+                FullWidthMenuCard(
+                    title = tab.title,
+                    subtitle = tab.subtitle,
+                    selected = selected,
+                    onClick = { switchTab(tab) }
+                )
+            }
+
+            // Filter toggle (stacked full-width)
+            if (activeTab != BrowserTab.MEDIA_INDEX) {
+                item(key = "filter_toggle") {
+                    FullWidthMenuCard(
+                        title = if (onlyBooksFilter) "当前筛选：仅显示 TXT / EPUB" else "当前筛选：显示全部文件",
+                        subtitle = "点击切换文件过滤方式",
+                        selected = onlyBooksFilter,
+                        onClick = { onlyBooksFilter = !onlyBooksFilter }
+                    )
+                }
+            }
+
+            // Storage permission request button (stacked full-width when needed)
+            if (!hasStoragePerm) {
+                item(key = "perm_btn") {
+                    FullWidthMenuCard(
+                        title = "授权访问手表存储",
+                        subtitle = "允许读取下载目录与本地书籍",
+                        selected = true,
+                        onClick = { requestStoragePermission() }
+                    )
+                }
+            }
+
+            // System file picker (shown whenever device has DocumentsUI, even if storage perm denied)
+            if (hasDocPicker) {
+                item(key = "doc_picker_btn") {
+                    FullWidthMenuCard(
+                        title = "打开系统文件选择器",
+                        subtitle = "无需全盘权限直接选书导入",
+                        selected = !hasStoragePerm,
+                        onClick = {
+                            runCatching {
+                                documentPickerLauncher.launch(
+                                    arrayOf("text/plain", "application/epub+zip", "*/*")
+                                )
+                            }.onFailure {
+                                statusMessage = "无法拉起系统文件选择器"
+                                isError = true
+                            }
+                        }
+                    )
+                }
+            }
+
+            // File list section header & current path
+            item(key = "file_section_header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "文件列表（${entries.size}项）",
+                        color = WatchPalette.AccentBlue,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (activeTab == BrowserTab.MEDIA_INDEX) {
+                            "位置：系统 MediaStore 公共 TXT/EPUB"
+                        } else {
+                            formatShortPath(currentDir.absolutePath, externalStorageRoot.absolutePath)
+                        },
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                    if (statusMessage != null) {
+                        Text(
+                            text = statusMessage.orEmpty(),
+                            color = if (isError) WatchPalette.DangerRed else WatchPalette.AccentGreen,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+
+            // Up one directory button (full-width, big font)
+            val parent = currentDir.parentFile
+            if (activeTab != BrowserTab.MEDIA_INDEX &&
+                parent != null &&
+                currentDir.absolutePath != "/" &&
+                currentDir.absolutePath != externalStorageRoot.absolutePath
+            ) {
+                item(key = "parent_dir") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WatchPalette.SurfaceElevated)
+                            .clickable {
+                                currentDir = parent
+                                statusMessage = null
+                            }
+                            .padding(horizontal = 12.dp, vertical = 11.dp)
+                    ) {
+                        Text(
+                            text = "↩ 返回上级目录",
+                            color = WatchPalette.AccentBlue,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            when {
+                isLoading -> {
+                    item(key = "loading") {
+                        Text(
+                            text = "正在读取目录...",
+                            color = WatchPalette.TextSecondary,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                }
+
+                entries.isEmpty() -> {
+                    item(key = "empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(WatchPalette.SurfaceDark)
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    !hasStoragePerm && activeTab != BrowserTab.APP_BOOKS -> {
+                                        if (hasDocPicker) {
+                                            "尚未获取存储权限，请向上滑动点「打开系统文件选择器」或「授权访问手表存储」。"
+                                        } else {
+                                            "尚未获取存储权限，请向上滑动点「授权访问手表存储」，或选择「应用专属书库」。"
+                                        }
+                                    }
+                                    activeTab == BrowserTab.MEDIA_INDEX -> {
+                                        "系统媒体库暂未扫描到公共 TXT/EPUB 文件，可切换到「手表存储根目录」或「应用专属书库」查找。"
+                                    }
+                                    onlyBooksFilter -> {
+                                        "此目录下暂无文件夹或 TXT/EPUB 书籍，可切换上方筛选查看全部文件。"
+                                    }
+                                    else -> "当前目录为空。"
+                                },
+                                color = WatchPalette.TextSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    items(items = entries, key = { it.key }) { item ->
+                        FileRowCard(
+                            item = item,
+                            onClick = {
+                                when {
+                                    item.isDirectory && item.file != null -> {
+                                        currentDir = item.file
+                                        statusMessage = null
+                                        scope.launch {
+                                            listState.scrollToItem(fileSectionIndex)
+                                        }
+                                    }
+                                    item.isSupportedBook && item.file != null -> {
+                                        pendingConfirmFile = item
+                                    }
+                                    item.isSupportedBook && item.contentUri != null -> {
+                                        scope.launch {
+                                            statusMessage = "正在导入：${item.displayName}"
+                                            isError = false
+                                            runCatching { bookRepository.importFromContentUri(item.contentUri) }
+                                                .onSuccess { book ->
+                                                    statusMessage = "已导入：${book.title}"
+                                                    onOpenBook(book.id)
+                                                }
+                                                .onFailure { err ->
+                                                    statusMessage = "导入失败：${err.message ?: "无法读取"}"
+                                                    isError = true
+                                                }
+                                        }
+                                    }
+                                    else -> {
+                                        statusMessage = "目前仅支持导入 TXT 与 EPUB 格式"
+                                        isError = true
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Interactive Add-to-Bookshelf (auto-split) vs Delete confirmation overlay (#12)
+        val confirmItem = pendingConfirmFile
+        if (confirmItem != null && confirmItem.file != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(WatchPalette.PureBlack.copy(alpha = 0.94f))
+                    .padding(horizontal = shapeSpec.listHorizontalDp + 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "是否加入书架？",
+                        color = WatchPalette.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${confirmItem.displayName} (${confirmItem.formatTag} · ${confirmItem.sizeText})",
+                        color = WatchPalette.AccentBlue,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "加入书架将自动智能分章；选择不添加则会删除该文件。",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CompactActionPill(
+                        text = "加入书架（自动分章）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val f = confirmItem.file
+                            pendingConfirmFile = null
+                            scope.launch {
+                                statusMessage = "正在智能分章导入：${f.name}"
+                                isError = false
+                                runCatching { bookRepository.importPickedFile(f) }
+                                    .onSuccess { book ->
+                                        statusMessage = "已入架：${book.title}（${book.totalChapters}章）"
+                                        onOpenBook(book.id)
+                                    }
+                                    .onFailure { err ->
+                                        statusMessage = "导入失败：${err.message ?: "无法解析"}"
+                                        isError = true
+                                    }
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "不添加并删除源文件",
+                        danger = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val f = confirmItem.file
+                            pendingConfirmFile = null
+                            val deleted = runCatching { f.delete() }.getOrDefault(false)
+                            statusMessage = if (deleted) "已删除文件：${f.name}" else "无权删除该路径下的文件"
+                            isError = !deleted
+                            refreshToken++
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "取消",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { pendingConfirmFile = null }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullWidthMenuCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) WatchPalette.AccentBlue.copy(alpha = 0.22f)
+                else WatchPalette.SurfaceDark
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = title,
+            color = if (selected) WatchPalette.AccentBlue else WatchPalette.TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = subtitle,
+            color = WatchPalette.TextSecondary,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun FileRowCard(
+    item: FileEntryItem,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(WatchPalette.SurfaceDark)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = if (item.isDirectory) "📁 ${item.displayName}" else item.displayName,
+            color = if (item.isDirectory || item.isSupportedBook) {
+                WatchPalette.TextPrimary
+            } else {
+                WatchPalette.TextSecondary
+            },
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = if (item.isSupportedBook || item.isDirectory) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (item.isDirectory) "文件夹 · 点击进入" else item.sizeText,
+                color = WatchPalette.TextSecondary,
+                fontSize = 12.sp
+            )
+            Text(
+                text = if (item.isDirectory) "打开" else item.formatTag,
+                color = when {
+                    item.isSupportedBook -> WatchPalette.AccentGreen
+                    item.isDirectory -> WatchPalette.AccentBlue
+                    else -> WatchPalette.TextSecondary
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(WatchPalette.SurfaceElevated)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+private fun hasSystemDocumentPicker(context: Context): Boolean {
+    return runCatching {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        intent.resolveActivity(context.packageManager) != null
+    }.getOrDefault(false)
+}
+
+private fun hasExternalStorageAccess(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager() ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun queryMediaStoreBooks(context: Context): List<FileEntryItem> {
+    val result = mutableListOf<FileEntryItem>()
+    val uri = MediaStore.Files.getContentUri("external")
+    val projection = arrayOf(
+        MediaStore.Files.FileColumns._ID,
+        MediaStore.Files.FileColumns.DISPLAY_NAME,
+        MediaStore.Files.FileColumns.SIZE
+    )
+    val selection =
+        "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.txt' OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.TXT' OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.epub' OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.EPUB'"
+    val sortOrder = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+
+    runCatching {
+        context.contentResolver.query(uri, projection, selection, null, sortOrder)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val name = cursor.getString(nameCol).orEmpty()
+                if (name.isBlank()) continue
+                val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                val ext = name.substringAfterLast('.', "").uppercase(Locale.US)
+                val itemUri = ContentUris.withAppendedId(uri, id)
+                result.add(
+                    FileEntryItem(
+                        key = "media_$id",
+                        displayName = name,
+                        contentUri = itemUri,
+                        isDirectory = false,
+                        isSupportedBook = ext == "TXT" || ext == "EPUB",
+                        formatTag = ext.ifBlank { "BOOK" },
+                        sizeText = formatFileSize(size)
+                    )
+                )
+            }
+        }
+    }
+    return result
+}
+
+private fun listDirectoryEntries(dir: File, onlyBooks: Boolean): List<FileEntryItem> {
+    if (!dir.exists() || !dir.isDirectory) return emptyList()
+    val raw = runCatching { dir.listFiles() }.getOrNull().orEmpty()
+    val result = mutableListOf<FileEntryItem>()
+
+    for (f in raw) {
+        if (f.name.startsWith(".")) continue
+        if (f.isDirectory) {
+            result.add(
+                FileEntryItem(
+                    key = f.absolutePath,
+                    displayName = f.name,
+                    file = f,
+                    isDirectory = true,
+                    isSupportedBook = false,
+                    formatTag = "目录",
+                    sizeText = ""
+                )
+            )
+        } else if (f.isFile) {
+            val ext = f.extension.uppercase(Locale.US)
+            val supported = ext == "TXT" || ext == "EPUB"
+            if (onlyBooks && !supported) continue
+            result.add(
+                FileEntryItem(
+                    key = f.absolutePath,
+                    displayName = f.name,
+                    file = f,
+                    isDirectory = false,
+                    isSupportedBook = supported,
+                    formatTag = ext.ifBlank { "文件" },
+                    sizeText = formatFileSize(f.length())
+                )
+            )
+        }
+    }
+
+    return result.sortedWith(
+        compareByDescending<FileEntryItem> { it.isDirectory }
+            .thenByDescending { it.isSupportedBook }
+            .thenBy { it.displayName.lowercase(Locale.ROOT) }
+    )
+}
+
+private fun formatFileSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
+        else -> String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f))
+    }
+}
+
+private fun formatShortPath(fullPath: String, rootPath: String): String {
+    return if (fullPath.startsWith(rootPath)) {
+        val rel = fullPath.removePrefix(rootPath)
+        if (rel.isEmpty()) "位置：手表存储/" else "位置：手表存储$rel"
+    } else {
+        "位置：$fullPath"
+    }
+}

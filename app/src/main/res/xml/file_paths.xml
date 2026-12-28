@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="webview_installer"
+        path="webview_installer/" />
+    <cache-path
+        name="app_updates"
+        path="app_updates/" />
+</paths>

@@ -1,0 +1,348 @@
+package com.watchreader.ui.reader
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.watchreader.data.db.BookEntity
+import com.watchreader.data.db.ChapterEntity
+import com.watchreader.data.repo.BookRepository
+import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.source.OnlineBookResult
+import com.watchreader.engine.source.OnlineSearchEngine
+import com.watchreader.engine.source.SearchFilterMode
+import com.watchreader.engine.source.SourceType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class ChapterLanding {
+    START,
+    END,
+    SAVED_OFFSET
+}
+
+data class ReaderUiState(
+    val book: BookEntity? = null,
+    val chapters: List<ChapterEntity> = emptyList(),
+    val totalChaptersCount: Int = 0,
+    val currentChapterIndex: Int = 0,
+    val currentChapterTitle: String = "",
+    val chapterText: String = "",
+    val targetCharOffset: Int = 0,
+    val landing: ChapterLanding = ChapterLanding.SAVED_OFFSET,
+    val chapterChangeToken: Int = 0,
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val actionNotice: String? = null,
+    val isSearchingAltSources: Boolean = false,
+    val alternativeSources: List<OnlineBookResult> = emptyList()
+)
+
+class ReaderViewModel(
+    private val bookId: Long,
+    private val bookRepository: BookRepository,
+    private val sourceRepository: SourceRepository,
+    private val onlineSearchEngine: OnlineSearchEngine
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ReaderUiState())
+    val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+
+    init {
+        loadBook()
+    }
+
+    /**
+     * Fast-start local/online chapter loader (v2.0.0):
+     * Reads ONLY the active chapter first so text renders in < 50ms, then loads the full TOC
+     * in the background without blocking first paint.
+     */
+    private fun loadBook() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val book = bookRepository.getBook(bookId)
+            if (book == null) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = "书籍不存在或已被删除") }
+                return@launch
+            }
+            val startIdx = book.currentChapterIndex.coerceAtLeast(0)
+            var activeChapter = bookRepository.getChapterAtIndex(bookId, startIdx)
+            var preloadedChapters: List<ChapterEntity>? = null
+            if (activeChapter == null) {
+                val all = bookRepository.getChapters(bookId)
+                preloadedChapters = all
+                if (all.isEmpty()) {
+                    _uiState.update { it.copy(book = book, isLoading = false, errorMessage = "未解析到有效章节") }
+                    return@launch
+                }
+                activeChapter = all[startIdx.coerceIn(0, all.lastIndex)]
+            }
+
+            val resolvedIdx = activeChapter.chapterIndex
+            runCatching { bookRepository.readChapterContent(book, activeChapter) }
+                .onSuccess { content ->
+                    _uiState.update {
+                        it.copy(
+                            book = book,
+                            chapters = preloadedChapters ?: it.chapters,
+                            totalChaptersCount = maxOf(book.totalChapters, preloadedChapters?.size ?: 1),
+                            currentChapterIndex = resolvedIdx,
+                            currentChapterTitle = activeChapter.title,
+                            chapterText = content,
+                            targetCharOffset = book.currentCharOffset.coerceIn(0, content.length),
+                            landing = ChapterLanding.SAVED_OFFSET,
+                            chapterChangeToken = it.chapterChangeToken + 1,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                    // Load full TOC list asynchronously in background if not already loaded
+                    if (preloadedChapters == null) {
+                        launch {
+                            val all = bookRepository.getChapters(bookId)
+                            _uiState.update {
+                                it.copy(
+                                    chapters = all,
+                                    totalChaptersCount = all.size.coerceAtLeast(it.totalChaptersCount)
+                                )
+                            }
+                            if (book.isOnlineBook && all.isNotEmpty()) {
+                                bookRepository.prefetchNextOnlineChapters(book, all, resolvedIdx, count = 2)
+                            }
+                        }
+                    } else if (book.isOnlineBook) {
+                        launch {
+                            bookRepository.prefetchNextOnlineChapters(book, preloadedChapters, resolvedIdx, count = 2)
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val all = preloadedChapters ?: bookRepository.getChapters(bookId)
+                    _uiState.update {
+                        it.copy(
+                            book = book,
+                            chapters = all,
+                            totalChaptersCount = all.size.coerceAtLeast(book.totalChapters),
+                            currentChapterIndex = resolvedIdx,
+                            currentChapterTitle = activeChapter.title,
+                            isLoading = false,
+                            errorMessage = err.message ?: "章节加载失败"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun goToChapter(index: Int, landing: ChapterLanding = ChapterLanding.START) {
+        val state = _uiState.value
+        val book = state.book ?: return
+        viewModelScope.launch {
+            val chapter = state.chapters.getOrNull(index)
+                ?: bookRepository.getChapterAtIndex(book.id, index)
+                ?: return@launch
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching { bookRepository.readChapterContent(book, chapter) }
+                .onSuccess { content ->
+                    val offset = when (landing) {
+                        ChapterLanding.START -> 0
+                        ChapterLanding.END -> (content.length - 1).coerceAtLeast(0)
+                        ChapterLanding.SAVED_OFFSET -> 0
+                    }
+                    bookRepository.saveProgressFireAndForget(book.id, chapter.chapterIndex, offset)
+                    _uiState.update {
+                        it.copy(
+                            currentChapterIndex = chapter.chapterIndex,
+                            currentChapterTitle = chapter.title,
+                            chapterText = content,
+                            targetCharOffset = offset,
+                            landing = landing,
+                            chapterChangeToken = it.chapterChangeToken + 1,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                    if (book.isOnlineBook && state.chapters.isNotEmpty()) {
+                        launch {
+                            bookRepository.prefetchNextOnlineChapters(book, state.chapters, chapter.chapterIndex, count = 2)
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            currentChapterIndex = chapter.chapterIndex,
+                            currentChapterTitle = chapter.title,
+                            isLoading = false,
+                            errorMessage = err.message ?: "网络章节加载失败"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun retryCurrentChapter() {
+        val idx = _uiState.value.currentChapterIndex
+        goToChapter(idx, ChapterLanding.START)
+    }
+
+    fun nextChapter(): Boolean {
+        val state = _uiState.value
+        val total = maxOf(state.chapters.size, state.totalChaptersCount)
+        if (state.currentChapterIndex + 1 >= total) return false
+        goToChapter(state.currentChapterIndex + 1, ChapterLanding.START)
+        return true
+    }
+
+    fun prevChapter(landAtEnd: Boolean = true): Boolean {
+        val state = _uiState.value
+        if (state.currentChapterIndex - 1 < 0) return false
+        goToChapter(
+            index = state.currentChapterIndex - 1,
+            landing = if (landAtEnd) ChapterLanding.END else ChapterLanding.START
+        )
+        return true
+    }
+
+    /**
+     * Application-scoped persistence: survives ReaderScreen disposal / back navigation / screen off.
+     */
+    fun saveProgress(chapterIndex: Int, charOffset: Int) {
+        val book = _uiState.value.book ?: return
+        bookRepository.saveProgressFireAndForget(book.id, chapterIndex, charOffset.coerceAtLeast(0))
+    }
+
+    fun reSplitLocalChapters() {
+        val book = _uiState.value.book ?: return
+        if (book.isOnlineBook) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionNotice = "正在智能重新分章...") }
+            runCatching { bookRepository.reSplitLocalBook(book.id) }
+                .onSuccess { count ->
+                    _uiState.update { it.copy(actionNotice = "智能分章完成（共 $count 章）") }
+                    loadBook()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(actionNotice = "分章失败：${err.message ?: "文件异常"}") }
+                }
+        }
+    }
+
+    fun refreshOnlineToc() {
+        val book = _uiState.value.book ?: return
+        if (!book.isOnlineBook) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionNotice = "正在刷新目录...") }
+            runCatching { bookRepository.refreshOnlineBookToc(book.id) }
+                .onSuccess { count ->
+                    val updatedChapters = bookRepository.getChapters(book.id)
+                    _uiState.update {
+                        it.copy(
+                            chapters = updatedChapters,
+                            totalChaptersCount = updatedChapters.size,
+                            actionNotice = "目录已更新（共 $count 章）"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(actionNotice = "刷新失败：${err.message ?: "网络异常"}") }
+                }
+        }
+    }
+
+    fun cacheUpcomingChapters(count: Int) {
+        val state = _uiState.value
+        val book = state.book ?: return
+        if (!book.isOnlineBook || state.chapters.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(actionNotice = "准备缓存后续 $count 章...") }
+            runCatching {
+                bookRepository.cacheUpcomingOnlineChapters(
+                    book = book,
+                    chapters = state.chapters,
+                    startIndex = state.currentChapterIndex + 1,
+                    count = count
+                ) { done, total, chTitle ->
+                    _uiState.update { it.copy(actionNotice = "缓存中 ($done/$total)：$chTitle") }
+                }
+            }.onSuccess { (cached, stopNote) ->
+                val suffix = if (stopNote != null) "（$stopNote）" else ""
+                _uiState.update {
+                    it.copy(actionNotice = "已缓存 $cached 章离线可读$suffix")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(actionNotice = "缓存失败：${err.message ?: "网络异常"}")
+                }
+            }
+        }
+    }
+
+    fun searchAlternativeSources() {
+        val book = _uiState.value.book ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isSearchingAltSources = true, alternativeSources = emptyList(), actionNotice = null)
+            }
+            val streamableTypes = setOf(
+                SourceType.LEGADO.name,
+                SourceType.LEGADO_WEB.name,
+                SourceType.ZONGHENG_FREE.name,
+                SourceType.SFACG_FREE.name,
+                SourceType.WIKISOURCE.name,
+                SourceType.CUSTOM_WEBSITE.name
+            )
+            val enabledStreamSources = sourceRepository.getEnabledSources()
+                .filter { it.type in streamableTypes }
+            val results = onlineSearchEngine.searchAllBlocking(
+                sources = enabledStreamSources,
+                keyword = book.title,
+                filterMode = SearchFilterMode.TITLE
+            )
+            _uiState.update {
+                it.copy(
+                    isSearchingAltSources = false,
+                    alternativeSources = results
+                )
+            }
+        }
+    }
+
+    fun switchToSource(candidate: OnlineBookResult, onDone: () -> Unit) {
+        val book = _uiState.value.book ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, actionNotice = "正在切换书源...") }
+            runCatching { bookRepository.switchOnlineBookSource(book.id, candidate) }
+                .onSuccess {
+                    _uiState.update { it.copy(actionNotice = "已换源：${candidate.sourceName}") }
+                    loadBook()
+                    onDone()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            actionNotice = "换源失败：${err.message ?: "无法解析目录"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearActionNotice() {
+        _uiState.update { it.copy(actionNotice = null) }
+    }
+
+    class Factory(
+        private val bookId: Long,
+        private val bookRepository: BookRepository,
+        private val sourceRepository: SourceRepository,
+        private val onlineSearchEngine: OnlineSearchEngine
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ReaderViewModel(bookId, bookRepository, sourceRepository, onlineSearchEngine) as T
+        }
+    }
+}

@@ -1,0 +1,701 @@
+package com.watchreader.data.repo
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.watchreader.data.db.AppDatabase
+import com.watchreader.data.db.BookEntity
+import com.watchreader.data.db.BookFormat
+import com.watchreader.data.db.BookOrigin
+import com.watchreader.data.db.BrowserHistoryEntity
+import com.watchreader.data.db.ChapterEntity
+import com.watchreader.engine.local.EpubBookParser
+import com.watchreader.engine.local.LocalBookParser
+import com.watchreader.engine.local.TxtBookParser
+import com.watchreader.engine.source.OnlineBookResult
+import com.watchreader.engine.source.OnlineSearchEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.charset.StandardCharsets
+
+class BookRepository(
+    private val context: Context,
+    private val database: AppDatabase,
+    private val sourceRepository: SourceRepository,
+    private val onlineSearchEngine: OnlineSearchEngine
+) {
+    private val bookDao = database.bookDao()
+    private val chapterDao = database.chapterDao()
+    private val browserHistoryDao = database.browserHistoryDao()
+    private val parsers: List<LocalBookParser> = listOf(TxtBookParser(), EpubBookParser())
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // In-memory LRU chapter cache (max 8 chapters) for instant chapter switching
+    private val chapterCacheLock = Any()
+    private val chapterTextCache = object : LinkedHashMap<String, String>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > 8
+        }
+    }
+
+    private fun cacheKey(bookId: Long, chapterIndex: Int): String = "$bookId:$chapterIndex"
+
+    private fun invalidateBookCache(bookId: Long) {
+        val prefix = "$bookId:"
+        synchronized(chapterCacheLock) {
+            chapterTextCache.keys.removeAll { it.startsWith(prefix) }
+        }
+    }
+
+    val internalBooksDir: File
+        get() = File(context.filesDir, "books").apply { mkdirs() }
+
+    val adbImportBooksDir: File
+        get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "books").apply { mkdirs() }
+
+    private val onlineCacheRoot: File
+        get() = File(context.filesDir, "online_cache").apply { mkdirs() }
+
+    fun observeBooks(): Flow<List<BookEntity>> = bookDao.observeAllBooks()
+
+    suspend fun getAllBooksSnapshot(): List<BookEntity> = withContext(Dispatchers.IO) {
+        bookDao.getAllBooksSnapshot()
+    }
+
+    suspend fun getBook(bookId: Long): BookEntity? = withContext(Dispatchers.IO) {
+        bookDao.getBookById(bookId)
+    }
+
+    suspend fun getChapters(bookId: Long): List<ChapterEntity> = withContext(Dispatchers.IO) {
+        chapterDao.getChaptersForBook(bookId)
+    }
+
+    suspend fun getChapterAtIndex(bookId: Long, chapterIndex: Int): ChapterEntity? = withContext(Dispatchers.IO) {
+        chapterDao.getChapter(bookId, chapterIndex)
+    }
+
+    fun observeBrowserHistory(): Flow<List<BrowserHistoryEntity>> = browserHistoryDao.observeHistory()
+
+    suspend fun recordBrowserVisit(url: String, title: String) = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.startsWith("http://", true) || cleanUrl.startsWith("https://", true)) {
+            browserHistoryDao.upsert(
+                BrowserHistoryEntity(
+                    url = cleanUrl,
+                    title = title.trim().ifBlank { cleanUrl.substringAfter("://").take(36) },
+                    visitedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun deleteBrowserHistory(url: String) = withContext(Dispatchers.IO) {
+        browserHistoryDao.deleteByUrl(url)
+    }
+
+    suspend fun clearBrowserHistory() = withContext(Dispatchers.IO) {
+        browserHistoryDao.clearAll()
+    }
+
+    suspend fun ensureSampleBookInstalled() = withContext(Dispatchers.IO) {
+        val sampleFile = File(internalBooksDir, "腕阅上手指南.txt")
+        if (!sampleFile.exists()) {
+            context.assets.open("sample/welcome.txt").use { input ->
+                sampleFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+        if (bookDao.getBookByFilePath(sampleFile.absolutePath) == null) {
+            importLocalFile(sampleFile)
+        }
+    }
+
+    suspend fun scanAndImportLocalBooks(): Int = withContext(Dispatchers.IO) {
+        var imported = 0
+        val dirs = listOf(internalBooksDir, adbImportBooksDir).distinctBy { it.absolutePath }
+        for (dir in dirs) {
+            val files = dir.listFiles().orEmpty()
+            for (file in files) {
+                if (!file.isFile) continue
+                if (parsers.none { it.canHandle(file) }) continue
+                if (bookDao.getBookByFilePath(file.absolutePath) != null) continue
+                runCatching {
+                    importLocalFile(file)
+                    imported++
+                }
+            }
+        }
+        imported
+    }
+
+    suspend fun importPickedFile(sourceFile: File): BookEntity = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || !sourceFile.isFile) {
+            throw IllegalArgumentException("文件不存在或无法读取")
+        }
+        if (parsers.none { it.canHandle(sourceFile) }) {
+            throw IllegalArgumentException("目前仅支持 TXT 与 EPUB 格式")
+        }
+        val alreadyInsideApp =
+            sourceFile.parentFile?.absolutePath == internalBooksDir.absolutePath ||
+                sourceFile.parentFile?.absolutePath == adbImportBooksDir.absolutePath
+
+        val targetFile = if (alreadyInsideApp) {
+            sourceFile
+        } else {
+            val dest = File(internalBooksDir, sourceFile.name)
+            if (!dest.exists() || dest.length() != sourceFile.length()) {
+                sourceFile.inputStream().use { input ->
+                    dest.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            dest
+        }
+        importLocalFile(targetFile)
+    }
+
+    suspend fun importFromContentUri(uri: Uri): BookEntity = withContext(Dispatchers.IO) {
+        val displayName = resolveDisplayName(uri) ?: "导入书籍_${System.currentTimeMillis()}.txt"
+        val safeName = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
+        val destFile = File(internalBooksDir, safeName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            destFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        } ?: throw IllegalArgumentException("无法打开所选文件")
+        importLocalFile(destFile)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else null
+                }
+        }.getOrNull()
+    }
+
+    suspend fun importLocalFile(file: File): BookEntity = withContext(Dispatchers.IO) {
+        val parser = parsers.firstOrNull { it.canHandle(file) }
+            ?: throw IllegalArgumentException("不支持的文件格式: ${file.name}")
+        val meta = parser.parseMetadata(file)
+        val format = if (file.extension.equals("epub", ignoreCase = true)) {
+            BookFormat.EPUB
+        } else {
+            BookFormat.TXT
+        }
+
+        val existing = bookDao.getBookByFilePath(file.absolutePath)
+        val bookEntity = BookEntity(
+            id = existing?.id ?: 0L,
+            title = meta.title,
+            author = meta.author,
+            format = format.name,
+            origin = BookOrigin.LOCAL.name,
+            filePath = file.absolutePath,
+            charset = meta.charset,
+            totalChapters = meta.chapters.size,
+            currentChapterIndex = existing?.currentChapterIndex ?: 0,
+            currentCharOffset = existing?.currentCharOffset ?: 0,
+            fileSizeBytes = file.length(),
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            lastReadAt = existing?.lastReadAt ?: 0L
+        )
+
+        val bookId = bookDao.insertBook(bookEntity)
+        chapterDao.replaceChaptersForBook(
+            bookId,
+            meta.chapters.map { ch ->
+                ChapterEntity(
+                    bookId = bookId,
+                    chapterIndex = ch.chapterIndex,
+                    title = ch.title,
+                    startOffset = ch.startOffset,
+                    endOffset = ch.endOffset,
+                    href = ch.href
+                )
+            }
+        )
+        invalidateBookCache(bookId)
+        bookEntity.copy(id = bookId)
+    }
+
+    /**
+     * Phase 3: Adds an online search result to the watch bookshelf.
+     * - Direct-download OPDS / WebDAV books are downloaded locally as EPUB/TXT for full offline reading.
+     * - Chapter-streamed Legado rule books index their TOC into Room and cache chapters on demand.
+     */
+    suspend fun addOnlineBookToShelf(result: OnlineBookResult): BookEntity = withContext(Dispatchers.IO) {
+        val source = sourceRepository.getSourceById(result.sourceId)
+            ?: throw IllegalStateException("对应书源不存在或已被删除")
+
+        if (result.isDirectDownload) {
+            val downloadedFile = onlineSearchEngine.downloadDirectBook(source, result, internalBooksDir)
+            val imported = importLocalFile(downloadedFile)
+            return@withContext imported
+        }
+
+        val existing = bookDao.getOnlineBookByUrl(result.bookUrl)
+        val chapters = onlineSearchEngine.fetchToc(source, result.bookUrl, result.tocUrl)
+        if (chapters.isEmpty()) {
+            throw IllegalStateException("未能从该书源解析到目录，建议尝试换源")
+        }
+
+        val onlineEntity = BookEntity(
+            id = existing?.id ?: 0L,
+            title = result.title,
+            author = result.author.ifBlank { "未知作者" },
+            format = BookFormat.ONLINE.name,
+            origin = BookOrigin.ONLINE.name,
+            filePath = "online://${source.id}/${result.bookUrl.hashCode()}",
+            charset = "UTF-8",
+            totalChapters = chapters.size,
+            currentChapterIndex = (existing?.currentChapterIndex ?: 0).coerceIn(0, chapters.lastIndex),
+            currentCharOffset = existing?.currentCharOffset ?: 0,
+            fileSizeBytes = 0L,
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            lastReadAt = existing?.lastReadAt ?: System.currentTimeMillis(),
+            sourceId = source.id,
+            bookUrl = result.bookUrl,
+            tocUrl = result.tocUrl,
+            intro = result.intro,
+            lastChapterTitle = result.lastChapter.ifBlank { chapters.last().title }
+        )
+
+        val bookId = bookDao.insertBook(onlineEntity)
+        chapterDao.replaceChaptersForBook(
+            bookId,
+            chapters.mapIndexed { idx, ch ->
+                ChapterEntity(
+                    bookId = bookId,
+                    chapterIndex = idx,
+                    title = ch.title,
+                    href = ch.url
+                )
+            }
+        )
+        invalidateBookCache(bookId)
+        onlineEntity.copy(id = bookId)
+    }
+
+    /**
+     * Downloads an online book locally for full offline reading:
+     * - Direct-download OPDS / OpenLibrary / Archive books download their EPUB/TXT directly.
+     * - Chapter-based sources (Zdic Guji, Wikisource, Legado) fetch chapters sequentially and
+     *   package them into an offline UTF-8 TXT book imported onto the watch bookshelf.
+     */
+    suspend fun downloadOnlineBookOffline(
+        result: OnlineBookResult,
+        maxChapters: Int = 30,
+        onProgress: (completed: Int, total: Int, chapterTitle: String) -> Unit = { _, _, _ -> }
+    ): BookEntity = withContext(Dispatchers.IO) {
+        val source = sourceRepository.getSourceById(result.sourceId)
+            ?: throw IllegalStateException("对应书源不存在或已被删除")
+
+        if (result.isDirectDownload) {
+            onProgress(0, 1, "正在下载 ${result.downloadFormat.ifBlank { "EPUB" }}...")
+            val downloadedFile = onlineSearchEngine.downloadDirectBook(source, result, internalBooksDir)
+            onProgress(1, 1, "正在导入书架...")
+            return@withContext importLocalFile(downloadedFile)
+        }
+
+        onProgress(0, 1, "正在获取目录...")
+        val chapters = onlineSearchEngine.fetchToc(source, result.bookUrl, result.tocUrl)
+        if (chapters.isEmpty()) {
+            throw IllegalStateException("未能从该书源获取到章节目录")
+        }
+
+        val targets = chapters.take(maxChapters.coerceIn(1, 150))
+        val downloaded = mutableListOf<Pair<String, String>>()
+        var paywallNote: String? = null
+        for ((idx, ch) in targets.withIndex()) {
+            onProgress(idx, targets.size, ch.title)
+            val attempt = runCatching {
+                onlineSearchEngine.fetchChapterContent(source, ch.url)
+            }
+            val err = attempt.exceptionOrNull()
+            if (err is com.watchreader.engine.source.PaywallStopException) {
+                paywallNote = err.message ?: "已遇到付费墙，自动停止下载"
+                onProgress(idx, targets.size, "遇到付费墙，已停止并保存前 ${downloaded.size} 章")
+                break
+            }
+            val text = attempt.getOrDefault("")
+            if (text.isNotBlank()) {
+                downloaded.add(ch.title to text)
+            }
+            onProgress(idx + 1, targets.size, ch.title)
+            if (idx + 1 < targets.size) {
+                kotlinx.coroutines.delay(150L)
+            }
+        }
+
+        if (downloaded.isEmpty()) {
+            throw IllegalStateException(paywallNote ?: "章节正文下载失败，请检查网络或尝试换源")
+        }
+
+        val safeTitle = result.title.replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_").trim().take(42)
+            .ifBlank { "offline_${System.currentTimeMillis()}" }
+        val outFile = File(internalBooksDir, "$safeTitle.txt")
+        outFile.parentFile?.mkdirs()
+        outFile.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+            writer.write("《${result.title}》\n")
+            writer.write("作者：${result.author}\n")
+            writer.write("来源：${result.sourceName} · 已下载 ${downloaded.size} 章")
+            if (paywallNote != null) {
+                writer.write("（$paywallNote）")
+            }
+            writer.write("\n========================================\n\n")
+            downloaded.forEachIndexed { idx, (chTitle, body) ->
+                val heading = if (com.watchreader.engine.local.ChapterRegexMatcher.isChapterHeading(chTitle)) {
+                    chTitle
+                } else {
+                    "第${idx + 1}章 $chTitle"
+                }
+                writer.write(heading)
+                writer.write("\n\n")
+                writer.write(body)
+                writer.write("\n\n")
+            }
+        }
+        importLocalFile(outFile)
+    }
+
+    suspend fun readChapterContent(book: BookEntity, chapter: ChapterEntity): String =
+        withContext(Dispatchers.IO) {
+            val key = cacheKey(book.id, chapter.chapterIndex)
+            synchronized(chapterCacheLock) {
+                chapterTextCache[key]
+            }?.let { return@withContext it }
+
+            if (!book.isOnlineBook) {
+                val file = File(book.filePath)
+                val parser = parsers.firstOrNull { it.canHandle(file) }
+                    ?: return@withContext "无法解析该文件格式"
+                val content = parser.readChapterContent(
+                    file = file,
+                    chapterIndex = chapter.chapterIndex,
+                    startOffset = chapter.startOffset,
+                    endOffset = chapter.endOffset,
+                    href = chapter.href,
+                    charsetName = book.charset
+                )
+                synchronized(chapterCacheLock) {
+                    chapterTextCache[key] = content
+                }
+                return@withContext content
+            }
+
+            // Online book: serve from local chapter cache if already downloaded
+            val cacheFile = chapterCacheFile(book.id, chapter.chapterIndex)
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                val cached = cacheFile.readText(StandardCharsets.UTF_8)
+                synchronized(chapterCacheLock) {
+                    chapterTextCache[key] = cached
+                }
+                return@withContext cached
+            }
+
+            val source = sourceRepository.getSourceById(book.sourceId)
+                ?: throw IllegalStateException("书源已删除，请在菜单中「换源」")
+            val content = onlineSearchEngine.fetchChapterContent(source, chapter.href)
+            if (content.isBlank()) {
+                throw IllegalStateException("本章正文为空，请检查网络或尝试换源")
+            }
+            cacheFile.parentFile?.mkdirs()
+            cacheFile.writeText(content, StandardCharsets.UTF_8)
+            synchronized(chapterCacheLock) {
+                chapterTextCache[key] = content
+            }
+            content
+        }
+
+    /**
+     * Silently prefetches the next [count] online chapters to local cache so flipping chapters
+     * stays snappy and survives brief Wi-Fi dropouts.
+     */
+    suspend fun prefetchNextOnlineChapters(
+        book: BookEntity,
+        chapters: List<ChapterEntity>,
+        currentIndex: Int,
+        count: Int = 2
+    ) = withContext(Dispatchers.IO) {
+        if (!book.isOnlineBook) return@withContext
+        val source = sourceRepository.getSourceById(book.sourceId) ?: return@withContext
+        for (offset in 1..count) {
+            val targetIdx = currentIndex + offset
+            if (targetIdx !in chapters.indices) break
+            val cacheFile = chapterCacheFile(book.id, targetIdx)
+            if (cacheFile.exists() && cacheFile.length() > 0L) continue
+            runCatching {
+                val content = onlineSearchEngine.fetchChapterContent(source, chapters[targetIdx].href)
+                if (content.isNotBlank()) {
+                    cacheFile.parentFile?.mkdirs()
+                    cacheFile.writeText(content, StandardCharsets.UTF_8)
+                }
+            }
+        }
+    }
+
+    suspend fun refreshOnlineBookToc(bookId: Long): Int = withContext(Dispatchers.IO) {
+        val book = bookDao.getBookById(bookId) ?: throw IllegalStateException("书籍不存在")
+        if (!book.isOnlineBook) return@withContext book.totalChapters
+        val source = sourceRepository.getSourceById(book.sourceId)
+            ?: throw IllegalStateException("原书源已删除，请换源")
+        val chapters = onlineSearchEngine.fetchToc(source, book.bookUrl, book.tocUrl)
+        if (chapters.isEmpty()) throw IllegalStateException("刷新目录失败或目录为空")
+
+        chapterDao.deleteChaptersForBook(bookId)
+        chapterDao.insertChapters(
+            chapters.mapIndexed { idx, ch ->
+                ChapterEntity(
+                    bookId = bookId,
+                    chapterIndex = idx,
+                    title = ch.title,
+                    href = ch.url
+                )
+            }
+        )
+        bookDao.updateOnlineBookSource(
+            bookId = bookId,
+            sourceId = source.id,
+            bookUrl = book.bookUrl,
+            tocUrl = book.tocUrl,
+            totalChapters = chapters.size,
+            lastChapterTitle = chapters.last().title
+        )
+        chapters.size
+    }
+
+    suspend fun switchOnlineBookSource(bookId: Long, candidate: OnlineBookResult): BookEntity =
+        withContext(Dispatchers.IO) {
+            val book = bookDao.getBookById(bookId) ?: throw IllegalStateException("书籍不存在")
+            val newSource = sourceRepository.getSourceById(candidate.sourceId)
+                ?: throw IllegalStateException("目标书源不存在")
+            val chapters = onlineSearchEngine.fetchToc(newSource, candidate.bookUrl, candidate.tocUrl)
+            if (chapters.isEmpty()) {
+                throw IllegalStateException("目标书源目录为空，换源失败")
+            }
+
+            // Clear stale cached chapters from old source
+            File(onlineCacheRoot, bookId.toString()).deleteRecursively()
+
+            chapterDao.deleteChaptersForBook(bookId)
+            chapterDao.insertChapters(
+                chapters.mapIndexed { idx, ch ->
+                    ChapterEntity(
+                        bookId = bookId,
+                        chapterIndex = idx,
+                        title = ch.title,
+                        href = ch.url
+                    )
+                }
+            )
+            val clampedIdx = book.currentChapterIndex.coerceIn(0, chapters.lastIndex)
+            bookDao.updateOnlineBookSource(
+                bookId = bookId,
+                sourceId = newSource.id,
+                bookUrl = candidate.bookUrl,
+                tocUrl = candidate.tocUrl,
+                totalChapters = chapters.size,
+                lastChapterTitle = chapters.last().title
+            )
+            bookDao.updateReadingProgress(bookId, clampedIdx, 0)
+            bookDao.getBookById(bookId) ?: book
+        }
+
+    suspend fun saveProgress(bookId: Long, chapterIndex: Int, charOffset: Int) =
+        withContext(Dispatchers.IO) {
+            bookDao.updateReadingProgress(
+                bookId = bookId,
+                chapterIndex = chapterIndex,
+                charOffset = charOffset
+            )
+        }
+
+    /**
+     * Application-scoped fire-and-forget progress persistence so exiting ReaderScreen or
+     * cancelling ViewModelScope NEVER drops the user's saved reading position.
+     */
+    fun saveProgressFireAndForget(bookId: Long, chapterIndex: Int, charOffset: Int) {
+        persistScope.launch {
+            runCatching {
+                bookDao.updateReadingProgress(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex.coerceAtLeast(0),
+                    charOffset = charOffset.coerceAtLeast(0),
+                    lastReadAt = System.currentTimeMillis()
+                )
+            }
+        }
+    }
+
+    /**
+     * Re-indexes a local TXT/EPUB book using the v2 smart autonomous chapter splitter.
+     */
+    suspend fun reSplitLocalBook(bookId: Long): Int = withContext(Dispatchers.IO) {
+        val book = bookDao.getBookById(bookId) ?: throw IllegalStateException("书籍不存在")
+        if (book.isOnlineBook) return@withContext book.totalChapters
+        val file = File(book.filePath)
+        if (!file.exists()) throw IllegalStateException("本地书籍文件不存在")
+        val parser = parsers.firstOrNull { it.canHandle(file) }
+            ?: throw IllegalStateException("不支持的本地文件格式")
+        val meta = parser.parseMetadata(file)
+        chapterDao.replaceChaptersForBook(
+            bookId,
+            meta.chapters.map { ch ->
+                ChapterEntity(
+                    bookId = bookId,
+                    chapterIndex = ch.chapterIndex,
+                    title = ch.title,
+                    startOffset = ch.startOffset,
+                    endOffset = ch.endOffset,
+                    href = ch.href
+                )
+            }
+        )
+        bookDao.updateTotalChapters(bookId, meta.chapters.size)
+        val clampedIdx = book.currentChapterIndex.coerceIn(0, (meta.chapters.size - 1).coerceAtLeast(0))
+        bookDao.updateReadingProgress(bookId, clampedIdx, 0)
+        invalidateBookCache(bookId)
+        meta.chapters.size
+    }
+
+    suspend fun deleteBook(book: BookEntity, deleteSourceFile: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            bookDao.deleteBookById(book.id)
+            if (book.isOnlineBook) {
+                File(onlineCacheRoot, book.id.toString()).deleteRecursively()
+            } else if (deleteSourceFile) {
+                runCatching { File(book.filePath).delete() }
+            }
+        }
+
+    suspend fun deleteBookById(bookId: Long, deleteSourceFile: Boolean = false): Boolean =
+        withContext(Dispatchers.IO) {
+            val book = bookDao.getBookById(bookId) ?: return@withContext false
+            deleteBook(book, deleteSourceFile)
+            true
+        }
+
+    /**
+     * Phase 4: Batch caches the next [count] chapters of an online book to local cache for
+     * offline commuting, stopping cleanly if a paywall is encountered.
+     */
+    suspend fun cacheUpcomingOnlineChapters(
+        book: BookEntity,
+        chapters: List<ChapterEntity>,
+        startIndex: Int,
+        count: Int,
+        onProgress: (done: Int, total: Int, title: String) -> Unit = { _, _, _ -> }
+    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        if (!book.isOnlineBook) return@withContext 0 to null
+        val source = sourceRepository.getSourceById(book.sourceId)
+            ?: throw IllegalStateException("书源已删除，请先在线换源")
+
+        val endExclusive = minOf(chapters.size, startIndex + count.coerceIn(1, 100))
+        if (startIndex >= endExclusive) return@withContext 0 to null
+        val total = endExclusive - startIndex
+        var cachedCount = 0
+        var stopNote: String? = null
+
+        for (i in startIndex until endExclusive) {
+            val ch = chapters[i]
+            val step = i - startIndex
+            onProgress(step, total, ch.title)
+            val cacheFile = chapterCacheFile(book.id, ch.chapterIndex)
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                cachedCount++
+                onProgress(step + 1, total, ch.title)
+                continue
+            }
+            val res = runCatching { onlineSearchEngine.fetchChapterContent(source, ch.href) }
+            val err = res.exceptionOrNull()
+            if (err is com.watchreader.engine.source.PaywallStopException) {
+                stopNote = "遇到付费墙，已自动停止"
+                break
+            }
+            val text = res.getOrDefault("")
+            if (text.isNotBlank()) {
+                cacheFile.parentFile?.mkdirs()
+                cacheFile.writeText(text, StandardCharsets.UTF_8)
+                cachedCount++
+            }
+            onProgress(step + 1, total, ch.title)
+            if (i + 1 < endExclusive) {
+                kotlinx.coroutines.delay(140L)
+            }
+        }
+        cachedCount to stopNote
+    }
+
+    data class StorageUsageInfo(
+        val localBooksBytes: Long,
+        val localBookFilesCount: Int,
+        val onlineCacheBytes: Long,
+        val onlineCacheFilesCount: Int,
+        val webViewCacheBytes: Long
+    ) {
+        val totalBytes: Long get() = localBooksBytes + onlineCacheBytes + webViewCacheBytes
+    }
+
+    suspend fun inspectStorageUsage(): StorageUsageInfo = withContext(Dispatchers.IO) {
+        val (booksBytes, booksCount) = measureDirectory(internalBooksDir)
+        val (cacheBytes, cacheCount) = measureDirectory(onlineCacheRoot)
+        val webViewDir = File(context.dataDir, "app_webview")
+        val httpCacheDir = context.cacheDir
+        val (wvBytes, _) = measureDirectory(webViewDir)
+        val (appCacheBytes, _) = measureDirectory(httpCacheDir)
+        StorageUsageInfo(
+            localBooksBytes = booksBytes,
+            localBookFilesCount = booksCount,
+            onlineCacheBytes = cacheBytes,
+            onlineCacheFilesCount = cacheCount,
+            webViewCacheBytes = wvBytes + appCacheBytes
+        )
+    }
+
+    suspend fun clearOnlineChapterCache(): Long = withContext(Dispatchers.IO) {
+        val (before, _) = measureDirectory(onlineCacheRoot)
+        onlineCacheRoot.listFiles()?.forEach { it.deleteRecursively() }
+        before
+    }
+
+    suspend fun clearBrowserAndAppCache(): Long = withContext(Dispatchers.IO) {
+        val webViewCache = File(context.dataDir, "app_webview/Default/Cache")
+        val webViewCodeCache = File(context.dataDir, "app_webview/Default/Code Cache")
+        val (b1, _) = measureDirectory(webViewCache)
+        val (b2, _) = measureDirectory(webViewCodeCache)
+        val (b3, _) = measureDirectory(context.cacheDir)
+        runCatching { webViewCache.deleteRecursively() }
+        runCatching { webViewCodeCache.deleteRecursively() }
+        runCatching { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+        b1 + b2 + b3
+    }
+
+    private fun measureDirectory(dir: File): Pair<Long, Int> {
+        if (!dir.exists()) return 0L to 0
+        var bytes = 0L
+        var files = 0
+        dir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                bytes += f.length()
+                files++
+            }
+        }
+        return bytes to files
+    }
+
+    private fun chapterCacheFile(bookId: Long, chapterIndex: Int): File {
+        return File(File(onlineCacheRoot, bookId.toString()), "$chapterIndex.txt")
+    }
+}
