@@ -167,8 +167,8 @@ class ResumableDownloadTest {
 
     @Test
     fun pauseMidFlightAndResumeViaHttp206RangeProducesByteIdenticalFile() {
-        val payload = deterministicBytes(128 * 1024, seed = 7)
-        val server = MockRangeDownloadServer(payload, initialEtag = "\"apk-v1\"", delayPerChunkMs = 10L)
+        val payload = deterministicBytes(256 * 1024, seed = 7)
+        val server = MockRangeDownloadServer(payload, initialEtag = "\"apk-v1\"", delayPerChunkMs = 15L)
         server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
         val tempDir = Files.createTempDirectory("resumable_206_").toFile()
         try {

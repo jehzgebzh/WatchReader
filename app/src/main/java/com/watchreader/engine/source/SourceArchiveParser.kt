@@ -176,11 +176,14 @@ object SourceArchiveParser {
         val hasLegadoKeys = obj.has("bookSourceUrl") ||
             obj.has("ruleSearch") ||
             obj.has("ruleToc") ||
-            obj.has("ruleContent")
+            obj.has("ruleContent") ||
+            obj.has("ruleSearchUrl") ||
+            obj.has("ruleChapterList") ||
+            obj.has("ruleBookContent")
         if (!hasLegadoKeys) return false
         val name = obj.optStr("bookSourceName").ifBlank { obj.optStr("name") }
         val url = obj.optStr("bookSourceUrl").ifBlank { obj.optStr("url") }
-        val searchUrl = obj.optStr("searchUrl")
+        val searchUrl = obj.optStr("searchUrl").ifBlank { obj.optStr("ruleSearchUrl") }
         return name.isNotBlank() && (url.isNotBlank() || searchUrl.isNotBlank())
     }
 

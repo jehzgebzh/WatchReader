@@ -50,7 +50,135 @@ class GenericWebsiteProvider : OnlineBookProvider {
             SourceCookieStore.absorbSetCookies(source.id, resp.finalUrl.ifBlank { targetUrl }, resp.setCookies)
         }
         if (resp.code !in 200..299 || resp.bodyText.isBlank()) return emptyList()
-        return parseWebsiteLinks(source, resp.bodyText, resp.finalUrl.ifBlank { targetUrl }, kw, filterMode, cfg.searchUrlTemplate.isNotBlank())
+        val finalUrl = resp.finalUrl.ifBlank { targetUrl }
+
+        // If user did not configure a searchUrlTemplate and typed a real keyword,
+        // automatically discover and submit the site's built-in <form> search box (GET or POST)!
+        if (cfg.searchUrlTemplate.isBlank() && kw.isNotBlank() && kw != "*") {
+            val formResult = trySubmitDiscoveredSearchForm(source, resp.bodyText, finalUrl, kw, baseUrl, filterMode)
+            if (formResult.isNotEmpty()) return formResult
+        }
+
+        return parseWebsiteLinks(source, resp.bodyText, finalUrl, kw, filterMode, cfg.searchUrlTemplate.isNotBlank())
+    }
+
+    internal data class DiscoveredSearchForm(
+        val actionUrl: String,
+        val method: String,
+        val queryParamName: String,
+        val extraFields: Map<String, String>,
+        val charset: String
+    )
+
+    internal fun discoverSearchForm(html: String, pageUrl: String): DiscoveredSearchForm? {
+        val doc = Jsoup.parse(html, pageUrl)
+        val charset = detectHtmlCharsetHint(html)
+        val knownNames = setOf(
+            "q", "query", "key", "keyword", "keywords", "searchkey", "search",
+            "wd", "word", "kw", "s", "title", "bookname", "searchvalue"
+        )
+        for (form in doc.select("form")) {
+            val inputs = form.select("input")
+            val queryInput = inputs.firstOrNull { inp ->
+                val type = inp.attr("type").lowercase()
+                val name = inp.attr("name").trim().lowercase()
+                name.isNotEmpty() && (type == "search" || name in knownNames)
+            } ?: inputs.firstOrNull { inp ->
+                val type = inp.attr("type").lowercase()
+                val name = inp.attr("name").trim()
+                val placeholder = inp.attr("placeholder")
+                name.isNotEmpty() && (type == "" || type == "text") &&
+                    (placeholder.contains("搜") || placeholder.contains("书") || placeholder.contains("search", true))
+            } ?: continue
+
+            val paramName = queryInput.attr("name").trim()
+            val rawAction = form.attr("action").trim()
+            val actionUrl = if (rawAction.isBlank()) {
+                pageUrl
+            } else {
+                LegadoRuleEvaluator.resolveUrl(pageUrl, rawAction)
+            }
+            if (!actionUrl.startsWith("http://", true) && !actionUrl.startsWith("https://", true)) continue
+            val method = form.attr("method").trim().uppercase().ifBlank { "GET" }
+            val extra = LinkedHashMap<String, String>()
+            for (inp in inputs) {
+                val n = inp.attr("name").trim()
+                val t = inp.attr("type").lowercase()
+                if (n.isNotEmpty() && n != paramName && t == "hidden") {
+                    extra[n] = inp.attr("value")
+                }
+            }
+            return DiscoveredSearchForm(
+                actionUrl = actionUrl,
+                method = if (method == "POST") "POST" else "GET",
+                queryParamName = paramName,
+                extraFields = extra,
+                charset = charset
+            )
+        }
+        return null
+    }
+
+    private fun detectHtmlCharsetHint(html: String): String {
+        val head = html.take(1500).lowercase()
+        return when {
+            head.contains("charset=gbk") || head.contains("charset=\"gbk\"") ||
+                head.contains("charset=gb2312") || head.contains("charset=\"gb2312\"") ||
+                head.contains("charset=gb18030") -> "GBK"
+            else -> "UTF-8"
+        }
+    }
+
+    private fun trySubmitDiscoveredSearchForm(
+        source: BookSourceEntity,
+        homeHtml: String,
+        homeUrl: String,
+        keyword: String,
+        baseUrl: String,
+        filterMode: SearchFilterMode
+    ): List<OnlineBookResult> {
+        val form = discoverSearchForm(homeHtml, homeUrl) ?: return emptyList()
+        val encodedKw = runCatching { URLEncoder.encode(keyword, form.charset) }.getOrDefault(keyword)
+        val params = buildString {
+            append(URLEncoder.encode(form.queryParamName, "UTF-8")).append('=').append(encodedKw)
+            for ((k, v) in form.extraFields) {
+                append('&')
+                append(URLEncoder.encode(k, "UTF-8")).append('=')
+                append(runCatching { URLEncoder.encode(v, form.charset) }.getOrDefault(v))
+            }
+        }
+        val headers = SourceCookieStore.buildRequestHeaders(source.id, form.actionUrl, baseUrl)
+        val searchResp = runCatching {
+            if (form.method == "POST") {
+                SourceHttpClient.postText(
+                    url = form.actionUrl,
+                    body = params,
+                    contentType = "application/x-www-form-urlencoded; charset=${form.charset}",
+                    headers = headers,
+                    charsetHint = form.charset
+                )
+            } else {
+                val sep = if (form.actionUrl.contains('?')) "&" else "?"
+                SourceHttpClient.getText(
+                    url = "${form.actionUrl}$sep$params",
+                    headers = headers,
+                    charsetHint = form.charset
+                )
+            }
+        }.getOrNull() ?: return emptyList()
+
+        if (searchResp.setCookies.isNotEmpty()) {
+            SourceCookieStore.absorbSetCookies(source.id, searchResp.finalUrl.ifBlank { form.actionUrl }, searchResp.setCookies)
+        }
+        if (searchResp.code !in 200..299 || searchResp.bodyText.isBlank()) return emptyList()
+        return parseWebsiteLinks(
+            source = source,
+            html = searchResp.bodyText,
+            pageUrl = searchResp.finalUrl.ifBlank { form.actionUrl },
+            keyword = keyword,
+            filterMode = filterMode,
+            serverSearched = true
+        )
     }
 
     internal fun parseWebsiteLinks(
