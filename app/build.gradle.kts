@@ -34,8 +34,8 @@ android {
         // Huawei Watch 3/4/4 Pro Android-APK runtime (10-12), and OPPO/Xiaomi/Samsung/Pixel watches
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "2.2.1"
+        versionCode = 27
+        versionName = "2.2.2"
 
         // Strip unused AndroidX locales to keep smartwatch APK compact
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
@@ -157,9 +157,10 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.zxing:core:3.5.3")
 
-    // Phase 3: Lightweight HTTP client & JSON parser for universal book sources (Legado/OPDS/WebDAV)
+    // Phase 3: Lightweight HTTP client, JSON parser & pure-Java sandboxed JS engine for Legado @js/<js> rules
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.mozilla:rhino:1.7.15")
 
     // Debug tooling
     debugImplementation("androidx.compose.ui:ui-tooling")

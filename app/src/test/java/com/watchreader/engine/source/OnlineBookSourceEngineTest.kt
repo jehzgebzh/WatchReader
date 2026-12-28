@@ -50,8 +50,10 @@ class OnlineBookSourceEngineTest {
         assertEquals("凡人修仙传", LegadoRuleEvaluator.evalJsonString(list[0], "$.title"))
         assertEquals("忘语", LegadoRuleEvaluator.evalJsonString(list[0], "$.author"))
 
-        assertTrue(LegadoRuleEvaluator.containsUnsupportedJs("""{"searchUrl":"@js:return 'a'"}"""))
-        assertFalse(LegadoRuleEvaluator.containsUnsupportedJs("""{"searchUrl":"https://a.com/?q={{key}}"}"""))
+        assertTrue(LegadoRuleEvaluator.containsJsScript("""{"searchUrl":"@js:return 'a'"}"""))
+        assertFalse(LegadoRuleEvaluator.containsUnsupportedJs("""{"searchUrl":"@js:return 'a'"}"""))
+        assertTrue(LegadoRuleEvaluator.containsUnsupportedJs("""{"searchUrl":"/?q={{key}},{'webView': true}"}"""))
+        assertFalse(LegadoRuleEvaluator.containsJsScript("""{"searchUrl":"https://a.com/?q={{key}}"}"""))
     }
 
     @Test
