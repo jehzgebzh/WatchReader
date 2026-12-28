@@ -174,16 +174,19 @@ fun SourceManagerScreen(
             item(key = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "书源管理 (${sources.size})",
                         color = WatchPalette.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    CompactActionPill(text = "返回", onClick = onBack)
+                    CompactActionPill(text = "返回", horizontalPadding = 8.dp, onClick = onBack)
                 }
             }
 
@@ -267,21 +270,23 @@ fun SourceManagerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    // 1-Tap Cycle Switch button + Reset to All button
+                    // 1-Tap Cycle Switch button + Reset to All button (small-screen safe)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         CompactActionPill(
-                            text = "一键换源 ↻",
+                            text = "换源 ↻",
                             accent = true,
-                            modifier = Modifier.weight(1.3f),
+                            horizontalPadding = 6.dp,
+                            modifier = Modifier.weight(1f),
                             onClick = { switchToNextSource() }
                         )
                         CompactActionPill(
                             text = "全部聚合",
                             accent = !isSingleSourceMode,
-                            modifier = Modifier.weight(0.9f),
+                            horizontalPadding = 6.dp,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 scope.launch {
                                     readerPreferences.updateActiveSearchSourceId(0L)
@@ -294,16 +299,17 @@ fun SourceManagerScreen(
                 }
             }
 
-            // Quick toolbar in v2.0.0 compact horizontal rows (preserving v2.2.3 dedup & rule check)
+            // Quick toolbar in v2.0.0 compact 2-column rows (zero overflow down to 192dp round screens)
             item(key = "quick_actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         CompactActionPill(
                             text = "智能去重",
                             accent = true,
+                            horizontalPadding = 6.dp,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 scope.launch {
@@ -322,6 +328,7 @@ fun SourceManagerScreen(
                         )
                         CompactActionPill(
                             text = "规则自检",
+                            horizontalPadding = 6.dp,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 scope.launch {
@@ -340,18 +347,9 @@ fun SourceManagerScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         CompactActionPill(
-                            text = "恢复内置源",
-                            modifier = Modifier.weight(1.2f),
-                            onClick = {
-                                scope.launch {
-                                    val cnt = sourceRepository.restoreBuiltInSources()
-                                    feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
-                                }
-                            }
-                        )
-                        CompactActionPill(
-                            text = "全启",
-                            modifier = Modifier.weight(0.65f),
+                            text = "全部启用",
+                            horizontalPadding = 6.dp,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 scope.launch {
                                     sourceRepository.setAllSourcesEnabled(true)
@@ -360,8 +358,9 @@ fun SourceManagerScreen(
                             }
                         )
                         CompactActionPill(
-                            text = "全停",
-                            modifier = Modifier.weight(0.65f),
+                            text = "全部停用",
+                            horizontalPadding = 6.dp,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 scope.launch {
                                     sourceRepository.setAllSourcesEnabled(false)
@@ -371,6 +370,17 @@ fun SourceManagerScreen(
                             }
                         )
                     }
+                    CompactActionPill(
+                        text = "恢复内置中文/公版源",
+                        horizontalPadding = 8.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                val cnt = sourceRepository.restoreBuiltInSources()
+                                feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
+                            }
+                        }
+                    )
                 }
             }
 
@@ -419,8 +429,9 @@ fun SourceManagerScreen(
                         }
                     }
                     CompactActionPill(
-                        text = "分组筛选：${activeFilter.label}（${filteredSources.size}/${sources.size} · 点此切换）",
+                        text = "筛选：${activeFilter.label} (${filteredSources.size}/${sources.size}) ↻",
                         accent = activeFilter != SourceListFilter.ALL,
+                        horizontalPadding = 8.dp,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             val all = SourceListFilter.entries
@@ -773,23 +784,26 @@ private fun SourceItemCard(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             CompactActionPill(
-                text = if (isPinned) "默认 ✓" else "设默认",
+                text = if (isPinned) "默认✓" else "设默认",
                 accent = isPinned,
-                modifier = Modifier.weight(1.05f),
+                horizontalPadding = 4.dp,
+                modifier = Modifier.weight(1.15f),
                 onClick = onSelectActive
             )
             CompactActionPill(
                 text = if (source.enabled) "启用" else "停用",
                 accent = source.enabled && !isPinned,
+                horizontalPadding = 4.dp,
                 modifier = Modifier.weight(0.9f),
                 onClick = onToggle
             )
             CompactActionPill(
                 text = "删",
                 danger = true,
+                horizontalPadding = 4.dp,
                 modifier = Modifier.weight(0.65f),
                 onClick = onDelete
             )

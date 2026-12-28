@@ -510,6 +510,7 @@ fun CompactActionPill(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
     danger: Boolean = false,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 10.dp,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -544,7 +545,7 @@ fun CompactActionPill(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
