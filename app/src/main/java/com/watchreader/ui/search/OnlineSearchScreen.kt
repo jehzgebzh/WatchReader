@@ -61,6 +61,7 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.source.BookSelectionWeights
 import com.watchreader.engine.source.OnlineBookResult
@@ -85,6 +86,7 @@ fun OnlineSearchScreen(
     onOpenBook: (Long) -> Unit,
     onOpenSources: () -> Unit,
     onOpenWifiAssistant: () -> Unit,
+    onOpenCacheQueue: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -936,6 +938,33 @@ fun OnlineSearchScreen(
                         }
                     )
                     if (!detail.isDirectDownload) {
+                        CompactActionPill(
+                            text = "入架并整本加入后台缓存队列",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (isAddingBook) return@CompactActionPill
+                                isAddingBook = true
+                                addError = null
+                                downloadStatusText = "正在入架并加入后台缓存队列..."
+                                scope.launch {
+                                    runCatching {
+                                        val book = bookRepository.addOnlineBookToShelf(detail)
+                                        OnlineCacheQueueManager.enqueueFullBook(book.id).getOrThrow()
+                                        book
+                                    }.onSuccess { book ->
+                                        isAddingBook = false
+                                        selectedBook = null
+                                        statusBanner = "《${book.title}》已加入后台整本缓存队列"
+                                        onOpenCacheQueue()
+                                    }.onFailure { err ->
+                                        isAddingBook = false
+                                        downloadStatusText = null
+                                        addError = err.message ?: "加入后台缓存队列失败"
+                                    }
+                                }
+                            }
+                        )
                         val configuredCount = settings.onlineDownloadChapterCount
                         val customLabel = if (configuredCount == 0) "全本" else "前 $configuredCount 章"
                         CompactActionPill(

@@ -2,6 +2,8 @@ package com.watchreader.engine.device
 
 import android.content.res.Configuration
 import android.os.Build
+import android.util.DisplayMetrics
+import kotlin.math.roundToInt
 
 enum class WatchBrandPreset(
     val id: String,
@@ -29,7 +31,21 @@ enum class WatchBrandPreset(
         listVEdgeDp = 10f,
         browserMenuSafeX = 10f,
         browserMenuSafeY = 12f,
-        notes = "根据当前设备型号与屏幕形状自动匹配最佳参数"
+        notes = "根据当前设备型号、物理像素（如 466×466）与屏幕形状自动匹配最佳参数"
+    ),
+    ROUND_466(
+        id = "ROUND_466",
+        displayName = "466×466 主流圆屏精调",
+        defaultIsRound = true,
+        recommendedCrownThreshold = 55f,
+        recommendedCrownScrollSpeed = 10f,
+        readerHInsetDp = 29f,
+        readerVInsetDp = 12f,
+        listHInsetDp = 25f,
+        listVEdgeDp = 40f,
+        browserMenuSafeX = 42f,
+        browserMenuSafeY = 42f,
+        notes = "专为 466×466（1.43~1.5 寸）主流圆形表盘按圆弧弦宽精算安全区，四角零切字且吃满中间宽度"
     ),
     OPPO_WATCH(
         id = "OPPO_WATCH",
@@ -51,13 +67,13 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 70f,
         recommendedCrownScrollSpeed = 11f,
-        readerHInsetDp = 24f,
-        readerVInsetDp = 18f,
-        listHInsetDp = 18f,
-        listVEdgeDp = 28f,
-        browserMenuSafeX = 36f,
-        browserMenuSafeY = 36f,
-        notes = "圆屏内接安全区与旋转表冠优化（Watch X / OnePlus Watch 2+）"
+        readerHInsetDp = 29f,
+        readerVInsetDp = 12f,
+        listHInsetDp = 25f,
+        listVEdgeDp = 40f,
+        browserMenuSafeX = 42f,
+        browserMenuSafeY = 42f,
+        notes = "466×466 圆屏内接安全区与旋转表冠优化（Watch X / OnePlus Watch 2/3）"
     ),
     XIAOMI_WATCH(
         id = "XIAOMI_WATCH",
@@ -65,13 +81,13 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 55f,
         recommendedCrownScrollSpeed = 10f,
-        readerHInsetDp = 23f,
-        readerVInsetDp = 18f,
-        listHInsetDp = 17f,
-        listVEdgeDp = 28f,
-        browserMenuSafeX = 36f,
-        browserMenuSafeY = 36f,
-        notes = "适配 Xiaomi Watch Wear OS / 澎湃手表圆屏与表冠"
+        readerHInsetDp = 29f,
+        readerVInsetDp = 12f,
+        listHInsetDp = 25f,
+        listVEdgeDp = 40f,
+        browserMenuSafeX = 42f,
+        browserMenuSafeY = 42f,
+        notes = "适配 Xiaomi Watch 2 / S3 / S4 等 466×466 圆形表盘与表冠"
     ),
     SAMSUNG_GALAXY(
         id = "SAMSUNG_GALAXY",
@@ -79,13 +95,13 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 48f,
         recommendedCrownScrollSpeed = 9f,
-        readerHInsetDp = 24f,
-        readerVInsetDp = 19f,
-        listHInsetDp = 18f,
-        listVEdgeDp = 30f,
-        browserMenuSafeX = 38f,
-        browserMenuSafeY = 38f,
-        notes = "适配物理/触控旋转表圈与圆形 Super AMOLED"
+        readerHInsetDp = 29f,
+        readerVInsetDp = 13f,
+        listHInsetDp = 25f,
+        listVEdgeDp = 40f,
+        browserMenuSafeX = 42f,
+        browserMenuSafeY = 42f,
+        notes = "适配物理/触控旋转表圈与 450/480 圆形 Super AMOLED"
     ),
     PIXEL_WATCH(
         id = "PIXEL_WATCH",
@@ -93,12 +109,12 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 50f,
         recommendedCrownScrollSpeed = 9f,
-        readerHInsetDp = 25f,
-        readerVInsetDp = 20f,
-        listHInsetDp = 18f,
-        listVEdgeDp = 30f,
-        browserMenuSafeX = 38f,
-        browserMenuSafeY = 38f,
+        readerHInsetDp = 27f,
+        readerVInsetDp = 13f,
+        listHInsetDp = 24f,
+        listVEdgeDp = 38f,
+        browserMenuSafeX = 40f,
+        browserMenuSafeY = 40f,
         notes = "适配高弧度穹顶圆屏，增大四角安全留白"
     ),
     TICWATCH(
@@ -107,13 +123,13 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 52f,
         recommendedCrownScrollSpeed = 10f,
-        readerHInsetDp = 23f,
-        readerVInsetDp = 18f,
-        listHInsetDp = 17f,
-        listVEdgeDp = 28f,
-        browserMenuSafeX = 36f,
-        browserMenuSafeY = 36f,
-        notes = "适配双层屏 Wear OS 与表冠滚动"
+        readerHInsetDp = 29f,
+        readerVInsetDp = 12f,
+        listHInsetDp = 25f,
+        listVEdgeDp = 40f,
+        browserMenuSafeX = 42f,
+        browserMenuSafeY = 42f,
+        notes = "适配 TicWatch Pro 5 等 466×466 双层圆屏 Wear OS 与表冠滚动"
     ),
     HUAWEI_ANDROID(
         id = "HUAWEI_ANDROID",
@@ -121,13 +137,13 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 52f,
         recommendedCrownScrollSpeed = 11f,
-        readerHInsetDp = 24f,
-        readerVInsetDp = 18f,
-        listHInsetDp = 22f,
-        listVEdgeDp = 34f,
-        browserMenuSafeX = 38f,
-        browserMenuSafeY = 38f,
-        notes = "适配华为 Watch 2 / 3 / 4 系列（安卓/Wear OS APK 模式），支持 390/466 圆屏安全区、旋转表冠与侧键翻页"
+        readerHInsetDp = 29f,
+        readerVInsetDp = 12f,
+        listHInsetDp = 25f,
+        listVEdgeDp = 40f,
+        browserMenuSafeX = 42f,
+        browserMenuSafeY = 42f,
+        notes = "适配华为 Watch 2 / 3 / 4 系列（安卓/Wear OS APK 模式），针对 466×466 圆屏安全区、旋转表冠与侧键精调"
     ),
     HUAWEI_SQUARE(
         id = "HUAWEI_SQUARE",
@@ -149,13 +165,13 @@ enum class WatchBrandPreset(
         defaultIsRound = true,
         recommendedCrownThreshold = 55f,
         recommendedCrownScrollSpeed = 10f,
-        readerHInsetDp = 24f,
-        readerVInsetDp = 18f,
-        listHInsetDp = 18f,
-        listVEdgeDp = 28f,
-        browserMenuSafeX = 36f,
-        browserMenuSafeY = 36f,
-        notes = "标准圆形 Wear OS / AOSP 手表通用内接安全区"
+        readerHInsetDp = 28f,
+        readerVInsetDp = 12f,
+        listHInsetDp = 24f,
+        listVEdgeDp = 38f,
+        browserMenuSafeX = 40f,
+        browserMenuSafeY = 40f,
+        notes = "标准圆形 Wear OS / AOSP 手表通用圆弧内接安全区"
     ),
     GENERIC_SQUARE(
         id = "GENERIC_SQUARE",
@@ -191,6 +207,35 @@ enum class ScreenShapeOverride(val id: String, val label: String) {
     }
 }
 
+/**
+ * Fine-tuning density for round watch safe insets (especially mainstream 466x466 round dials).
+ */
+enum class RoundMarginMode(
+    val id: String,
+    val label: String,
+    val readerHDeltaDp: Float,
+    val listHDeltaDp: Float,
+    val listVDeltaDp: Float,
+    val desc: String
+) {
+    COMPACT("COMPACT", "紧凑（大视野）", -4f, -4f, -4f, "稍微贴近圆弧边缘，单屏显示更多字"),
+    BALANCED("BALANCED", "标准（466精调）", 0f, 0f, 0f, "按 466×466 圆弧弦宽精算，四角不切字且视野均衡"),
+    COMFORT("COMFORT", "宽松（防误触）", 4f, 4f, 4f, "额外增大圆弧留白，适合高曲率弧面玻璃表盘");
+
+    companion object {
+        fun fromId(id: String?): RoundMarginMode {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: BALANCED
+        }
+    }
+}
+
+enum class RoundSizeTier(val shortLabel: String) {
+    NONE("方屏"),
+    COMPACT_ROUND("小圆屏"),
+    STANDARD_466("466圆屏"),
+    LARGE_ROUND("大圆屏")
+}
+
 data class DetectedWatchDevice(
     val manufacturer: String,
     val model: String,
@@ -199,12 +244,28 @@ data class DetectedWatchDevice(
     val widthDp: Int,
     val heightDp: Int,
     val densityDpi: Int,
-    val matchedPreset: WatchBrandPreset
-)
+    val matchedPreset: WatchBrandPreset,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val isRound466Class: Boolean = false,
+    val roundSizeTier: RoundSizeTier = if (detectedIsRound) RoundSizeTier.STANDARD_466 else RoundSizeTier.NONE
+) {
+    val pixelDimensionText: String
+        get() = if (widthPx > 0 && heightPx > 0) "${widthPx}×${heightPx} px" else "约 ${estimatePx(widthDp, densityDpi)}×${estimatePx(heightDp, densityDpi)} px"
+
+    companion object {
+        fun estimatePx(dp: Int, densityDpi: Int): Int {
+            val safeDpi = if (densityDpi > 0) densityDpi else 320
+            return (dp * safeDpi / 160f).roundToInt()
+        }
+    }
+}
 
 object WatchDeviceDetector {
 
-    fun detect(config: Configuration): DetectedWatchDevice {
+    fun detect(config: Configuration, displayMetrics: DisplayMetrics? = null): DetectedWatchDevice {
+        val rawWidthPx = displayMetrics?.widthPixels ?: 0
+        val rawHeightPx = displayMetrics?.heightPixels ?: 0
         return detectRaw(
             manufacturer = Build.MANUFACTURER.orEmpty(),
             brand = Build.BRAND.orEmpty(),
@@ -213,7 +274,9 @@ object WatchDeviceDetector {
             systemIsRound = config.isScreenRound,
             widthDp = config.screenWidthDp,
             heightDp = config.screenHeightDp,
-            densityDpi = config.densityDpi
+            densityDpi = config.densityDpi,
+            widthPx = rawWidthPx,
+            heightPx = rawHeightPx
         )
     }
 
@@ -225,12 +288,20 @@ object WatchDeviceDetector {
         systemIsRound: Boolean,
         widthDp: Int,
         heightDp: Int,
-        densityDpi: Int
+        densityDpi: Int,
+        widthPx: Int = 0,
+        heightPx: Int = 0
     ): DetectedWatchDevice {
         val mfr = manufacturer.trim()
         val brd = brand.trim()
         val mdl = model.trim()
         val fingerprint = "$mfr $brd $mdl $device".lowercase()
+
+        val resolvedWidthPx = if (widthPx > 0) widthPx else DetectedWatchDevice.estimatePx(widthDp, densityDpi)
+        val resolvedHeightPx = if (heightPx > 0) heightPx else DetectedWatchDevice.estimatePx(heightDp, densityDpi)
+        val minPx = minOf(resolvedWidthPx, resolvedHeightPx)
+        val maxPx = maxOf(resolvedWidthPx, resolvedHeightPx)
+        val pxAspectRatio = if (minPx > 0) maxPx.toFloat() / minPx.toFloat() else 1f
 
         val isHuaweiBrand = fingerprint.contains("huawei") ||
             fingerprint.contains("honor") ||
@@ -250,24 +321,45 @@ object WatchDeviceDetector {
                 Regex("""\b(leo|saw|gll|arc|mds|sok)[-_]""").containsMatchIn(fingerprint)
             )
 
-        // Heuristic: some rectangular watches have height noticeably larger than width (e.g. 189x248dp on OPPO Watch 4 Pro),
-        // while true round watches are nearly 1:1 square bounding boxes and report isScreenRound=true.
-        // Note: Huawei Watch 3/4 AOSP APK containers may report systemIsRound=false on physical 466x466 round screens.
+        val isExplicitSquareModel = isHuaweiSquareModel ||
+            fingerprint.contains("watch 4 pro") && fingerprint.contains("oppo") ||
+            fingerprint.contains("watch 3 pro") && fingerprint.contains("oppo") ||
+            fingerprint.contains("watch 2") && fingerprint.contains("oppo") ||
+            fingerprint.contains("square")
+
+        // Mainstream 466x466 round watch pixel signature (covers 450~480px 1:1 OLED round dials)
+        val is466PixelSignature = pxAspectRatio < 1.05f &&
+            resolvedWidthPx in 450..480 &&
+            resolvedHeightPx in 450..480
+
         val aspectRatio = if (widthDp > 0 && heightDp > 0) {
             maxOf(widthDp, heightDp).toFloat() / minOf(widthDp, heightDp).toFloat()
         } else {
             1f
         }
         val inferredRound = when {
-            isHuaweiSquareModel -> false
+            isExplicitSquareModel -> false
             aspectRatio >= 1.14f -> false // Clearly rectangular / curved-rect watch
             systemIsRound -> true
             isHuaweiRoundModel -> true
             fingerprint.contains("galaxy watch") || fingerprint.contains("sm-r") ||
+                fingerprint.contains("sm-l") ||
                 fingerprint.contains("pixel watch") || fingerprint.contains("ticwatch") ||
-                fingerprint.contains("opww23") || fingerprint.contains("oww23") -> true
+                fingerprint.contains("opww23") || fingerprint.contains("oww23") ||
+                fingerprint.contains("watch x") || fingerprint.contains("watch s3") ||
+                fingerprint.contains("watch s4") -> true
+            // Many Android-container / AOSP 466x466 round watches report systemIsRound=false
+            is466PixelSignature && resolvedWidthPx == 466 && resolvedHeightPx == 466 -> true
             else -> false
         }
+
+        val roundSizeTier = when {
+            !inferredRound -> RoundSizeTier.NONE
+            minPx in 436..484 -> RoundSizeTier.STANDARD_466
+            minPx > 484 -> RoundSizeTier.LARGE_ROUND
+            else -> RoundSizeTier.COMPACT_ROUND
+        }
+        val isRound466Class = inferredRound && roundSizeTier == RoundSizeTier.STANDARD_466
 
         val preset = when {
             fingerprint.contains("oppo") || fingerprint.contains("oneplus") ||
@@ -285,6 +377,7 @@ object WatchDeviceDetector {
             isHuaweiBrand -> {
                 if (inferredRound) WatchBrandPreset.HUAWEI_ANDROID else WatchBrandPreset.HUAWEI_SQUARE
             }
+            isRound466Class -> WatchBrandPreset.ROUND_466
             inferredRound -> WatchBrandPreset.GENERIC_ROUND
             else -> WatchBrandPreset.GENERIC_SQUARE
         }
@@ -304,7 +397,11 @@ object WatchDeviceDetector {
             widthDp = widthDp,
             heightDp = heightDp,
             densityDpi = densityDpi,
-            matchedPreset = preset
+            matchedPreset = preset,
+            widthPx = resolvedWidthPx,
+            heightPx = resolvedHeightPx,
+            isRound466Class = isRound466Class,
+            roundSizeTier = roundSizeTier
         )
     }
 }

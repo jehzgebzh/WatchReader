@@ -24,10 +24,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +61,7 @@ import com.watchreader.data.db.BookEntity
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
+import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosTactileCard
@@ -90,10 +93,12 @@ fun BookshelfScreen(
     onOpenBook: (Long) -> Unit,
     onOpenOnlineSearch: () -> Unit,
     onOpenLocalFiles: () -> Unit,
+    onOpenCacheQueue: () -> Unit,
     onBack: () -> Unit
 ) {
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    val cacheQueueSnapshot by OnlineCacheQueueManager.snapshotFlow.collectAsStateWithLifecycle()
     val latestSettings by rememberUpdatedState(settings)
     val shapeSpec = rememberScreenShapeSpec(settings)
     val listState = rememberLazyListState()
@@ -158,7 +163,9 @@ fun BookshelfScreen(
         ) {
             item(key = "shelf_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -267,6 +274,17 @@ fun BookshelfScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onOpenOnlineSearch
                     )
+                    CompactActionPill(
+                        text = if (cacheQueueSnapshot.activeCount > 0) {
+                            "在线缓存队列（进行中 ${cacheQueueSnapshot.activeCount} 本）›"
+                        } else if (cacheQueueSnapshot.pausedCount > 0) {
+                            "在线缓存队列（${cacheQueueSnapshot.pausedCount} 本待续传）›"
+                        } else {
+                            "在线缓存队列与自动预读 ›"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onOpenCacheQueue
+                    )
                 }
             }
 
@@ -319,17 +337,24 @@ fun BookshelfScreen(
             }
         }
 
-        // Long-press book management modal
+        // Long-press book management modal (safe inscribed-circle inset + scrollable for 466x466 round dials)
         val targetBook = pendingManageBook
         if (targetBook != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(WatchPalette.PureBlack.copy(alpha = 0.92f))
-                    .padding(horizontal = shapeSpec.listHorizontalDp + 4.dp),
+                    .padding(
+                        horizontal = shapeSpec.modalHorizontalDp,
+                        vertical = shapeSpec.modalVerticalDp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                IosTactileCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = targetBook.title,
                         color = WatchPalette.TextPrimary,
@@ -345,9 +370,29 @@ fun BookshelfScreen(
                         fontSize = 10.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    if (targetBook.isOnlineBook) {
+                        CompactActionPill(
+                            text = "整本加入后台缓存队列（断点续传）",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                scope.launch {
+                                    OnlineCacheQueueManager.enqueueFullBook(targetBook.id)
+                                        .onSuccess {
+                                            statusBanner = "《${targetBook.title}》整本已加入后台缓存队列"
+                                        }
+                                        .onFailure { e ->
+                                            statusBanner = "加入队列失败：${e.message}"
+                                        }
+                                    pendingManageBook = null
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                    }
                     CompactActionPill(
                         text = if (targetBook.isOnlineBook) "再次分章 / 刷新目录（保留进度）" else "智能再次分章节（保留原书与进度）",
-                        accent = true,
+                        accent = !targetBook.isOnlineBook,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             scope.launch {

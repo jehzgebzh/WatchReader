@@ -15,6 +15,7 @@ import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.ui.bookshelf.BookshelfScreen
 import com.watchreader.ui.browser.BrowserSettingsScreen
 import com.watchreader.ui.browser.WebBookBrowserScreen
+import com.watchreader.ui.cache.OnlineCacheQueueScreen
 import com.watchreader.ui.calibration.CrownCalibrationScreen
 import com.watchreader.ui.device.DeviceAdaptScreen
 import com.watchreader.ui.files.LocalFileBrowserScreen
@@ -46,6 +47,7 @@ private object Routes {
     const val DEVICE_ADAPT = "device_adapt"
     const val APP_UPDATE = "app_update"
     const val WEBVIEW_DOWNLOAD = "webview_download"
+    const val ONLINE_CACHE_QUEUE = "online_cache_queue"
 
     fun reader(bookId: Long) = "reader/$bookId"
 }
@@ -89,7 +91,8 @@ fun WatchReaderNavHost(
                 onOpenDeviceAdapt = { navController.navigate(Routes.DEVICE_ADAPT) },
                 onOpenBrowserSettings = { navController.navigate(Routes.BROWSER_SETTINGS) },
                 onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
-                onOpenWebViewDownload = { navController.navigate(Routes.WEBVIEW_DOWNLOAD) }
+                onOpenWebViewDownload = { navController.navigate(Routes.WEBVIEW_DOWNLOAD) },
+                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) }
             )
         }
 
@@ -100,6 +103,7 @@ fun WatchReaderNavHost(
                 onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
                 onOpenOnlineSearch = { navController.navigate(Routes.ONLINE_SEARCH) },
                 onOpenLocalFiles = { navController.navigate(Routes.LOCAL_FILES) },
+                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -117,6 +121,7 @@ fun WatchReaderNavHost(
                 },
                 onOpenSources = { navController.navigate(Routes.SOURCES) },
                 onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
+                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -194,7 +199,8 @@ fun WatchReaderNavHost(
                 onlineSearchEngine = onlineSearchEngine,
                 readerPreferences = readerPreferences,
                 onBackToShelf = { navController.popBackStack() },
-                onOpenCalibration = { navController.navigate(Routes.CALIBRATION) }
+                onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
+                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) }
             )
         }
 
@@ -247,6 +253,15 @@ fun WatchReaderNavHost(
             WebViewDownloadScreen(
                 readerPreferences = readerPreferences,
                 onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.ONLINE_CACHE_QUEUE) {
+            OnlineCacheQueueScreen(
+                bookRepository = bookRepository,
+                readerPreferences = readerPreferences,
+                onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
                 onBack = { navController.popBackStack() }
             )
         }

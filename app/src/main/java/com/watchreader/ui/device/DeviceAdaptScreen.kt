@@ -1,5 +1,6 @@
 package com.watchreader.ui.device
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -24,6 +26,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -38,18 +44,20 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.RoundMarginMode
 import com.watchreader.engine.device.ScreenShapeOverride
 import com.watchreader.engine.device.WatchBrandPreset
 import com.watchreader.engine.device.WatchDeviceDetector
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosSectionHeader
 import com.watchreader.ui.components.IosTactileCard
+import com.watchreader.ui.theme.ScreenShapeSpec
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.launch
 
 /**
- * Device detection, screen shape adaptation, and multi-brand watch optimization screen (v2.0.0 #11/#15).
+ * Device detection, 466x466 round-dial safe-area fine tuning, and multi-brand watch optimization screen.
  */
 @Composable
 fun DeviceAdaptScreen(
@@ -58,8 +66,16 @@ fun DeviceAdaptScreen(
 ) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
-    val detected = remember(config.isScreenRound, config.screenWidthDp, config.screenHeightDp, config.densityDpi) {
-        WatchDeviceDetector.detect(config)
+    val displayMetrics = context.resources.displayMetrics
+    val detected = remember(
+        config.isScreenRound,
+        config.screenWidthDp,
+        config.screenHeightDp,
+        config.densityDpi,
+        displayMetrics.widthPixels,
+        displayMetrics.heightPixels
+    ) {
+        WatchDeviceDetector.detect(config, displayMetrics)
     }
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val latestSettings by rememberUpdatedState(settings)
@@ -91,20 +107,22 @@ fun DeviceAdaptScreen(
                 start = shapeSpec.listHorizontalDp,
                 end = shapeSpec.listHorizontalDp,
                 top = shapeSpec.listVerticalEdgeDp,
-                bottom = shapeSpec.listVerticalEdgeDp + 18.dp
+                bottom = shapeSpec.listVerticalEdgeDp + 20.dp
             ),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             item(key = "header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "设备与屏幕适配",
+                        text = "设备与圆屏适配",
                         color = WatchPalette.TextPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                     CompactActionPill(text = "返回", onClick = onBack)
@@ -114,18 +132,83 @@ fun DeviceAdaptScreen(
             item(key = "detected_info") {
                 IosTactileCard(accentGlow = WatchPalette.AccentBlue, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "自动识别硬件信息",
+                        text = "硬件与表盘几何识别",
                         color = WatchPalette.AccentBlue,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "设备：${detected.displayLabel}\n尺寸：${detected.widthDp}×${detected.heightDp} dp · ${detected.densityDpi} dpi\n识别屏幕：${if (detected.detectedIsRound) "圆屏" else "方屏"} → 推荐：${detected.matchedPreset.displayName}",
+                        text = "设备：${detected.displayLabel}\n" +
+                            "像素：${detected.pixelDimensionText}（${detected.widthDp}×${detected.heightDp} dp · ${detected.densityDpi} dpi）\n" +
+                            "档位：${shapeSpec.badgeText} → 预设：${shapeSpec.activePreset.displayName}",
                         color = WatchPalette.TextPrimary,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
                     )
+                }
+            }
+
+            // Live 466x466 circular safe-area visual preview & margin tuning
+            item(key = "round_safe_preview") {
+                IosTactileCard(
+                    accentGlow = if (shapeSpec.isRound) WatchPalette.AccentGreen else null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (shapeSpec.isRound) {
+                            "圆形表盘安全区实时预览（${shapeSpec.roundMarginMode.label}）"
+                        } else {
+                            "当前方屏全幅布局参数"
+                        },
+                        color = if (shapeSpec.isRound) WatchPalette.AccentGreen else WatchPalette.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (shapeSpec.isRound) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            RoundSafeAreaPreviewCanvas(shapeSpec = shapeSpec)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    Text(
+                        text = "正文左右边距：${shapeSpec.readerHorizontalBaseDp.value.toInt()}dp · 顶底栏内缩：+${shapeSpec.readerHeaderInsetDp.value.toInt()}dp\n" +
+                            "列表安全边距：左右 ${shapeSpec.listHorizontalDp.value.toInt()}dp · 上下 ${shapeSpec.listVerticalEdgeDp.value.toInt()}dp",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.5.sp
+                    )
+                    if (shapeSpec.isRound) {
+                        Spacer(modifier = Modifier.height(7.dp))
+                        Text(
+                            text = "466×466 圆屏边距松紧度",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            RoundMarginMode.entries.forEach { mode ->
+                                val active = shapeSpec.roundMarginMode == mode
+                                CompactActionPill(
+                                    text = if (active) "${mode.label} ✓" else mode.label,
+                                    accent = active,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        scope.launch {
+                                            readerPreferences.updateRoundMarginMode(mode)
+                                            statusBanner = "已切换圆屏边距：${mode.label}（${mode.desc}）"
+                                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -162,13 +245,14 @@ fun DeviceAdaptScreen(
                     Text(
                         text = statusBanner.orEmpty(),
                         color = WatchPalette.AccentGreen,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
                     )
                 }
             }
 
             item(key = "brand_header") {
-                IosSectionHeader(title = "品牌手表预设优化（点击即生效）")
+                IosSectionHeader(title = "品牌与 466 圆屏预设（点击即生效）")
             }
 
             items(items = WatchBrandPreset.entries, key = { it.id }) { preset ->
@@ -193,7 +277,8 @@ fun DeviceAdaptScreen(
                             text = preset.displayName,
                             color = if (selected) WatchPalette.AccentGreen else WatchPalette.TextPrimary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
                         )
                         if (selected) {
                             Text(
@@ -228,5 +313,66 @@ fun DeviceAdaptScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RoundSafeAreaPreviewCanvas(shapeSpec: ScreenShapeSpec) {
+    val diameterDp = minOf(shapeSpec.screenWidthDp, shapeSpec.screenHeightDp).coerceAtLeast(180).toFloat()
+    val bodyHFrac = (shapeSpec.readerHorizontalBaseDp.value / diameterDp).coerceIn(0.05f, 0.30f)
+    val barVFrac = (shapeSpec.readerTopDp.value / diameterDp).coerceIn(0.03f, 0.20f)
+    val barHFrac = ((shapeSpec.readerHorizontalBaseDp.value + shapeSpec.readerHeaderInsetDp.value) / diameterDp)
+        .coerceIn(bodyHFrac, 0.36f)
+    val bodyTopFrac = (barVFrac + 18f / diameterDp).coerceIn(0.10f, 0.26f)
+
+    Canvas(modifier = Modifier.size(88.dp)) {
+        val d = size.minDimension
+        val r = d / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+
+        // Outer circular watch bezel
+        drawCircle(
+            color = Color(0xFF1E293B),
+            radius = r,
+            center = center
+        )
+        drawCircle(
+            color = WatchPalette.AccentBlue.copy(alpha = 0.7f),
+            radius = r - 1.dp.toPx(),
+            center = center,
+            style = Stroke(width = 1.5.dp.toPx())
+        )
+
+        // Top & bottom contracted status bars (green)
+        val barH = (d * 0.065f).coerceAtLeast(4f)
+        val barX = d * barHFrac
+        val barW = (d - 2f * barX).coerceAtLeast(8f)
+        drawRect(
+            color = WatchPalette.AccentGreen.copy(alpha = 0.45f),
+            topLeft = Offset(barX, d * barVFrac),
+            size = Size(barW, barH)
+        )
+        drawRect(
+            color = WatchPalette.AccentGreen.copy(alpha = 0.45f),
+            topLeft = Offset(barX, d * (1f - barVFrac) - barH),
+            size = Size(barW, barH)
+        )
+
+        // Center reading body safe rectangle (blue)
+        val bodyX = d * bodyHFrac
+        val bodyY = d * bodyTopFrac
+        val bodyW = (d - 2f * bodyX).coerceAtLeast(12f)
+        val bodyH = (d - 2f * bodyY).coerceAtLeast(12f)
+        drawRect(
+            color = WatchPalette.AccentBlue.copy(alpha = 0.22f),
+            topLeft = Offset(bodyX, bodyY),
+            size = Size(bodyW, bodyH)
+        )
+        drawRect(
+            color = WatchPalette.AccentBlue,
+            topLeft = Offset(bodyX, bodyY),
+            size = Size(bodyW, bodyH),
+            style = Stroke(width = 1.2.dp.toPx())
+        )
     }
 }

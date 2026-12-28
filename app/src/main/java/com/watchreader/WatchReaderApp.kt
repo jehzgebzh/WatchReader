@@ -5,6 +5,7 @@ import com.watchreader.data.db.AppDatabase
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.update.WatchUpdateManager
@@ -50,6 +51,12 @@ class WatchReaderApp : Application() {
         readerPreferences = ReaderPreferences(this)
         // Background cold-start tasks: zero main-thread Binder IPC or DB stalls on first frame
         appInitScope.launch {
+            runCatching {
+                OnlineCacheQueueManager.init(
+                    this@WatchReaderApp,
+                    bookRepository.asOnlineChapterDownloadDelegate()
+                )
+            }
             runCatching { readerPreferences.ensureDefaultUpdateSourceMigrated() }
             runCatching { WebViewHealthManager.inspect(this@WatchReaderApp) }
             runCatching { WatchUpdateManager.restorePausedStateIfPresent(this@WatchReaderApp) }

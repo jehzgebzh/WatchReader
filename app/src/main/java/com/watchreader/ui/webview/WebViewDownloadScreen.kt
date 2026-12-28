@@ -584,7 +584,11 @@ fun WebViewDownloadScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = shapeSpec.listVerticalEdgeDp, start = 14.dp, end = 14.dp)
+                    .padding(
+                        top = shapeSpec.listVerticalEdgeDp,
+                        start = shapeSpec.modalHorizontalDp,
+                        end = shapeSpec.modalHorizontalDp
+                    )
                     .clip(RoundedCornerShape(10.dp))
                     .background(WatchPalette.AccentGreen.copy(alpha = 0.94f))
                     .padding(horizontal = 10.dp, vertical = 5.dp)

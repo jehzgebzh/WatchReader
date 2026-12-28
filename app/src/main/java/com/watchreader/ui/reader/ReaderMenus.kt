@@ -51,11 +51,17 @@ fun ReaderQuickMenuOverlay(
     currentMode: CrownMode,
     invertCrownDirection: Boolean,
     crownScrollSpeed: Float,
+    autoPreloadEnabled: Boolean = true,
+    autoPreloadCount: Int = 3,
+    preloadStatusText: String? = null,
     onToggleCrownMode: () -> Unit,
     onToggleInvertDirection: () -> Unit,
+    onToggleAutoPreload: () -> Unit = {},
     onRefreshToc: () -> Unit,
-    onCacheNext20: () -> Unit,
+    onEnqueueFullBookCache: () -> Unit = {},
+    onEnqueueRemainingCache: () -> Unit = {},
     onCacheNext50: () -> Unit,
+    onOpenCacheQueue: () -> Unit = {},
     onOpenSwitchSource: () -> Unit,
     onOpenToc: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -97,7 +103,8 @@ fun ReaderQuickMenuOverlay(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = shapeSpec.listHeaderInsetDp)
             )
 
             CompactActionPill(
@@ -115,25 +122,46 @@ fun ReaderQuickMenuOverlay(
 
             if (isOnlineBook) {
                 CompactActionPill(
+                    text = "整本加入后台缓存队列（断点续传）",
+                    accent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onEnqueueFullBookCache
+                )
+                CompactActionPill(
+                    text = "从本章缓存至结尾（后台队列）",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onEnqueueRemainingCache
+                )
+                CompactActionPill(
+                    text = "后台队列缓存后 50 章",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onCacheNext50
+                )
+                CompactActionPill(
+                    text = "打开在线缓存队列管理 ›",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenCacheQueue
+                )
+                CompactActionPill(
+                    text = if (autoPreloadEnabled) {
+                        val suffix = if (!preloadStatusText.isNullOrBlank()) " · $preloadStatusText" else ""
+                        "自动预读：开（后${autoPreloadCount}章$suffix）"
+                    } else {
+                        "自动预读下一章：已关闭"
+                    },
+                    accent = autoPreloadEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onToggleAutoPreload
+                )
+                CompactActionPill(
                     text = "刷新在线目录",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onRefreshToc
                 )
                 CompactActionPill(
                     text = "在线换源",
-                    accent = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenSwitchSource
-                )
-                CompactActionPill(
-                    text = "离线缓存后 20 章",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onCacheNext20
-                )
-                CompactActionPill(
-                    text = "离线缓存后 50 章",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onCacheNext50
                 )
             }
 
@@ -226,6 +254,7 @@ fun ReaderTocOverlay(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = shapeSpec.listHeaderInsetDp)
                 .padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -321,7 +350,9 @@ fun ReaderSettingsOverlay(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = shapeSpec.listHeaderInsetDp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -524,13 +555,15 @@ fun ScrollSensitivityOverlay(
             .padding(
                 start = shapeSpec.listHorizontalDp,
                 end = shapeSpec.listHorizontalDp,
-                top = shapeSpec.readerTopDp + 4.dp,
-                bottom = shapeSpec.readerBottomDp + 4.dp
+                top = if (shapeSpec.isRound) shapeSpec.listVerticalEdgeDp else shapeSpec.readerTopDp + 4.dp,
+                bottom = if (shapeSpec.isRound) shapeSpec.listVerticalEdgeDp else shapeSpec.readerBottomDp + 4.dp
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = shapeSpec.listHeaderInsetDp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -652,6 +685,7 @@ fun ReaderSwitchSourceOverlay(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = shapeSpec.listHeaderInsetDp)
                 .padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically

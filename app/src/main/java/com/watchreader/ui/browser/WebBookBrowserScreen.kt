@@ -1727,10 +1727,17 @@ fun WebBookBrowserScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(WatchPalette.PureBlack.copy(alpha = 0.94f))
-                    .padding(16.dp),
+                    .padding(
+                        horizontal = shapeSpec.modalHorizontalDp,
+                        vertical = shapeSpec.modalVerticalDp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                IosTactileCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = "正在下载并分章...",
                         color = WatchPalette.AccentBlue,
@@ -1762,10 +1769,18 @@ fun WebBookBrowserScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(WatchPalette.PureBlack.copy(alpha = 0.92f))
-                    .padding(16.dp),
+                    .padding(
+                        horizontal = shapeSpec.modalHorizontalDp,
+                        vertical = shapeSpec.modalVerticalDp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                IosTactileCard(accentGlow = WatchPalette.AccentGreen, modifier = Modifier.fillMaxWidth()) {
+                IosTactileCard(
+                    accentGlow = WatchPalette.AccentGreen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = savedBanner ?: "书籍已导入书架",
                         color = WatchPalette.AccentGreen,

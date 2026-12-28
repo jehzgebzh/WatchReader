@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.watchreader.engine.crown.CrownMode
+import com.watchreader.engine.device.RoundMarginMode
 import com.watchreader.engine.device.ScreenShapeOverride
 import com.watchreader.engine.device.WatchBrandPreset
 import com.watchreader.engine.memo.ParsedMemoDraft
@@ -74,7 +75,11 @@ data class ReaderSettings(
     val bookWeightSpinOff: Int = BookSelectionWeights.DEFAULT_SPIN_OFF,
     val bookWeightFanfic: Int = BookSelectionWeights.DEFAULT_FANFIC,
     /** 0 = 全本 (capped at MAX_ONLINE_DOWNLOAD_CHAPTERS); positive integer = custom chapter count */
-    val onlineDownloadChapterCount: Int = ReaderPreferences.DEFAULT_ONLINE_DOWNLOAD_CHAPTERS
+    val onlineDownloadChapterCount: Int = ReaderPreferences.DEFAULT_ONLINE_DOWNLOAD_CHAPTERS,
+    // v3.0.0 Baroutiao Stage 3 settings: 466x466 round margin tuning + auto-preload next chapters
+    val roundMarginMode: String = RoundMarginMode.BALANCED.id,
+    val autoPreloadNextChapter: Boolean = true,
+    val autoPreloadChapterCount: Int = ReaderPreferences.DEFAULT_AUTO_PRELOAD_CHAPTERS
 ) {
     fun applyCrownDirection(delta: Float): Float = if (invertCrownDirection) -delta else delta
 
@@ -97,6 +102,9 @@ class ReaderPreferences(private val context: Context) {
         const val MAX_BROWSER_MENU_SIZE = 58f
         const val DEFAULT_ONLINE_DOWNLOAD_CHAPTERS = 30
         const val MAX_ONLINE_DOWNLOAD_CHAPTERS = 2000
+        const val DEFAULT_AUTO_PRELOAD_CHAPTERS = 3
+        const val MIN_AUTO_PRELOAD_CHAPTERS = 1
+        const val MAX_AUTO_PRELOAD_CHAPTERS = 10
         const val DEFAULT_UPDATE_MANIFEST_URL =
             "https://github.com/jehzgebzh/WatchReader/releases/latest/download/latest.json"
 
@@ -166,6 +174,9 @@ class ReaderPreferences(private val context: Context) {
         val BOOK_WEIGHT_SPIN_OFF = intPreferencesKey("book_weight_spin_off_v1")
         val BOOK_WEIGHT_FANFIC = intPreferencesKey("book_weight_fanfic_v1")
         val ONLINE_DOWNLOAD_CHAPTER_COUNT = intPreferencesKey("online_download_chapter_count_v1")
+        val ROUND_MARGIN_MODE = stringPreferencesKey("round_margin_mode_v3")
+        val AUTO_PRELOAD_NEXT_CHAPTER = booleanPreferencesKey("auto_preload_next_chapter_v3")
+        val AUTO_PRELOAD_CHAPTER_COUNT = intPreferencesKey("auto_preload_chapter_count_v3")
     }
 
     private val gson = Gson()
@@ -219,7 +230,11 @@ class ReaderPreferences(private val context: Context) {
             bookWeightSpinOff = (prefs[Keys.BOOK_WEIGHT_SPIN_OFF] ?: BookSelectionWeights.DEFAULT_SPIN_OFF).coerceIn(0, 100),
             bookWeightFanfic = (prefs[Keys.BOOK_WEIGHT_FANFIC] ?: BookSelectionWeights.DEFAULT_FANFIC).coerceIn(0, 100),
             onlineDownloadChapterCount = (prefs[Keys.ONLINE_DOWNLOAD_CHAPTER_COUNT] ?: DEFAULT_ONLINE_DOWNLOAD_CHAPTERS)
-                .coerceIn(0, MAX_ONLINE_DOWNLOAD_CHAPTERS)
+                .coerceIn(0, MAX_ONLINE_DOWNLOAD_CHAPTERS),
+            roundMarginMode = prefs[Keys.ROUND_MARGIN_MODE] ?: RoundMarginMode.BALANCED.id,
+            autoPreloadNextChapter = prefs[Keys.AUTO_PRELOAD_NEXT_CHAPTER] ?: true,
+            autoPreloadChapterCount = (prefs[Keys.AUTO_PRELOAD_CHAPTER_COUNT] ?: DEFAULT_AUTO_PRELOAD_CHAPTERS)
+                .coerceIn(MIN_AUTO_PRELOAD_CHAPTERS, MAX_AUTO_PRELOAD_CHAPTERS)
         )
     }.distinctUntilChanged()
 
@@ -478,6 +493,25 @@ class ReaderPreferences(private val context: Context) {
     suspend fun updateOnlineDownloadChapterCount(count: Int) {
         context.readerDataStore.edit { prefs ->
             prefs[Keys.ONLINE_DOWNLOAD_CHAPTER_COUNT] = count.coerceIn(0, MAX_ONLINE_DOWNLOAD_CHAPTERS)
+        }
+    }
+
+    suspend fun updateRoundMarginMode(mode: RoundMarginMode) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.FIRST_LAUNCH_DETECTED] = true
+            prefs[Keys.ROUND_MARGIN_MODE] = mode.id
+        }
+    }
+
+    suspend fun updateAutoPreloadNextChapter(enabled: Boolean) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.AUTO_PRELOAD_NEXT_CHAPTER] = enabled
+        }
+    }
+
+    suspend fun updateAutoPreloadChapterCount(count: Int) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.AUTO_PRELOAD_CHAPTER_COUNT] = count.coerceIn(MIN_AUTO_PRELOAD_CHAPTERS, MAX_AUTO_PRELOAD_CHAPTERS)
         }
     }
 }

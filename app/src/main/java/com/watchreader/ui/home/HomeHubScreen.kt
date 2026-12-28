@@ -50,6 +50,7 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.device.WatchDeviceDetector
 import com.watchreader.engine.update.UpdateStage
@@ -92,7 +93,8 @@ fun HomeHubScreen(
     onOpenDeviceAdapt: () -> Unit,
     onOpenBrowserSettings: () -> Unit,
     onOpenAppUpdate: () -> Unit,
-    onOpenWebViewDownload: () -> Unit
+    onOpenWebViewDownload: () -> Unit,
+    onOpenCacheQueue: () -> Unit
 ) {
     val context = LocalContext.current
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -102,6 +104,7 @@ fun HomeHubScreen(
     val webViewStatus by WebViewHealthManager.statusFlow.collectAsStateWithLifecycle()
     val webViewInstallProgress by WebViewHealthManager.installProgressFlow.collectAsStateWithLifecycle()
     val updateState by WatchUpdateManager.stateFlow.collectAsStateWithLifecycle()
+    val cacheQueueSnapshot by OnlineCacheQueueManager.snapshotFlow.collectAsStateWithLifecycle()
     val latestSettings by rememberUpdatedState(settings)
 
     // Silent autonomous background update check ONLY after DataStore has emitted persisted settings
@@ -115,8 +118,16 @@ fun HomeHubScreen(
     }
 
     val config = LocalConfiguration.current
-    val detected = remember(config.isScreenRound, config.screenWidthDp, config.screenHeightDp, config.densityDpi) {
-        WatchDeviceDetector.detect(config)
+    val displayMetrics = context.resources.displayMetrics
+    val detected = remember(
+        config.isScreenRound,
+        config.screenWidthDp,
+        config.screenHeightDp,
+        config.densityDpi,
+        displayMetrics.widthPixels,
+        displayMetrics.heightPixels
+    ) {
+        WatchDeviceDetector.detect(config, displayMetrics)
     }
     val shapeSpec = rememberScreenShapeSpec(settings)
     val listState = rememberLazyListState()
@@ -172,12 +183,12 @@ fun HomeHubScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // App top bar
+            // App top bar (contracts smoothly on 466x466 round dials so neither side clips)
             item(key = "top_brand") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -203,7 +214,7 @@ fun HomeHubScreen(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = if (shapeSpec.isRound) "圆屏适配" else "方屏适配",
+                            text = shapeSpec.badgeText,
                             color = WatchPalette.TextSecondary,
                             fontSize = 9.sp
                         )
@@ -330,6 +341,61 @@ fun HomeHubScreen(
                                 color = WatchPalette.AccentBlue,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live background online cache queue banner (when running or paused with checkpoint)
+            val liveRunningCache = cacheQueueSnapshot.runningTask
+            if (liveRunningCache != null || cacheQueueSnapshot.activeCount > 0 || cacheQueueSnapshot.pausedCount > 0) {
+                item(key = "live_cache_queue_banner") {
+                    IosTactileCard(
+                        accentGlow = if (liveRunningCache != null) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onOpenCacheQueue
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (liveRunningCache != null) {
+                                    "后台缓存中 · ${liveRunningCache.progressPercent}%"
+                                } else if (cacheQueueSnapshot.activeCount > 0) {
+                                    "缓存队列运行中 (${cacheQueueSnapshot.activeCount}本)"
+                                } else {
+                                    "有 ${cacheQueueSnapshot.pausedCount} 本缓存已暂停"
+                                },
+                                color = if (liveRunningCache != null) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "查看 ›",
+                                color = WatchPalette.AccentBlue,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (liveRunningCache != null) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "${liveRunningCache.bookTitle} (${liveRunningCache.cachedCount}/${liveRunningCache.totalTargetChapters}章)",
+                                color = WatchPalette.TextSecondary,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            IosProgressBar(
+                                progress = liveRunningCache.progressFraction,
+                                color = WatchPalette.AccentGreen
                             )
                         }
                     }
@@ -473,6 +539,28 @@ fun HomeHubScreen(
             item(key = "section_tools", contentType = "section_header") {
                 IosSectionHeader(title = "导入与工具")
             }
+            item(key = "tile_cache_queue", contentType = "feature_tile") {
+                val queueSub = when {
+                    cacheQueueSnapshot.runningTask != null -> {
+                        val rt = cacheQueueSnapshot.runningTask!!
+                        "缓存中 ${rt.progressPercent}% (${rt.cachedCount}/${rt.totalTargetChapters}章)"
+                    }
+                    cacheQueueSnapshot.pausedCount > 0 ->
+                        "${cacheQueueSnapshot.pausedCount} 本已暂停断点 · 点此续传"
+                    settings.autoPreloadNextChapter ->
+                        "整本断点缓存队列 · 自动预读后${settings.autoPreloadChapterCount}章"
+                    else ->
+                        "整本后台队列 · 断点续传 · 预读设置"
+                }
+                IosFeatureTile(
+                    badge = "队",
+                    title = "在线缓存队列",
+                    subtitle = queueSub,
+                    badgeColor = WatchPalette.AccentGreen,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenCacheQueue
+                )
+            }
             item(key = "tile_wifi", contentType = "feature_tile") {
                 IosFeatureTile(
                     badge = "传",
@@ -615,7 +703,7 @@ fun HomeHubScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "腕阅 WatchReader v${BuildConfig.VERSION_NAME} · 扒肉条2阶段",
+                        text = "腕阅 WatchReader v${BuildConfig.VERSION_NAME} · 扒肉条3阶段",
                         color = WatchPalette.TextSecondary.copy(alpha = 0.7f),
                         fontSize = 9.sp,
                         textAlign = TextAlign.Center

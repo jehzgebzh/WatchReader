@@ -9,6 +9,7 @@ import com.watchreader.data.db.BookFormat
 import com.watchreader.data.db.BookOrigin
 import com.watchreader.data.db.BrowserHistoryEntity
 import com.watchreader.data.db.ChapterEntity
+import com.watchreader.engine.cache.OnlineChapterDownloadDelegate
 import com.watchreader.engine.local.EpubBookParser
 import com.watchreader.engine.local.LocalBookParser
 import com.watchreader.engine.local.TxtBookParser
@@ -800,5 +801,93 @@ class BookRepository(
 
     private fun chapterCacheFile(bookId: Long, chapterIndex: Int): File {
         return File(File(onlineCacheRoot, bookId.toString()), "$chapterIndex.txt")
+    }
+
+    fun isOnlineChapterCached(bookId: Long, chapterIndex: Int): Boolean {
+        val f = chapterCacheFile(bookId, chapterIndex)
+        return f.exists() && f.length() > 0L
+    }
+
+    fun countCachedOnlineChapters(bookId: Long, startIndex: Int, endIndex: Int): Int {
+        if (endIndex < startIndex) return 0
+        val bookDir = File(onlineCacheRoot, bookId.toString())
+        if (!bookDir.exists()) return 0
+        var count = 0
+        for (idx in startIndex..endIndex) {
+            val f = File(bookDir, "$idx.txt")
+            if (f.exists() && f.length() > 0L) count++
+        }
+        return count
+    }
+
+    /**
+     * Fetches a single online chapter and persists it atomically via a temporary `.tmp` file
+     * so sudden watch shutdowns or network drops never leave half-written corrupt chapter files.
+     */
+    suspend fun fetchAndCacheOnlineChapterAtomic(
+        book: BookEntity,
+        chapter: ChapterEntity,
+        warmMemoryCache: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!book.isOnlineBook) return@withContext false
+        val targetFile = chapterCacheFile(book.id, chapter.chapterIndex)
+        if (targetFile.exists() && targetFile.length() > 0L) {
+            if (warmMemoryCache) {
+                runCatching {
+                    val cached = targetFile.readText(StandardCharsets.UTF_8)
+                    synchronized(chapterCacheLock) {
+                        chapterTextCache[cacheKey(book.id, chapter.chapterIndex)] = cached
+                    }
+                }
+            }
+            return@withContext true
+        }
+        val source = sourceRepository.getSourceById(book.sourceId)
+            ?: throw IllegalStateException("书源已删除，请先在线换源")
+        val content = onlineSearchEngine.fetchChapterContent(source, chapter.href)
+        if (content.isBlank()) return@withContext false
+
+        targetFile.parentFile?.mkdirs()
+        val tmpFile = File(targetFile.parentFile, "${chapter.chapterIndex}.txt.tmp")
+        tmpFile.writeText(content, StandardCharsets.UTF_8)
+        if (targetFile.exists() && !tmpFile.renameTo(targetFile)) {
+            targetFile.writeText(content, StandardCharsets.UTF_8)
+            tmpFile.delete()
+        } else if (!targetFile.exists()) {
+            tmpFile.renameTo(targetFile)
+        }
+
+        if (warmMemoryCache) {
+            synchronized(chapterCacheLock) {
+                chapterTextCache[cacheKey(book.id, chapter.chapterIndex)] = content
+            }
+        }
+        true
+    }
+
+    fun clearOnlineCacheForBook(bookId: Long) {
+        invalidateBookCache(bookId)
+        File(onlineCacheRoot, bookId.toString()).deleteRecursively()
+    }
+
+    fun asOnlineChapterDownloadDelegate(): OnlineChapterDownloadDelegate {
+        val repo = this
+        return object : OnlineChapterDownloadDelegate {
+            override suspend fun getBook(bookId: Long): BookEntity? = repo.getBook(bookId)
+            override suspend fun getChapters(bookId: Long): List<ChapterEntity> = repo.getChapters(bookId)
+            override fun isChapterCached(bookId: Long, chapterIndex: Int): Boolean =
+                repo.isOnlineChapterCached(bookId, chapterIndex)
+
+            override fun countCachedChapters(bookId: Long, startIndex: Int, endIndex: Int): Int =
+                repo.countCachedOnlineChapters(bookId, startIndex, endIndex)
+
+            override suspend fun fetchAndCacheChapter(
+                book: BookEntity,
+                chapter: ChapterEntity,
+                warmMemoryCache: Boolean
+            ): Boolean = repo.fetchAndCacheOnlineChapterAtomic(book, chapter, warmMemoryCache)
+
+            override fun deleteCachedChaptersForBook(bookId: Long) = repo.clearOnlineCacheForBook(bookId)
+        }
     }
 }

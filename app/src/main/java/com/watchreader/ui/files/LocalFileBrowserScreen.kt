@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -545,10 +547,17 @@ fun LocalFileBrowserScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(WatchPalette.PureBlack.copy(alpha = 0.94f))
-                    .padding(horizontal = shapeSpec.listHorizontalDp + 2.dp),
+                    .padding(
+                        horizontal = shapeSpec.modalHorizontalDp,
+                        vertical = shapeSpec.modalVerticalDp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                IosTactileCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = "是否加入书架？",
                         color = WatchPalette.TextPrimary,

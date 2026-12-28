@@ -29,7 +29,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +75,7 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.crown.CrownMode
@@ -115,7 +118,8 @@ fun ReaderScreen(
     onlineSearchEngine: OnlineSearchEngine,
     readerPreferences: ReaderPreferences,
     onBackToShelf: () -> Unit,
-    onOpenCalibration: () -> Unit
+    onOpenCalibration: () -> Unit,
+    onOpenCacheQueue: () -> Unit
 ) {
     val viewModel: ReaderViewModel = viewModel(
         key = "reader_$bookId",
@@ -123,6 +127,7 @@ fun ReaderScreen(
     )
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    val cacheQueueSnapshot by OnlineCacheQueueManager.snapshotFlow.collectAsStateWithLifecycle()
     val latestSettings by rememberUpdatedState(settings)
     val latestUiState by rememberUpdatedState(uiState)
 
@@ -211,6 +216,22 @@ fun ReaderScreen(
     // Reset modeSwitchAnchorOffset whenever a brand-new chapter loads
     LaunchedEffect(uiState.chapterChangeToken) {
         modeSwitchAnchorOffset = -1
+    }
+
+    // Automatic next-chapter preload whenever an online chapter & TOC are ready or preload settings change
+    LaunchedEffect(
+        uiState.book?.id,
+        uiState.chapters.size,
+        uiState.currentChapterIndex,
+        settings.autoPreloadNextChapter,
+        settings.autoPreloadChapterCount
+    ) {
+        if (uiState.book?.isOnlineBook == true && uiState.chapters.isNotEmpty() && !uiState.isLoading) {
+            viewModel.triggerAutoPreload(
+                enabled = settings.autoPreloadNextChapter,
+                count = settings.autoPreloadChapterCount
+            )
+        }
     }
 
     fun toggleReadingModeSafely(nextMode: CrownMode) {
@@ -305,7 +326,7 @@ fun ReaderScreen(
     }
 
     val swipeThresholdPx = with(density) { 28.dp.toPx() }
-    val leftEdgeGuardPx = with(density) { 26.dp.toPx() }
+    val leftEdgeGuardPx = with(density) { shapeSpec.leftSwipeEdgeGuardDp.toPx() }
 
     Box(
         modifier = Modifier
@@ -327,7 +348,11 @@ fun ReaderScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            horizontal = shapeSpec.modalHorizontalDp,
+                            vertical = shapeSpec.modalVerticalDp
+                        ),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -393,9 +418,11 @@ fun ReaderScreen(
                         )
                 ) {
                     // Top status bar: chapter title + time & battery
+                    // On 466x466 round dials, contracts horizontally by readerHeaderInsetDp so corners never clip
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = shapeSpec.readerHeaderInsetDp)
                             .padding(bottom = 3.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -504,6 +531,17 @@ fun ReaderScreen(
                             val pages = paginatedPages ?: listOf(fallbackPreviewPage)
                             val safePageIdx = currentPageIndex.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
                             val currentPage = pages[safePageIdx]
+
+                            // Mid-chapter reinforcement preload when user passes 60% of current chapter
+                            LaunchedEffect(safePageIdx, pages.size, uiState.currentChapterIndex) {
+                                if (uiState.book?.isOnlineBook == true &&
+                                    settings.autoPreloadNextChapter &&
+                                    pages.size >= 2 &&
+                                    safePageIdx >= (pages.size * 0.6f).toInt()
+                                ) {
+                                    viewModel.triggerAutoPreload(true, settings.autoPreloadChapterCount)
+                                }
+                            }
 
                             pageCallbacks.onNext = {
                                 if (!isPaginating) {
@@ -707,36 +745,54 @@ fun ReaderScreen(
                         CrownAngleProgressBar(progressState = crownProgressState)
                     }
 
-                    // Minimal bottom status bar
+                    // Minimal bottom status bar (horizontally contracted on 466x466 round dials to prevent clipping)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = shapeSpec.readerHeaderInsetDp)
                             .padding(top = 3.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val totalChapters = maxOf(uiState.chapters.size, uiState.totalChaptersCount, 1)
+                        val preloadBadge = remember(cacheQueueSnapshot.preloadStatus, uiState.book?.id, settings.autoPreloadNextChapter) {
+                            val ps = cacheQueueSnapshot.preloadStatus
+                            when {
+                                uiState.book?.isOnlineBook != true -> ""
+                                !settings.autoPreloadNextChapter -> ""
+                                ps == null || ps.bookId != uiState.book?.id -> ""
+                                ps.isPrefetching -> " · 预读中"
+                                ps.prefetchedCount > 0 -> " · 下章✓"
+                                else -> ""
+                            }
+                        }
                         if (settings.crownMode == CrownMode.PAGE_TURN) {
                             val pageNum = (currentPageIndex + 1).coerceIn(1, pageCountState.coerceAtLeast(1))
                             Text(
-                                text = "P$pageNum/$pageCountState · ${uiState.currentChapterIndex + 1}/$totalChapters 章",
+                                text = "P$pageNum/$pageCountState · ${uiState.currentChapterIndex + 1}/$totalChapters$preloadBadge",
                                 color = WatchPalette.TextSecondary,
-                                fontSize = 10.sp,
-                                maxLines = 1
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         } else {
-                            ScrollListProgressText(
-                                listState = scrollListState,
-                                paragraphCount = scrollParagraphs.size.coerceAtLeast(1),
-                                chapterDisplayIndex = uiState.currentChapterIndex + 1,
-                                totalChapters = totalChapters
-                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                ScrollListProgressText(
+                                    listState = scrollListState,
+                                    paragraphCount = scrollParagraphs.size.coerceAtLeast(1),
+                                    chapterDisplayIndex = uiState.currentChapterIndex + 1,
+                                    totalChapters = totalChapters,
+                                    suffix = preloadBadge
+                                )
+                            }
                         }
                         Text(
-                            text = "模式:${settings.crownMode.shortLabel} ⇄",
+                            text = "${settings.crownMode.shortLabel}⇄",
                             color = WatchPalette.AccentBlue,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             modifier = Modifier
+                                .padding(start = 4.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(WatchPalette.SurfaceDark)
                                 .clickable {
@@ -747,7 +803,7 @@ fun ReaderScreen(
                                     }
                                     toggleReadingModeSafely(nextMode)
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -766,6 +822,11 @@ fun ReaderScreen(
                     currentMode = settings.crownMode,
                     invertCrownDirection = settings.invertCrownDirection,
                     crownScrollSpeed = settings.crownScrollSpeed,
+                    autoPreloadEnabled = settings.autoPreloadNextChapter,
+                    autoPreloadCount = settings.autoPreloadChapterCount,
+                    preloadStatusText = cacheQueueSnapshot.preloadStatus
+                        ?.takeIf { it.bookId == uiState.book?.id }
+                        ?.statusText,
                     shapeSpec = shapeSpec,
                     onToggleCrownMode = {
                         val nextMode = if (settings.crownMode == CrownMode.PAGE_TURN) {
@@ -780,9 +841,19 @@ fun ReaderScreen(
                             readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
                         }
                     },
+                    onToggleAutoPreload = {
+                        scope.launch {
+                            readerPreferences.updateAutoPreloadNextChapter(!settings.autoPreloadNextChapter)
+                        }
+                    },
                     onRefreshToc = { viewModel.refreshOnlineToc() },
-                    onCacheNext20 = { viewModel.cacheUpcomingChapters(20) },
+                    onEnqueueFullBookCache = { viewModel.enqueueFullBookCache() },
+                    onEnqueueRemainingCache = { viewModel.enqueueCacheFromCurrentToEnd() },
                     onCacheNext50 = { viewModel.cacheUpcomingChapters(50) },
+                    onOpenCacheQueue = {
+                        activeOverlay = ReaderOverlay.NONE
+                        onOpenCacheQueue()
+                    },
                     onOpenSwitchSource = {
                         viewModel.searchAlternativeSources()
                         activeOverlay = ReaderOverlay.SWITCH_SOURCE
@@ -916,7 +987,8 @@ private fun ScrollListProgressText(
     listState: LazyListState,
     paragraphCount: Int,
     chapterDisplayIndex: Int,
-    totalChapters: Int
+    totalChapters: Int,
+    suffix: String = ""
 ) {
     val pct by remember(listState, paragraphCount) {
         derivedStateOf {
@@ -933,10 +1005,11 @@ private fun ScrollListProgressText(
         }
     }
     Text(
-        text = "本章 $pct% · $chapterDisplayIndex/$totalChapters 章",
+        text = "$pct% · $chapterDisplayIndex/$totalChapters$suffix",
         color = WatchPalette.TextSecondary,
-        fontSize = 10.sp,
-        maxLines = 1
+        fontSize = 9.5.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
     )
 }
 

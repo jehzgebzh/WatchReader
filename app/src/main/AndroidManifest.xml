@@ -96,6 +96,10 @@
             android:name=".engine.web.WebViewDownloadService"
             android:exported="false" />
 
+        <service
+            android:name=".engine.cache.OnlineCacheQueueService"
+            android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

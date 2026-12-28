@@ -7,6 +7,7 @@ import com.watchreader.data.db.BookEntity
 import com.watchreader.data.db.ChapterEntity
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SearchFilterMode
@@ -108,13 +109,6 @@ class ReaderViewModel(
                                     totalChaptersCount = all.size.coerceAtLeast(it.totalChaptersCount)
                                 )
                             }
-                            if (book.isOnlineBook && all.isNotEmpty()) {
-                                bookRepository.prefetchNextOnlineChapters(book, all, resolvedIdx, count = 2)
-                            }
-                        }
-                    } else if (book.isOnlineBook) {
-                        launch {
-                            bookRepository.prefetchNextOnlineChapters(book, preloadedChapters, resolvedIdx, count = 2)
                         }
                     }
                 }
@@ -162,11 +156,6 @@ class ReaderViewModel(
                             isLoading = false,
                             errorMessage = null
                         )
-                    }
-                    if (book.isOnlineBook && state.chapters.isNotEmpty()) {
-                        launch {
-                            bookRepository.prefetchNextOnlineChapters(book, state.chapters, chapter.chapterIndex, count = 2)
-                        }
                     }
                 }
                 .onFailure { err ->
@@ -252,29 +241,78 @@ class ReaderViewModel(
         }
     }
 
-    fun cacheUpcomingChapters(count: Int) {
+    fun triggerAutoPreload(enabled: Boolean, count: Int) {
+        val state = _uiState.value
+        val book = state.book ?: return
+        if (!book.isOnlineBook || state.chapters.isEmpty()) return
+        OnlineCacheQueueManager.triggerAutoPreload(
+            book = book,
+            chapters = state.chapters,
+            currentIndex = state.currentChapterIndex,
+            enabled = enabled,
+            count = count
+        )
+    }
+
+    fun enqueueFullBookCache() {
+        val book = _uiState.value.book ?: return
+        if (!book.isOnlineBook) return
+        viewModelScope.launch {
+            OnlineCacheQueueManager.enqueueFullBook(book.id)
+                .onSuccess { task ->
+                    _uiState.update {
+                        it.copy(
+                            actionNotice = "《${book.title}》整本已加入后台缓存队列（${task.cachedCount}/${task.totalTargetChapters}章，退出阅读仍继续）"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(actionNotice = "入队失败：${err.message ?: "请先刷新目录"}") }
+                }
+        }
+    }
+
+    fun enqueueCacheFromCurrentToEnd() {
         val state = _uiState.value
         val book = state.book ?: return
         if (!book.isOnlineBook || state.chapters.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(actionNotice = "准备缓存后续 $count 章...") }
-            runCatching {
-                bookRepository.cacheUpcomingOnlineChapters(
-                    book = book,
-                    chapters = state.chapters,
-                    startIndex = state.currentChapterIndex + 1,
-                    count = count
-                ) { done, total, chTitle ->
-                    _uiState.update { it.copy(actionNotice = "缓存中 ($done/$total)：$chTitle") }
-                }
-            }.onSuccess { (cached, stopNote) ->
-                val suffix = if (stopNote != null) "（$stopNote）" else ""
+            OnlineCacheQueueManager.enqueueRange(
+                bookId = book.id,
+                startChapterIndex = state.currentChapterIndex,
+                endChapterIndex = state.chapters.lastIndex
+            ).onSuccess { task ->
                 _uiState.update {
-                    it.copy(actionNotice = "已缓存 $cached 章离线可读$suffix")
+                    it.copy(
+                        actionNotice = "已加入队列：第 ${task.startChapterIndex + 1}~${task.endChapterIndex + 1} 章（支持暂停与断点续传）"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(actionNotice = "入队失败：${err.message ?: "请先刷新目录"}") }
+            }
+        }
+    }
+
+    fun cacheUpcomingChapters(count: Int) {
+        val state = _uiState.value
+        val book = state.book ?: return
+        if (!book.isOnlineBook || state.chapters.isEmpty()) return
+        val start = (state.currentChapterIndex + 1).coerceAtMost(state.chapters.lastIndex)
+        val end = (start + count - 1).coerceAtMost(state.chapters.lastIndex)
+        viewModelScope.launch {
+            OnlineCacheQueueManager.enqueueRange(
+                bookId = book.id,
+                startChapterIndex = start,
+                endChapterIndex = end
+            ).onSuccess { task ->
+                _uiState.update {
+                    it.copy(
+                        actionNotice = "已加入后台队列：后 ${end - start + 1} 章（已缓存 ${task.cachedCount}/${task.totalTargetChapters}）"
+                    )
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(actionNotice = "缓存失败：${err.message ?: "网络异常"}")
+                    it.copy(actionNotice = "加入缓存队列失败：${err.message ?: "网络异常"}")
                 }
             }
         }
