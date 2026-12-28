@@ -832,12 +832,14 @@ fun WebBookBrowserScreen(
                         CompactActionPill(
                             text = "抓正文保存",
                             accent = true,
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(1f),
                             onClick = { analyzeCurrentPage(saveSingleImmediately = true) }
                         )
                         CompactActionPill(
-                            text = "识别目录下载",
+                            text = "目录下载",
                             accent = true,
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(1f),
                             onClick = { analyzeCurrentPage(saveSingleImmediately = false) }
                         )
@@ -887,6 +889,7 @@ fun WebBookBrowserScreen(
                     ) {
                         CompactActionPill(
                             text = if (isDesktopMode) "切手机版" else "切电脑版",
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 isDesktopMode = !isDesktopMode
@@ -900,7 +903,8 @@ fun WebBookBrowserScreen(
                             }
                         )
                         CompactActionPill(
-                            text = "菜单位置/设置",
+                            text = "菜单设置",
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 activeOverlay = BrowserOverlay.NONE
@@ -1303,21 +1307,24 @@ private fun BrowserAddressOverlay(
             Text(text = "其他快捷书站", color = WatchPalette.TextSecondary, fontSize = 10.sp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 CompactActionPill(
                     text = "必应",
-                    modifier = Modifier.weight(1f),
+                    horizontalPadding = 4.dp,
+                    modifier = Modifier.weight(0.85f),
                     onClick = { onNavigate("https://cn.bing.com/") }
                 )
                 CompactActionPill(
                     text = "汉典古籍",
-                    modifier = Modifier.weight(1f),
+                    horizontalPadding = 4.dp,
+                    modifier = Modifier.weight(1.3f),
                     onClick = { onNavigate("https://gj.zdic.net/") }
                 )
                 CompactActionPill(
                     text = "纵横",
-                    modifier = Modifier.weight(1f),
+                    horizontalPadding = 4.dp,
+                    modifier = Modifier.weight(0.85f),
                     onClick = { onNavigate("https://www.zongheng.com/") }
                 )
             }

@@ -216,10 +216,11 @@ fun CrownCalibrationScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             CompactActionPill(
                 text = "-50",
+                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -229,6 +230,7 @@ fun CrownCalibrationScreen(
             )
             CompactActionPill(
                 text = "-10",
+                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -238,6 +240,7 @@ fun CrownCalibrationScreen(
             )
             CompactActionPill(
                 text = "+10",
+                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -247,6 +250,7 @@ fun CrownCalibrationScreen(
             )
             CompactActionPill(
                 text = "+50",
+                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -274,6 +278,7 @@ fun CrownCalibrationScreen(
             CompactActionPill(
                 text = "设为峰值(${peakMagnitude.toInt().coerceIn(10, 3000)})",
                 accent = true,
+                horizontalPadding = 4.dp,
                 modifier = Modifier.weight(1.7f),
                 onClick = {
                     if (peakMagnitude >= 10f) {

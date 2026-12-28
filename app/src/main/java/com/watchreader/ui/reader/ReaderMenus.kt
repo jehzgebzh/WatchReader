@@ -481,17 +481,19 @@ fun ReaderSettingsOverlay(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             CompactActionPill(
-                text = if (settings.crownHapticsEnabled) "翻页震动:开" else "翻页震动:关",
+                text = if (settings.crownHapticsEnabled) "震动:开" else "震动:关",
                 accent = settings.crownHapticsEnabled,
+                horizontalPadding = 4.dp,
                 modifier = Modifier.weight(1f),
                 onClick = { onUpdateHaptics(!settings.crownHapticsEnabled) }
             )
             CompactActionPill(
-                text = if (settings.keepScreenOn) "阅读常亮:开" else "阅读常亮:关",
+                text = if (settings.keepScreenOn) "常亮:开" else "常亮:关",
                 accent = settings.keepScreenOn,
+                horizontalPadding = 4.dp,
                 modifier = Modifier.weight(1f),
                 onClick = { onUpdateKeepScreenOn(!settings.keepScreenOn) }
             )
@@ -617,12 +619,13 @@ fun ScrollSensitivityOverlay(
         // Quick preset row (4 / 8 / 14 / 22 / 32)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             CrownSpeedPreset.entries.forEach { preset ->
                 CompactActionPill(
                     text = preset.label,
                     accent = kotlin.math.abs(settings.crownScrollSpeed - preset.speed) < 1.5f,
+                    horizontalPadding = 2.dp,
                     modifier = Modifier.weight(1f),
                     onClick = { onUpdateScrollSpeed(preset.speed) }
                 )
@@ -632,26 +635,30 @@ fun ScrollSensitivityOverlay(
         // Fine adjustment + direction switch
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             CompactActionPill(
                 text = if (settings.invertCrownDirection) "方向:反" else "方向:正",
-                modifier = Modifier.weight(1.2f),
+                horizontalPadding = 3.dp,
+                modifier = Modifier.weight(1.45f),
                 onClick = onToggleInvertDirection
             )
             CompactActionPill(
                 text = "-2",
-                modifier = Modifier.weight(1f),
+                horizontalPadding = 3.dp,
+                modifier = Modifier.weight(0.85f),
                 onClick = { onUpdateScrollSpeed(settings.crownScrollSpeed - 2f) }
             )
             CompactActionPill(
                 text = "+2",
-                modifier = Modifier.weight(1f),
+                horizontalPadding = 3.dp,
+                modifier = Modifier.weight(0.85f),
                 onClick = { onUpdateScrollSpeed(settings.crownScrollSpeed + 2f) }
             )
             CompactActionPill(
                 text = "+5",
-                modifier = Modifier.weight(1f),
+                horizontalPadding = 3.dp,
+                modifier = Modifier.weight(0.85f),
                 onClick = { onUpdateScrollSpeed(settings.crownScrollSpeed + 5f) }
             )
         }

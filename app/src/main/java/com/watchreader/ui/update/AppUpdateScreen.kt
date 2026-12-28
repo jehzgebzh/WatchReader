@@ -339,12 +339,14 @@ fun AppUpdateScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     CompactActionPill(
-                        text = "配置更新地址",
+                        text = "更新地址",
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { showConfigOverlay = true }
                     )
                     CompactActionPill(
-                        text = "Wi-Fi 助手设置",
+                        text = "Wi-Fi 设置",
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenWifiAssistant
                     )

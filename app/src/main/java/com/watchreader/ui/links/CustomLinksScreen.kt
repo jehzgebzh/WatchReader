@@ -287,12 +287,14 @@ fun CustomLinksScreen(
                     CompactActionPill(
                         text = "+ 添加链接",
                         accent = true,
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { showAddOverlay = true }
                     )
                     CompactActionPill(
-                        text = "Wi-Fi 导备忘录",
-                        modifier = Modifier.weight(1.1f),
+                        text = "导备忘录",
+                        horizontalPadding = 4.dp,
+                        modifier = Modifier.weight(1f),
                         onClick = onOpenWifiAssistant
                     )
                 }
@@ -521,12 +523,14 @@ private fun WebViewInstallGuideCard(
             ) {
                 CompactActionPill(
                     text = "重新检测",
-                    modifier = Modifier.weight(0.9f),
+                    horizontalPadding = 4.dp,
+                    modifier = Modifier.weight(0.95f),
                     onClick = onRecheck
                 )
                 CompactActionPill(
-                    text = "暂不安装·纯文本",
-                    modifier = Modifier.weight(1.3f),
+                    text = "纯文本模式",
+                    horizontalPadding = 4.dp,
+                    modifier = Modifier.weight(1.15f),
                     onClick = onDeclineUsePlainText
                 )
             }
@@ -576,20 +580,23 @@ private fun MemoLinkCard(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             CompactActionPill(
-                text = "复制链接",
+                text = "复制",
                 accent = true,
-                modifier = Modifier.weight(1.1f),
+                horizontalPadding = 4.dp,
+                modifier = Modifier.weight(1f),
                 onClick = onCopyUrl
             )
             CompactActionPill(
-                text = "复制转发",
-                modifier = Modifier.weight(1.1f),
+                text = "转发",
+                horizontalPadding = 4.dp,
+                modifier = Modifier.weight(1f),
                 onClick = onCopyAll
             )
             CompactActionPill(
                 text = "删",
                 danger = true,
-                modifier = Modifier.weight(0.55f),
+                horizontalPadding = 4.dp,
+                modifier = Modifier.weight(0.65f),
                 onClick = onDelete
             )
         }

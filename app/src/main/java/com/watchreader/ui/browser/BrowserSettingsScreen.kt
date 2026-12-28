@@ -241,18 +241,20 @@ fun BrowserSettingsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         CompactActionPill(
-                            text = "配置镜像地址",
+                            text = "配置镜像",
                             accent = true,
-                            modifier = Modifier.weight(1.2f),
+                            horizontalPadding = 4.dp,
+                            modifier = Modifier.weight(1.05f),
                             onClick = { showWebViewMirrorOverlay = true }
                         )
                         if (settings.webviewDownloadUrl.isNotBlank()) {
                             CompactActionPill(
                                 text = "恢复默认",
-                                modifier = Modifier.weight(0.9f),
+                                horizontalPadding = 4.dp,
+                                modifier = Modifier.weight(0.95f),
                                 onClick = {
                                     scope.launch {
                                         readerPreferences.updateWebViewDownloadUrl("")
@@ -414,13 +416,15 @@ private fun WebViewMirrorConfigOverlay(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 CompactActionPill(
-                    text = "留空恢复默认",
+                    text = "恢复默认",
+                    horizontalPadding = 4.dp,
                     modifier = Modifier.weight(1f),
                     onClick = { onSave("") }
                 )
                 CompactActionPill(
                     text = "保存镜像",
                     accent = true,
+                    horizontalPadding = 4.dp,
                     modifier = Modifier.weight(1f),
                     onClick = { onSave(input.trim()) }
                 )
@@ -559,21 +563,25 @@ fun BrowserMenuCalibratorOverlay(
                 ) {
                     CompactActionPill(
                         text = "←",
+                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetXDp = (offsetXDp - 8f).coerceIn(0f, 140f) }
                     )
                     CompactActionPill(
                         text = "→",
+                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetXDp = (offsetXDp + 8f).coerceIn(0f, 140f) }
                     )
                     CompactActionPill(
                         text = "↑",
+                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetYDp = (offsetYDp + 8f).coerceIn(0f, 140f) }
                     )
                     CompactActionPill(
                         text = "↓",
+                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetYDp = (offsetYDp - 8f).coerceIn(0f, 140f) }
                     )
@@ -584,7 +592,8 @@ fun BrowserMenuCalibratorOverlay(
                 ) {
                     CompactActionPill(
                         text = "左下(方)",
-                        modifier = Modifier.weight(1f),
+                        horizontalPadding = 4.dp,
+                        modifier = Modifier.weight(1.1f),
                         onClick = {
                             offsetXDp = 10f
                             offsetYDp = 12f
@@ -593,7 +602,8 @@ fun BrowserMenuCalibratorOverlay(
                     CompactActionPill(
                         text = "左下(圆)",
                         accent = isRoundScreen,
-                        modifier = Modifier.weight(1f),
+                        horizontalPadding = 4.dp,
+                        modifier = Modifier.weight(1.1f),
                         onClick = {
                             offsetXDp = roundSafeCorner
                             offsetYDp = roundSafeCorner
@@ -601,7 +611,8 @@ fun BrowserMenuCalibratorOverlay(
                     )
                     CompactActionPill(
                         text = "居中",
-                        modifier = Modifier.weight(0.9f),
+                        horizontalPadding = 4.dp,
+                        modifier = Modifier.weight(0.8f),
                         onClick = {
                             offsetXDp = ((shapeSpec.screenWidthDp - sizeDp) / 2f).coerceIn(10f, 120f)
                             offsetYDp = ((shapeSpec.screenHeightDp - sizeDp) / 2f).coerceIn(14f, 120f)

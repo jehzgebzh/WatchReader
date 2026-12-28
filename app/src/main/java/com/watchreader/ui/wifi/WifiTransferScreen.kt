@@ -648,12 +648,13 @@ fun WifiTransferScreen(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         CompactActionPill(
-                            text = "加入(自动分章)",
+                            text = "加入并分章",
                             accent = true,
-                            modifier = Modifier.weight(1.2f),
+                            horizontalPadding = 4.dp,
+                            modifier = Modifier.weight(1.1f),
                             onClick = {
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
@@ -663,8 +664,9 @@ fun WifiTransferScreen(
                             }
                         )
                         CompactActionPill(
-                            text = "不加并删除",
+                            text = "不加并删",
                             danger = true,
+                            horizontalPadding = 4.dp,
                             modifier = Modifier.weight(0.9f),
                             onClick = {
                                 scope.launch {

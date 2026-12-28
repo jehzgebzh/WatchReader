@@ -400,18 +400,20 @@ fun OnlineSearchScreen(
                     // Action buttons: Search + Voice/Phone-assisted search
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         CompactActionPill(
-                            text = if (isSearching) "搜索中..." else "立即搜索",
+                            text = if (isSearching) "搜索中" else "立即搜索",
                             accent = true,
-                            modifier = Modifier.weight(1.2f),
+                            horizontalPadding = 4.dp,
+                            modifier = Modifier.weight(1.1f),
                             onClick = { executeSearch() }
                         )
                         if (hasVoiceInput) {
                             CompactActionPill(
                                 text = "语音",
-                                modifier = Modifier.weight(0.8f),
+                                horizontalPadding = 4.dp,
+                                modifier = Modifier.weight(0.9f),
                                 onClick = {
                                     runCatching {
                                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -430,6 +432,7 @@ fun OnlineSearchScreen(
                         } else {
                             CompactActionPill(
                                 text = "手机代搜",
+                                horizontalPadding = 4.dp,
                                 modifier = Modifier.weight(1f),
                                 onClick = onOpenWifiAssistant
                             )
@@ -733,16 +736,17 @@ fun OnlineSearchScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         CompactActionPill(
                             text = when {
                                 isAddingBook -> "处理中..."
-                                detail.isDirectDownload -> "下载并阅读"
-                                else -> "立即在线读"
+                                detail.isDirectDownload -> "下载阅读"
+                                else -> "在线阅读"
                             },
                             accent = true,
-                            modifier = Modifier.weight(1.2f),
+                            horizontalPadding = 4.dp,
+                            modifier = Modifier.weight(1.05f),
                             onClick = {
                                 if (isAddingBook) return@CompactActionPill
                                 isAddingBook = true
@@ -763,8 +767,9 @@ fun OnlineSearchScreen(
                             }
                         )
                         CompactActionPill(
-                            text = if (detail.bookUrl in savedBookKeys) "已在书架✓" else "仅存书架",
-                            modifier = Modifier.weight(0.9f),
+                            text = if (detail.bookUrl in savedBookKeys) "已在书架✓" else "存书架",
+                            horizontalPadding = 4.dp,
+                            modifier = Modifier.weight(0.95f),
                             onClick = {
                                 if (isAddingBook) return@CompactActionPill
                                 isAddingBook = true

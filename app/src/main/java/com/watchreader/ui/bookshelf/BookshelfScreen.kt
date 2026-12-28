@@ -233,12 +233,14 @@ fun BookshelfScreen(
                         CompactActionPill(
                             text = f.label,
                             accent = active,
+                            horizontalPadding = 3.dp,
                             modifier = Modifier.weight(1f),
                             onClick = { filter = f }
                         )
                     }
                     CompactActionPill(
                         text = if (sortMode == ShelfSort.RECENT) "最近" else "A-Z",
+                        horizontalPadding = 3.dp,
                         onClick = {
                             sortMode = if (sortMode == ShelfSort.RECENT) ShelfSort.TITLE else ShelfSort.RECENT
                         }
@@ -250,10 +252,11 @@ fun BookshelfScreen(
             item(key = "shelf_quick_actions") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     CompactActionPill(
-                        text = "扫描导入",
+                        text = "扫导入",
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
@@ -264,12 +267,14 @@ fun BookshelfScreen(
                     )
                     CompactActionPill(
                         text = "找本地",
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenLocalFiles
                     )
                     CompactActionPill(
                         text = "找在线",
                         accent = true,
+                        horizontalPadding = 4.dp,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenOnlineSearch
                     )
@@ -510,7 +515,7 @@ fun CompactActionPill(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
     danger: Boolean = false,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 10.dp,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 6.dp,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
