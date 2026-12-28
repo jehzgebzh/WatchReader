@@ -280,16 +280,19 @@ fun CustomLinksScreen(
             }
 
             item(key = "actions") {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     CompactActionPill(
-                        text = "+ 在手表添加链接备忘",
+                        text = "+ 添加链接",
                         accent = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(1f),
                         onClick = { showAddOverlay = true }
                     )
                     CompactActionPill(
-                        text = "用 Wi-Fi 助手导入手机备忘录",
-                        modifier = Modifier.fillMaxWidth(),
+                        text = "Wi-Fi 导备忘录",
+                        modifier = Modifier.weight(1.1f),
                         onClick = onOpenWifiAssistant
                     )
                 }
@@ -495,26 +498,35 @@ private fun WebViewInstallGuideCard(
             )
         } else {
             Spacer(modifier = Modifier.height(7.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 CompactActionPill(
-                    text = "引导安装系统 WebView",
+                    text = "引导安装",
                     accent = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     onClick = onSystemInstallFirst
                 )
                 CompactActionPill(
-                    text = "应用内直接下载安装",
-                    modifier = Modifier.fillMaxWidth(),
+                    text = "应用内下载",
+                    modifier = Modifier.weight(1f),
                     onClick = onDirectInAppDownload
                 )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 CompactActionPill(
-                    text = "重新检测组件状态",
-                    modifier = Modifier.fillMaxWidth(),
+                    text = "重新检测",
+                    modifier = Modifier.weight(0.9f),
                     onClick = onRecheck
                 )
                 CompactActionPill(
-                    text = "暂不安装（纯文本查看与复制）",
-                    modifier = Modifier.fillMaxWidth(),
+                    text = "暂不安装·纯文本",
+                    modifier = Modifier.weight(1.3f),
                     onClick = onDeclineUsePlainText
                 )
             }
@@ -559,22 +571,25 @@ private fun MemoLinkCard(
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             CompactActionPill(
                 text = "复制链接",
                 accent = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(1.1f),
                 onClick = onCopyUrl
             )
             CompactActionPill(
-                text = "复制标题、链接与说明转发",
-                modifier = Modifier.fillMaxWidth(),
+                text = "复制转发",
+                modifier = Modifier.weight(1.1f),
                 onClick = onCopyAll
             )
             CompactActionPill(
-                text = "删除此备忘",
+                text = "删",
                 danger = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(0.55f),
                 onClick = onDelete
             )
         }

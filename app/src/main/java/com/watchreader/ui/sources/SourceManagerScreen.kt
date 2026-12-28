@@ -267,18 +267,21 @@ fun SourceManagerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    // Full-width stacked switching actions
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    // 1-Tap Cycle Switch button + Reset to All button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         CompactActionPill(
-                            text = "一键切换下一个默认源 ↻",
+                            text = "一键换源 ↻",
                             accent = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1.3f),
                             onClick = { switchToNextSource() }
                         )
                         CompactActionPill(
-                            text = "全部已启用源聚合搜索",
+                            text = "全部聚合",
                             accent = !isSingleSourceMode,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(0.9f),
                             onClick = {
                                 scope.launch {
                                     readerPreferences.updateActiveSearchSourceId(0L)
@@ -291,73 +294,83 @@ fun SourceManagerScreen(
                 }
             }
 
-            // Quick toolbar stacked full-width vertically (including dedup & offline rule check)
+            // Quick toolbar in v2.0.0 compact horizontal rows (preserving v2.2.3 dedup & rule check)
             item(key = "quick_actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    CompactActionPill(
-                        text = "一键删除重复书源（智能去重）",
-                        accent = true,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                val report = sourceRepository.deduplicateSources()
-                                if (activeSourceId > 0L && activeSourceId in report.removedIds) {
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CompactActionPill(
+                            text = "智能去重",
+                            accent = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                scope.launch {
+                                    val report = sourceRepository.deduplicateSources()
+                                    if (activeSourceId > 0L && activeSourceId in report.removedIds) {
+                                        readerPreferences.updateActiveSearchSourceId(0L)
+                                    }
+                                    feedbackBanner = if (report.removedCount > 0) {
+                                        "已删除 ${report.removedCount} 个重复书源（合并 ${report.duplicateGroupCount} 组），剩余 ${report.remainingCount} 个"
+                                    } else {
+                                        "当前 ${report.remainingCount} 个书源无重复项"
+                                    }
+                                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                }
+                            }
+                        )
+                        CompactActionPill(
+                            text = "规则自检",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                scope.launch {
+                                    val audit = sourceRepository.auditAndDisableBrokenSources()
+                                    feedbackBanner = if (audit.disabledCount > 0) {
+                                        "已检测 ${audit.totalChecked} 源：停用 ${audit.disabledCount} 个异常源（残缺 ${audit.severeInvalidCount} / 需WebView ${audit.webViewWarningCount}）"
+                                    } else {
+                                        "已检测 ${audit.totalChecked} 源，当前启用源规则结构均正常"
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactActionPill(
+                            text = "恢复内置源",
+                            modifier = Modifier.weight(1.2f),
+                            onClick = {
+                                scope.launch {
+                                    val cnt = sourceRepository.restoreBuiltInSources()
+                                    feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
+                                }
+                            }
+                        )
+                        CompactActionPill(
+                            text = "全启",
+                            modifier = Modifier.weight(0.65f),
+                            onClick = {
+                                scope.launch {
+                                    sourceRepository.setAllSourcesEnabled(true)
+                                    feedbackBanner = "已启用全部书源"
+                                }
+                            }
+                        )
+                        CompactActionPill(
+                            text = "全停",
+                            modifier = Modifier.weight(0.65f),
+                            onClick = {
+                                scope.launch {
+                                    sourceRepository.setAllSourcesEnabled(false)
                                     readerPreferences.updateActiveSearchSourceId(0L)
-                                }
-                                feedbackBanner = if (report.removedCount > 0) {
-                                    "已删除 ${report.removedCount} 个重复书源（合并 ${report.duplicateGroupCount} 组），剩余 ${report.remainingCount} 个"
-                                } else {
-                                    "当前 ${report.remainingCount} 个书源无重复项"
-                                }
-                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                            }
-                        }
-                    )
-                    CompactActionPill(
-                        text = "离线规则自检（停用残缺/异常源）",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                val audit = sourceRepository.auditAndDisableBrokenSources()
-                                feedbackBanner = if (audit.disabledCount > 0) {
-                                    "已检测 ${audit.totalChecked} 源：停用 ${audit.disabledCount} 个异常源（残缺 ${audit.severeInvalidCount} / 需WebView ${audit.webViewWarningCount}）"
-                                } else {
-                                    "已检测 ${audit.totalChecked} 源，当前启用源规则结构均正常"
+                                    feedbackBanner = "已停用全部书源，可在下方筛选启用常用源"
                                 }
                             }
-                        }
-                    )
-                    CompactActionPill(
-                        text = "恢复内置中文与公版书源",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                val cnt = sourceRepository.restoreBuiltInSources()
-                                feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
-                            }
-                        }
-                    )
-                    CompactActionPill(
-                        text = "全部启用（${sources.size}源）",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                sourceRepository.setAllSourcesEnabled(true)
-                                feedbackBanner = "已启用全部书源"
-                            }
-                        }
-                    )
-                    CompactActionPill(
-                        text = "全部停用（方便单选换源）",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                sourceRepository.setAllSourcesEnabled(false)
-                                readerPreferences.updateActiveSearchSourceId(0L)
-                                feedbackBanner = "已停用全部书源，可在下方筛选启用常用源"
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
             }
 
@@ -758,23 +771,26 @@ private fun SourceItemCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
             CompactActionPill(
-                text = if (isPinned) "当前默认搜书源 ✓" else "设为默认搜书源",
+                text = if (isPinned) "默认 ✓" else "设默认",
                 accent = isPinned,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(1.05f),
                 onClick = onSelectActive
             )
             CompactActionPill(
-                text = if (source.enabled) "状态：已启用（点此停用）" else "状态：已停用（点此启用）",
+                text = if (source.enabled) "启用" else "停用",
                 accent = source.enabled && !isPinned,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(0.9f),
                 onClick = onToggle
             )
             CompactActionPill(
-                text = "删除此书源",
+                text = "删",
                 danger = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(0.65f),
                 onClick = onDelete
             )
         }

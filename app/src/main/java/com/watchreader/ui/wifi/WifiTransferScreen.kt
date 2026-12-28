@@ -646,30 +646,35 @@ fun WifiTransferScreen(
                         color = WatchPalette.TextSecondary,
                         fontSize = 10.sp
                     )
-                    CompactActionPill(
-                        text = "加入书架并自动分章",
-                        accent = true,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = true) }
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CompactActionPill(
+                            text = "加入(自动分章)",
+                            accent = true,
+                            modifier = Modifier.weight(1.2f),
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = true) }
+                                    }
                                 }
                             }
-                        }
-                    )
-                    CompactActionPill(
-                        text = "不添加并删除文件",
-                        danger = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = false) }
+                        )
+                        CompactActionPill(
+                            text = "不加并删除",
+                            danger = true,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = false) }
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }

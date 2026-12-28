@@ -334,15 +334,18 @@ fun AppUpdateScreen(
             }
 
             item(key = "config_actions") {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     CompactActionPill(
-                        text = "配置线上更新地址",
-                        modifier = Modifier.fillMaxWidth(),
+                        text = "配置更新地址",
+                        modifier = Modifier.weight(1f),
                         onClick = { showConfigOverlay = true }
                     )
                     CompactActionPill(
-                        text = "通过 Wi-Fi 助手配置",
-                        modifier = Modifier.fillMaxWidth(),
+                        text = "Wi-Fi 助手设置",
+                        modifier = Modifier.weight(1f),
                         onClick = onOpenWifiAssistant
                     )
                 }
@@ -453,17 +456,20 @@ private fun UpdateUrlConfigOverlay(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
                 CompactActionPill(
-                    text = "保存地址并立即检测",
-                    accent = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onSave(urlInput.trim()) }
+                    text = "恢复官方源",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSave(ReaderPreferences.DEFAULT_UPDATE_MANIFEST_URL) }
                 )
                 CompactActionPill(
-                    text = "恢复官方默认更新源",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onSave(ReaderPreferences.DEFAULT_UPDATE_MANIFEST_URL) }
+                    text = "保存并检测",
+                    accent = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSave(urlInput.trim()) }
                 )
             }
         }

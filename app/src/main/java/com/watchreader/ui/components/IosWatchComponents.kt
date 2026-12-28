@@ -168,28 +168,21 @@ fun IosFeatureTile(
                 Text(
                     text = title,
                     color = WatchPalette.TextPrimary,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (subtitle.isNotBlank()) {
                     Text(
                         text = subtitle,
                         color = WatchPalette.TextSecondary,
-                        fontSize = 10.5.sp,
-                        maxLines = 2,
+                        fontSize = 9.sp,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Text(
-                text = "›",
-                color = WatchPalette.TextSecondary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 6.dp)
-            )
         }
     }
 }

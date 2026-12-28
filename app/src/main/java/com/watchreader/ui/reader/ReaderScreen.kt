@@ -337,20 +337,15 @@ fun ReaderScreen(
                         fontSize = 13.sp
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CompactActionPill(
-                            text = "重试加载本章",
+                            text = "重试",
                             accent = true,
-                            modifier = Modifier.fillMaxWidth(),
                             onClick = { viewModel.retryCurrentChapter() }
                         )
                         if (uiState.book?.isOnlineBook == true) {
                             CompactActionPill(
-                                text = "在线换源",
-                                modifier = Modifier.fillMaxWidth(),
+                                text = "换源",
                                 onClick = {
                                     viewModel.searchAlternativeSources()
                                     activeOverlay = ReaderOverlay.SWITCH_SOURCE
@@ -358,8 +353,7 @@ fun ReaderScreen(
                             )
                         }
                         CompactActionPill(
-                            text = "返回书架",
-                            modifier = Modifier.fillMaxWidth(),
+                            text = "返回",
                             onClick = {
                                 flushProgressNow()
                                 onBackToShelf()
@@ -675,16 +669,16 @@ fun ReaderScreen(
 
                                 item(key = "chapter_nav_footer") {
                                     val totalCh = maxOf(uiState.chapters.size, uiState.totalChaptersCount)
-                                    Column(
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(top = 8.dp, bottom = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         if (uiState.currentChapterIndex > 0) {
                                             CompactActionPill(
                                                 text = "上一章",
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier.weight(1f),
                                                 onClick = { viewModel.prevChapter(landAtEnd = false) }
                                             )
                                         }
@@ -692,7 +686,7 @@ fun ReaderScreen(
                                             CompactActionPill(
                                                 text = "下一章",
                                                 accent = true,
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier.weight(1f),
                                                 onClick = { viewModel.nextChapter() }
                                             )
                                         }

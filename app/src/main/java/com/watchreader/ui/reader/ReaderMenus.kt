@@ -114,27 +114,37 @@ fun ReaderQuickMenuOverlay(
             )
 
             if (isOnlineBook) {
-                CompactActionPill(
-                    text = "刷新在线目录",
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = onRefreshToc
-                )
-                CompactActionPill(
-                    text = "在线换源",
-                    accent = true,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactActionPill(
+                        text = "刷新目录",
+                        modifier = Modifier.weight(1f),
+                        onClick = onRefreshToc
+                    )
+                    CompactActionPill(
+                        text = "在线换源",
+                        accent = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenSwitchSource
+                    )
+                }
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = onOpenSwitchSource
-                )
-                CompactActionPill(
-                    text = "离线缓存后 20 章",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onCacheNext20
-                )
-                CompactActionPill(
-                    text = "离线缓存后 50 章",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onCacheNext50
-                )
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactActionPill(
+                        text = "缓存后20章",
+                        modifier = Modifier.weight(1f),
+                        onClick = onCacheNext20
+                    )
+                    CompactActionPill(
+                        text = "缓存后50章",
+                        modifier = Modifier.weight(1f),
+                        onClick = onCacheNext50
+                    )
+                }
             }
 
             if (!actionNotice.isNullOrBlank()) {
@@ -146,39 +156,56 @@ fun ReaderQuickMenuOverlay(
                 )
             }
 
-            CompactActionPill(
-                text = "章节目录 ($chapterCount 章)",
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onOpenToc
-            )
-            CompactActionPill(
-                text = "排版与表冠设置",
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactActionPill(
+                    text = "目录 ($chapterCount)",
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenToc
+                )
+                CompactActionPill(
+                    text = "排版与表冠",
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenSettings
+                )
+            }
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onOpenSettings
-            )
-            CompactActionPill(
-                text = "滚动灵敏度调节",
-                accent = currentMode == CrownMode.SCROLL,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactActionPill(
+                    text = "滚动灵敏度",
+                    accent = currentMode == CrownMode.SCROLL,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenScrollSensitivity
+                )
+                CompactActionPill(
+                    text = "翻页校准",
+                    accent = currentMode == CrownMode.PAGE_TURN,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenCalibration
+                )
+            }
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onOpenScrollSensitivity
-            )
-            CompactActionPill(
-                text = "表冠翻页角度校准",
-                accent = currentMode == CrownMode.PAGE_TURN,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onOpenCalibration
-            )
-            CompactActionPill(
-                text = "返回书架",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onBackToShelf
-            )
-            CompactActionPill(
-                text = "继续阅读",
-                accent = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onDismiss
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactActionPill(
+                    text = "返回书架",
+                    modifier = Modifier.weight(1f),
+                    onClick = onBackToShelf
+                )
+                CompactActionPill(
+                    text = "继续阅读",
+                    accent = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss
+                )
+            }
         }
     }
 }
@@ -358,35 +385,45 @@ fun ReaderSettingsOverlay(
         Text(
             text = "OLED 护眼文字亮度（越暗越省电）",
             color = WatchPalette.TextSecondary,
-            fontSize = 11.sp
+            fontSize = 10.sp
         )
-        listOf(0 to "夜间暗灰（最省电）", 1 to "柔和护眼（默认）", 2 to "户外高亮").forEach { (lvl, label) ->
-            CompactActionPill(
-                text = label,
-                accent = settings.textBrightnessLevel == lvl,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onUpdateTextBrightness(lvl) }
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(0 to "夜间暗灰", 1 to "柔和护眼", 2 to "户外高亮").forEach { (lvl, label) ->
+                CompactActionPill(
+                    text = label,
+                    accent = settings.textBrightnessLevel == lvl,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onUpdateTextBrightness(lvl) }
+                )
+            }
         }
 
         Text(
             text = "表冠模式（翻页模式同时支持左右滑动翻页）",
             color = WatchPalette.TextSecondary,
-            fontSize = 11.sp,
-            lineHeight = 15.sp
+            fontSize = 10.sp,
+            lineHeight = 14.sp
         )
-        CompactActionPill(
-            text = "角度翻页模式",
-            accent = settings.crownMode == CrownMode.PAGE_TURN,
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            onClick = { onUpdateCrownMode(CrownMode.PAGE_TURN) }
-        )
-        CompactActionPill(
-            text = "滚动看书模式",
-            accent = settings.crownMode == CrownMode.SCROLL,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onUpdateCrownMode(CrownMode.SCROLL) }
-        )
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CompactActionPill(
+                text = "角度翻页",
+                accent = settings.crownMode == CrownMode.PAGE_TURN,
+                modifier = Modifier.weight(1f),
+                onClick = { onUpdateCrownMode(CrownMode.PAGE_TURN) }
+            )
+            CompactActionPill(
+                text = "滚动看书",
+                accent = settings.crownMode == CrownMode.SCROLL,
+                modifier = Modifier.weight(1f),
+                onClick = { onUpdateCrownMode(CrownMode.SCROLL) }
+            )
+        }
 
         CompactActionPill(
             text = if (settings.invertCrownDirection) {
@@ -442,18 +479,23 @@ fun ReaderSettingsOverlay(
             onClick = onOpenCalibration
         )
 
-        CompactActionPill(
-            text = if (settings.crownHapticsEnabled) "翻页震动反馈：已开启" else "翻页震动反馈：已关闭",
-            accent = settings.crownHapticsEnabled,
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            onClick = { onUpdateHaptics(!settings.crownHapticsEnabled) }
-        )
-        CompactActionPill(
-            text = if (settings.keepScreenOn) "阅读屏幕常亮：已开启" else "阅读屏幕常亮：已关闭",
-            accent = settings.keepScreenOn,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onUpdateKeepScreenOn(!settings.keepScreenOn) }
-        )
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CompactActionPill(
+                text = if (settings.crownHapticsEnabled) "翻页震动:开" else "翻页震动:关",
+                accent = settings.crownHapticsEnabled,
+                modifier = Modifier.weight(1f),
+                onClick = { onUpdateHaptics(!settings.crownHapticsEnabled) }
+            )
+            CompactActionPill(
+                text = if (settings.keepScreenOn) "阅读常亮:开" else "阅读常亮:关",
+                accent = settings.keepScreenOn,
+                modifier = Modifier.weight(1f),
+                onClick = { onUpdateKeepScreenOn(!settings.keepScreenOn) }
+            )
+        }
 
         Spacer(modifier = Modifier.height(6.dp))
     }

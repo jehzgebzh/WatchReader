@@ -46,7 +46,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -222,21 +221,24 @@ fun BookshelfScreen(
                 }
             }
 
-            // Filter, Sort & Quick Actions stacked full-width vertically so every label is 100% readable
+            // Filter & Sort capsules
             item(key = "shelf_filters") {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ShelfFilter.entries.forEach { f ->
+                        val active = filter == f
+                        CompactActionPill(
+                            text = f.label,
+                            accent = active,
+                            modifier = Modifier.weight(1f),
+                            onClick = { filter = f }
+                        )
+                    }
                     CompactActionPill(
-                        text = "分类筛选：${filter.label}（点此切换）",
-                        accent = filter != ShelfFilter.ALL,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val entries = ShelfFilter.entries
-                            filter = entries[(entries.indexOf(filter) + 1) % entries.size]
-                        }
-                    )
-                    CompactActionPill(
-                        text = "排序方式：${if (sortMode == ShelfSort.RECENT) "最近阅读" else "按书名 A-Z"}（点此切换）",
-                        modifier = Modifier.fillMaxWidth(),
+                        text = if (sortMode == ShelfSort.RECENT) "最近" else "A-Z",
                         onClick = {
                             sortMode = if (sortMode == ShelfSort.RECENT) ShelfSort.TITLE else ShelfSort.RECENT
                         }
@@ -244,11 +246,15 @@ fun BookshelfScreen(
                 }
             }
 
+            // Quick import row
             item(key = "shelf_quick_actions") {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     CompactActionPill(
-                        text = "扫描导入本地书籍",
-                        modifier = Modifier.fillMaxWidth(),
+                        text = "扫描导入",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
                                 val count = bookRepository.scanAndImportLocalBooks()
@@ -257,14 +263,14 @@ fun BookshelfScreen(
                         }
                     )
                     CompactActionPill(
-                        text = "浏览本地文件夹",
-                        modifier = Modifier.fillMaxWidth(),
+                        text = "找本地",
+                        modifier = Modifier.weight(1f),
                         onClick = onOpenLocalFiles
                     )
                     CompactActionPill(
-                        text = "去线上搜书",
+                        text = "找在线",
                         accent = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(1f),
                         onClick = onOpenOnlineSearch
                     )
                 }
@@ -356,11 +362,14 @@ fun BookshelfScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         CompactActionPill(
-                            text = "仅移出书架（保留文件）",
+                            text = "移出书架",
                             danger = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 scope.launch {
                                     bookRepository.deleteBook(targetBook, deleteSourceFile = false)
@@ -371,9 +380,9 @@ fun BookshelfScreen(
                         )
                         if (!targetBook.isOnlineBook) {
                             CompactActionPill(
-                                text = "删除书籍及本地源文件",
+                                text = "连文件删",
                                 danger = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     scope.launch {
                                         bookRepository.deleteBook(targetBook, deleteSourceFile = true)
@@ -535,16 +544,15 @@ fun CompactActionPill(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }

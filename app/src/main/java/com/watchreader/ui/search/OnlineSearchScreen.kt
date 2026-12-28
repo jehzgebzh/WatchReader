@@ -361,29 +361,57 @@ fun OnlineSearchScreen(
                         )
                     }
 
-                    // Full-width stacked search mode selector & action buttons
+                    // Filter mode selector in clean 2x2 grid: 综合 / 作品名 / 作者名 / 相似内容
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        CompactActionPill(
-                            text = "匹配模式：${filterMode.label}（点此切换）",
-                            accent = filterMode != SearchFilterMode.ALL,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val all = SearchFilterMode.entries
-                                val next = all[(all.indexOf(filterMode) + 1) % all.size]
-                                filterMode = next
-                                if (keyword.isNotBlank()) executeSearch(keyword, next)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(SearchFilterMode.ALL, SearchFilterMode.TITLE).forEach { mode ->
+                                CompactActionPill(
+                                    text = mode.label,
+                                    accent = filterMode == mode,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        filterMode = mode
+                                        if (keyword.isNotBlank()) executeSearch(keyword, mode)
+                                    }
+                                )
                             }
-                        )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(SearchFilterMode.AUTHOR, SearchFilterMode.SIMILAR_CONTENT).forEach { mode ->
+                                CompactActionPill(
+                                    text = mode.label,
+                                    accent = filterMode == mode,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        filterMode = mode
+                                        if (keyword.isNotBlank()) executeSearch(keyword, mode)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Action buttons: Search + Voice/Phone-assisted search
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         CompactActionPill(
                             text = if (isSearching) "搜索中..." else "立即搜索",
                             accent = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1.2f),
                             onClick = { executeSearch() }
                         )
                         if (hasVoiceInput) {
                             CompactActionPill(
-                                text = "语音输入搜书",
-                                modifier = Modifier.fillMaxWidth(),
+                                text = "语音",
+                                modifier = Modifier.weight(0.8f),
                                 onClick = {
                                     runCatching {
                                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -401,8 +429,8 @@ fun OnlineSearchScreen(
                             )
                         } else {
                             CompactActionPill(
-                                text = "手机 Wi-Fi 代搜",
-                                modifier = Modifier.fillMaxWidth(),
+                                text = "手机代搜",
+                                modifier = Modifier.weight(1f),
                                 onClick = onOpenWifiAssistant
                             )
                         }
@@ -535,12 +563,17 @@ fun OnlineSearchScreen(
                             color = WatchPalette.TextSecondary,
                             fontSize = 11.sp
                         )
-                        listOf("三国演义", "红楼梦", "鲁迅").forEach { sample ->
-                            CompactActionPill(
-                                text = "试搜：$sample",
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { executeSearch(sample, SearchFilterMode.ALL) }
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf("三国演义", "红楼梦", "鲁迅").forEach { sample ->
+                                CompactActionPill(
+                                    text = sample,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { executeSearch(sample, SearchFilterMode.ALL) }
+                                )
+                            }
                         }
                     }
                 }
@@ -698,133 +731,148 @@ fun OnlineSearchScreen(
                             fontSize = 12.sp
                         )
                     }
-                    CompactActionPill(
-                        text = when {
-                            isAddingBook -> "处理中..."
-                            detail.isDirectDownload -> "下载并立即阅读"
-                            else -> "立即在线阅读"
-                        },
-                        accent = true,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (isAddingBook) return@CompactActionPill
-                            isAddingBook = true
-                            downloadStatusText = null
-                            addError = null
-                            scope.launch {
-                                runCatching { bookRepository.addOnlineBookToShelf(detail) }
-                                    .onSuccess { book ->
-                                        isAddingBook = false
-                                        selectedBook = null
-                                        onOpenBook(book.id)
-                                    }
-                                    .onFailure { err ->
-                                        isAddingBook = false
-                                        addError = err.message ?: "加入书架失败"
-                                    }
-                            }
-                        }
-                    )
-                    CompactActionPill(
-                        text = if (detail.bookUrl in savedBookKeys) "已保存到书架 ✓" else "仅保存到书架",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (isAddingBook) return@CompactActionPill
-                            isAddingBook = true
-                            downloadStatusText = "正在保存到书架..."
-                            addError = null
-                            scope.launch {
-                                runCatching { bookRepository.addOnlineBookToShelf(detail) }
-                                    .onSuccess { book ->
-                                        isAddingBook = false
-                                        downloadStatusText = "已保存到书架：《${book.title}》"
-                                        statusBanner = "已保存到书架：《${book.title}》"
-                                    }
-                                    .onFailure { err ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        addError = err.message ?: "保存失败"
-                                    }
-                            }
-                        }
-                    )
-                    if (!detail.isDirectDownload) {
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
                         CompactActionPill(
-                            text = "离线下载前 30 章",
-                            modifier = Modifier.fillMaxWidth(),
+                            text = when {
+                                isAddingBook -> "处理中..."
+                                detail.isDirectDownload -> "下载并阅读"
+                                else -> "立即在线读"
+                            },
+                            accent = true,
+                            modifier = Modifier.weight(1.2f),
                             onClick = {
                                 if (isAddingBook) return@CompactActionPill
                                 isAddingBook = true
+                                downloadStatusText = null
                                 addError = null
-                                downloadStatusText = "准备下载..."
                                 scope.launch {
-                                    runCatching {
-                                        bookRepository.downloadOnlineBookOffline(
-                                            result = detail,
-                                            maxChapters = 30
-                                        ) { done, total, chTitle ->
-                                            downloadStatusText = "下载中 ($done/$total)：$chTitle"
+                                    runCatching { bookRepository.addOnlineBookToShelf(detail) }
+                                        .onSuccess { book ->
+                                            isAddingBook = false
+                                            selectedBook = null
+                                            onOpenBook(book.id)
                                         }
-                                    }.onSuccess { book ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        selectedBook = null
-                                        onOpenBook(book.id)
-                                    }.onFailure { err ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        addError = err.message ?: "离线下载失败"
-                                    }
+                                        .onFailure { err ->
+                                            isAddingBook = false
+                                            addError = err.message ?: "加入书架失败"
+                                        }
                                 }
                             }
                         )
                         CompactActionPill(
-                            text = "离线下载全本（最多150章）",
-                            modifier = Modifier.fillMaxWidth(),
+                            text = if (detail.bookUrl in savedBookKeys) "已在书架✓" else "仅存书架",
+                            modifier = Modifier.weight(0.9f),
                             onClick = {
                                 if (isAddingBook) return@CompactActionPill
                                 isAddingBook = true
+                                downloadStatusText = "正在保存到书架..."
                                 addError = null
-                                downloadStatusText = "准备下载全本..."
                                 scope.launch {
-                                    runCatching {
-                                        bookRepository.downloadOnlineBookOffline(
-                                            result = detail,
-                                            maxChapters = 150
-                                        ) { done, total, chTitle ->
-                                            downloadStatusText = "下载中 ($done/$total)：$chTitle"
+                                    runCatching { bookRepository.addOnlineBookToShelf(detail) }
+                                        .onSuccess { book ->
+                                            isAddingBook = false
+                                            downloadStatusText = "已保存到书架：《${book.title}》"
+                                            statusBanner = "已保存到书架：《${book.title}》"
                                         }
-                                    }.onSuccess { book ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        selectedBook = null
-                                        onOpenBook(book.id)
-                                    }.onFailure { err ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        addError = err.message ?: "全本下载失败"
-                                    }
+                                        .onFailure { err ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            addError = err.message ?: "保存失败"
+                                        }
                                 }
                             }
                         )
                     }
+                    if (!detail.isDirectDownload) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CompactActionPill(
+                                text = "下载前30章",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (isAddingBook) return@CompactActionPill
+                                    isAddingBook = true
+                                    addError = null
+                                    downloadStatusText = "准备下载..."
+                                    scope.launch {
+                                        runCatching {
+                                            bookRepository.downloadOnlineBookOffline(
+                                                result = detail,
+                                                maxChapters = 30
+                                            ) { done, total, chTitle ->
+                                                downloadStatusText = "下载中 ($done/$total)：$chTitle"
+                                            }
+                                        }.onSuccess { book ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            selectedBook = null
+                                            onOpenBook(book.id)
+                                        }.onFailure { err ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            addError = err.message ?: "离线下载失败"
+                                        }
+                                    }
+                                }
+                            )
+                            CompactActionPill(
+                                text = "下载全本",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (isAddingBook) return@CompactActionPill
+                                    isAddingBook = true
+                                    addError = null
+                                    downloadStatusText = "准备下载全本..."
+                                    scope.launch {
+                                        runCatching {
+                                            bookRepository.downloadOnlineBookOffline(
+                                                result = detail,
+                                                maxChapters = 150
+                                            ) { done, total, chTitle ->
+                                                downloadStatusText = "下载中 ($done/$total)：$chTitle"
+                                            }
+                                        }.onSuccess { book ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            selectedBook = null
+                                            onOpenBook(book.id)
+                                        }.onFailure { err ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            addError = err.message ?: "全本下载失败"
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
 
                     // Cross-source Similar Title & Similar Content discovery actions
                     Spacer(modifier = Modifier.height(2.dp))
-                    CompactActionPill(
-                        text = "全网找相似书名",
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (!isAddingBook) executeSimilarSearch(detail, byContent = false)
-                        }
-                    )
-                    CompactActionPill(
-                        text = "全网找相似内容/题材",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (!isAddingBook) executeSimilarSearch(detail, byContent = true)
-                        }
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactActionPill(
+                            text = "找相似书名",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (!isAddingBook) executeSimilarSearch(detail, byContent = false)
+                            }
+                        )
+                        CompactActionPill(
+                            text = "找相似内容",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (!isAddingBook) executeSimilarSearch(detail, byContent = true)
+                            }
+                        )
+                    }
 
                     // Instant on-device recommendations from current result pool
                     val localSimilarTitles = remember(detail, results) {
