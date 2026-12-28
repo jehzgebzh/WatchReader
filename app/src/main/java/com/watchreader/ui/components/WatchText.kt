@@ -45,19 +45,30 @@ fun Text(
         style.color != Color.Unspecified -> style.color
         else -> LocalWatchContentColor.current
     }
-    val mergedStyle = remember(
-        style,
-        resolvedColor,
-        fontSize,
-        fontStyle,
-        fontWeight,
-        fontFamily,
-        letterSpacing,
-        textDecoration,
-        textAlign,
-        lineHeight
-    ) {
-        style.merge(
+    // Zero-allocation fast path when caller passes a pre-built TextStyle (e.g., ReaderScreen pages/paragraphs)
+    val noOverrides = color == Color.Unspecified &&
+        fontSize == TextUnit.Unspecified &&
+        fontStyle == null &&
+        fontWeight == null &&
+        fontFamily == null &&
+        letterSpacing == TextUnit.Unspecified &&
+        textDecoration == null &&
+        textAlign == null &&
+        lineHeight == TextUnit.Unspecified
+    val mergedStyle = if (noOverrides && style.color != Color.Unspecified) {
+        style
+    } else if (style === TextStyle.Default) {
+        remember(
+            resolvedColor,
+            fontSize,
+            fontStyle,
+            fontWeight,
+            fontFamily,
+            letterSpacing,
+            textDecoration,
+            textAlign,
+            lineHeight
+        ) {
             TextStyle(
                 color = resolvedColor,
                 fontSize = fontSize,
@@ -69,7 +80,34 @@ fun Text(
                 textAlign = textAlign ?: TextAlign.Unspecified,
                 lineHeight = lineHeight
             )
-        )
+        }
+    } else {
+        remember(
+            style,
+            resolvedColor,
+            fontSize,
+            fontStyle,
+            fontWeight,
+            fontFamily,
+            letterSpacing,
+            textDecoration,
+            textAlign,
+            lineHeight
+        ) {
+            style.merge(
+                TextStyle(
+                    color = resolvedColor,
+                    fontSize = fontSize,
+                    fontWeight = fontWeight,
+                    fontStyle = fontStyle,
+                    fontFamily = fontFamily,
+                    letterSpacing = letterSpacing,
+                    textDecoration = textDecoration,
+                    textAlign = textAlign ?: TextAlign.Unspecified,
+                    lineHeight = lineHeight
+                )
+            )
+        }
     }
     BasicText(
         text = text,
@@ -106,19 +144,30 @@ fun Text(
         style.color != Color.Unspecified -> style.color
         else -> LocalWatchContentColor.current
     }
-    val mergedStyle = remember(
-        style,
-        resolvedColor,
-        fontSize,
-        fontStyle,
-        fontWeight,
-        fontFamily,
-        letterSpacing,
-        textDecoration,
-        textAlign,
-        lineHeight
-    ) {
-        style.merge(
+    // Zero-allocation fast path when caller passes a pre-built TextStyle (e.g., ReaderScreen pages/paragraphs)
+    val noOverrides = color == Color.Unspecified &&
+        fontSize == TextUnit.Unspecified &&
+        fontStyle == null &&
+        fontWeight == null &&
+        fontFamily == null &&
+        letterSpacing == TextUnit.Unspecified &&
+        textDecoration == null &&
+        textAlign == null &&
+        lineHeight == TextUnit.Unspecified
+    val mergedStyle = if (noOverrides && style.color != Color.Unspecified) {
+        style
+    } else if (style === TextStyle.Default) {
+        remember(
+            resolvedColor,
+            fontSize,
+            fontStyle,
+            fontWeight,
+            fontFamily,
+            letterSpacing,
+            textDecoration,
+            textAlign,
+            lineHeight
+        ) {
             TextStyle(
                 color = resolvedColor,
                 fontSize = fontSize,
@@ -130,7 +179,34 @@ fun Text(
                 textAlign = textAlign ?: TextAlign.Unspecified,
                 lineHeight = lineHeight
             )
-        )
+        }
+    } else {
+        remember(
+            style,
+            resolvedColor,
+            fontSize,
+            fontStyle,
+            fontWeight,
+            fontFamily,
+            letterSpacing,
+            textDecoration,
+            textAlign,
+            lineHeight
+        ) {
+            style.merge(
+                TextStyle(
+                    color = resolvedColor,
+                    fontSize = fontSize,
+                    fontWeight = fontWeight,
+                    fontStyle = fontStyle,
+                    fontFamily = fontFamily,
+                    letterSpacing = letterSpacing,
+                    textDecoration = textDecoration,
+                    textAlign = textAlign ?: TextAlign.Unspecified,
+                    lineHeight = lineHeight
+                )
+            )
+        }
     }
     BasicText(
         text = text,

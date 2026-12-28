@@ -63,7 +63,6 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
-import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.theme.WatchPalette
@@ -190,7 +189,7 @@ fun BookshelfScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(WatchPalette.SurfaceDark)
-                        .border(0.8.dp, WatchPalette.BevelBorderBrush, RoundedCornerShape(12.dp))
+                        .border(0.8.dp, WatchPalette.BevelBorderFlat, RoundedCornerShape(12.dp))
                         .padding(horizontal = 9.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -460,22 +459,12 @@ private fun BookItemCard(
     onLongClick: () -> Unit,
     onManageClick: () -> Unit
 ) {
-    val lowSpec = WatchPerfProfile.current.simplifyCardGradients
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(BookCardShape)
-            .then(
-                if (lowSpec) {
-                    Modifier
-                        .background(WatchPalette.CardSurfaceFlat)
-                        .border(0.8.dp, WatchPalette.BevelBorderFlat, BookCardShape)
-                } else {
-                    Modifier
-                        .background(WatchPalette.CardSurfaceBrush)
-                        .border(0.8.dp, WatchPalette.BevelBorderBrush, BookCardShape)
-                }
-            )
+            .background(WatchPalette.CardSurfaceFlat)
+            .border(0.8.dp, WatchPalette.BevelBorderFlat, BookCardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -561,33 +550,20 @@ fun CompactActionPill(
     danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    val lowSpec = WatchPerfProfile.current.simplifyCardGradients
     val textColor = when {
         danger || accent -> Color.White
         else -> WatchPalette.TextPrimary
     }
-
-    val pillModifier = if (lowSpec) {
-        val flatColor = when {
-            danger -> WatchPalette.DangerPillFlat
-            accent -> WatchPalette.AccentPillFlat
-            else -> WatchPalette.NeutralPillFlat
-        }
-        modifier
-            .clip(SharedPillShape)
-            .background(flatColor)
-            .border(0.8.dp, WatchPalette.BevelBorderFlat, SharedPillShape)
-    } else {
-        val bgBrush = when {
-            danger -> WatchPalette.DangerPillBrush
-            accent -> WatchPalette.AccentPillBrush
-            else -> WatchPalette.NeutralPillBrush
-        }
-        modifier
-            .clip(SharedPillShape)
-            .background(bgBrush)
-            .border(0.8.dp, WatchPalette.BevelBorderBrush, SharedPillShape)
+    // Zero-shader solid OLED pill across all tiers: keeps scrolling lists & buttons locked at 60fps
+    val flatColor = when {
+        danger -> WatchPalette.DangerPillFlat
+        accent -> WatchPalette.AccentPillFlat
+        else -> WatchPalette.NeutralPillFlat
     }
+    val pillModifier = modifier
+        .clip(SharedPillShape)
+        .background(flatColor)
+        .border(0.8.dp, WatchPalette.BevelBorderFlat, SharedPillShape)
 
     Box(
         modifier = pillModifier

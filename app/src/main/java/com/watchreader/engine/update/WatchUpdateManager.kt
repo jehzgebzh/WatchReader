@@ -96,11 +96,12 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.1.2（深度圆表适配：横置 5 页主页弦长安全区 + 底部弧形页点轨）\n" +
-            "• 精确圆表弦长安全区：在 RoundScreenGeometry 中为横置 5 页主页补齐精确圆表内切弦长计算（覆盖 360px/390px/416px/454px/466px/480px 全系圆屏与三档圆屏边距），彻底杜绝圆表顶部标题与上下功能卡边角被表圈裁切\n" +
-            "• 圆表专属弧形页点指示器：底部 5 页页点在圆屏上自动沿底部表圈弧线排布并带顺滑弧形激活条（方屏保持水平胶囊条），零重组绘制\n" +
-            "• 小尺寸圆表（≤200dp，如华为 Watch 2 / TicWatch 等安卓 7 圆表）自动切换紧凑卡片字号与留白，所有文字清晰完整可读\n" +
-            "• 129/129 单元测试与 lintVitalRelease 全部通过（0 警告）\n" +
+        "v3.1.3（全方位滑动卡顿根治：零逐帧着色器分配 + 零离屏 FBO + 全局零过滚抖动）\n" +
+            "• 彻底消除逐帧 Shader 分配：主页横滑与阅读器仿真翻书全部改用 drawWithCache 预烘焙阴影与折页光带，并采用无堆分配原始值绘制函数，滑动全程 0 次 Brush/Shader 分配与 0 次重组\n" +
+            "• 彻底消除整屏离屏 FBO（saveLayer）：移除整页 3D 透视矩阵与整页透明混合触发的 GPU 离屏重绘，改用纯 2D 硬件平移 + OLED 轻量黑幕压暗，显著降低手表 GPU 负载\n" +
+            "• 全局关闭系统拉伸/光晕过滚特效（LocalOverscrollConfiguration = null），并下调横滑切页吸附阈值至 25%，轻滑即切不粘手\n" +
+            "• 全面精简卡片/按钮/页点绘制：IosTactileCard、BookItemCard、CompactActionPill 与主页功能行统一采用零渐变着色器 OLED 实色表面，底部圆表弧形页点轨缩小 90% 脏区范围，WatchText 复用预建样式零冗余分配\n" +
+            "• 130/130 单元测试与 lintVitalRelease 全部通过（0 警告）\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

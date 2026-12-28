@@ -164,6 +164,81 @@ object BookPageTurnPhysics {
     }
 
     /**
+     * Zero-allocation primitive draw-phase helpers used on every 60fps animation/drag frame
+     * so book-page turning allocates 0 heap objects per frame.
+     */
+    fun computeTopTranslationX(
+        progress: Float,
+        widthPx: Float,
+        direction: BookPageTurnDirection
+    ): Float {
+        val w = widthPx.coerceAtLeast(1f)
+        val p = progress.coerceIn(0f, 1f)
+        return when (direction) {
+            BookPageTurnDirection.NEXT -> -p * w
+            BookPageTurnDirection.PREV -> -(1f - p) * w
+            BookPageTurnDirection.NONE -> 0f
+        }
+    }
+
+    fun computeFoldEdgeX(
+        progress: Float,
+        widthPx: Float,
+        direction: BookPageTurnDirection
+    ): Float {
+        val w = widthPx.coerceAtLeast(1f)
+        val p = progress.coerceIn(0f, 1f)
+        return when (direction) {
+            BookPageTurnDirection.NEXT -> (1f - p) * w
+            BookPageTurnDirection.PREV -> p * w
+            BookPageTurnDirection.NONE -> w
+        }
+    }
+
+    fun computeCurlLipWidthPx(
+        progress: Float,
+        widthPx: Float,
+        lowSpec: Boolean
+    ): Float {
+        val w = widthPx.coerceAtLeast(1f)
+        val p = progress.coerceIn(0f, 1f)
+        val arch = sin(p * PI).toFloat().coerceIn(0f, 1f)
+        return (arch * w * if (lowSpec) 0.055f else 0.088f).coerceIn(0f, w * 0.12f)
+    }
+
+    fun computeCastShadowWidthPx(
+        progress: Float,
+        widthPx: Float,
+        direction: BookPageTurnDirection
+    ): Float {
+        val w = widthPx.coerceAtLeast(1f)
+        val p = progress.coerceIn(0f, 1f)
+        val arch = sin(p * PI).toFloat().coerceIn(0f, 1f)
+        return when (direction) {
+            BookPageTurnDirection.NEXT -> (arch * w * 0.16f + (1f - p) * w * 0.035f).coerceIn(0f, w * 0.22f)
+            BookPageTurnDirection.PREV -> (arch * w * 0.16f + p * w * 0.035f).coerceIn(0f, w * 0.22f)
+            BookPageTurnDirection.NONE -> 0f
+        }
+    }
+
+    fun computeSpineHighlightAlpha(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return (sin(p * PI).toFloat().coerceIn(0f, 1f) * 0.58f).coerceIn(0f, 0.58f)
+    }
+
+    fun computeUnderPageDimAlpha(
+        progress: Float,
+        direction: BookPageTurnDirection
+    ): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return when (direction) {
+            BookPageTurnDirection.NEXT -> ((1f - p) * 0.40f).coerceIn(0f, 0.40f)
+            BookPageTurnDirection.PREV -> (p * 0.40f).coerceIn(0f, 0.40f)
+            BookPageTurnDirection.NONE -> 0f
+        }
+    }
+
+    /**
      * Scales the remaining animation duration proportionally to remaining distance so fast drags
      * finish crisply without feeling sluggish.
      */

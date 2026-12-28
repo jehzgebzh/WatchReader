@@ -201,12 +201,18 @@ fun WatchReaderNavHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val ox = swipeOffsetXState.floatValue
-                    if (ox > 0.5f) {
-                        translationX = ox
+                .then(
+                    if (allowSwipeDismiss) {
+                        Modifier.graphicsLayer {
+                            val ox = swipeOffsetXState.floatValue
+                            if (ox > 0.5f) {
+                                translationX = ox
+                            }
+                        }
+                    } else {
+                        Modifier
                     }
-                }
+                )
         ) {
             key(currentEntry.id) {
                 CompositionLocalProvider(LocalViewModelStoreOwner provides currentEntry) {

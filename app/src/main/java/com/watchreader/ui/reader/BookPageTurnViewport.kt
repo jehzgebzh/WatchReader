@@ -24,12 +24,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -375,54 +375,50 @@ fun BookPageTurnViewport(
                 null
             }
 
-            // Layer 1 (Underneath book page): subtle depth scale + dynamic ambient shadow overlay
+            // Layer 1 (Underneath book page): ZERO offscreen FBOs, ZERO per-frame Brush/Shader allocations!
+            // Pre-bakes a single shadow Brush once per viewport size via drawWithCache and slides/scales it on GPU.
             BookPageSheet(
                 text = underneathText.orEmpty(),
                 placeholderHint = underneathHint,
                 textStyle = readerTextStyle,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        val frame = BookPageTurnPhysics.evaluateFrame(
-                            progress = controller.currentProgress(),
-                            widthPx = size.width,
-                            direction = direction,
-                            lowSpec = lowSpec
+                    .drawWithCache {
+                        val baseShadowW = (size.width * 0.22f).coerceAtLeast(1f)
+                        val cachedShadowBrush = Brush.horizontalGradient(
+                            colors = if (lowSpec) PaperLowSpecShadowColors else PaperCastShadowColors,
+                            startX = 0f,
+                            endX = baseShadowW
                         )
-                        scaleX = frame.underPageScale
-                        scaleY = frame.underPageScale
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        val frame = BookPageTurnPhysics.evaluateFrame(
-                            progress = controller.currentProgress(),
-                            widthPx = size.width,
-                            direction = direction,
-                            lowSpec = lowSpec
-                        )
-                        if (frame.underPageDimAlpha > 0.005f) {
-                            drawRect(Color.Black.copy(alpha = frame.underPageDimAlpha))
-                        }
-                        // Soft realistic drop shadow cast by the turning top page onto the underneath page
-                        if (frame.castShadowWidthPx > 1f) {
-                            val shadowLeft = frame.foldEdgeX.coerceIn(0f, size.width)
-                            val shadowRight = (shadowLeft + frame.castShadowWidthPx).coerceAtMost(size.width)
-                            if (shadowRight > shadowLeft + 0.5f) {
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = if (lowSpec) PaperLowSpecShadowColors else PaperCastShadowColors,
-                                        startX = shadowLeft,
-                                        endX = shadowRight
-                                    ),
-                                    topLeft = Offset(shadowLeft, 0f),
-                                    size = Size(shadowRight - shadowLeft, size.height)
-                                )
+                        onDrawWithContent {
+                            drawContent()
+                            val p = controller.currentProgress()
+                            val dimAlpha = BookPageTurnPhysics.computeUnderPageDimAlpha(p, direction)
+                            if (dimAlpha > 0.005f) {
+                                drawRect(Color.Black.copy(alpha = dimAlpha))
+                            }
+                            val shadowW = BookPageTurnPhysics.computeCastShadowWidthPx(p, size.width, direction)
+                            if (shadowW > 1f) {
+                                val foldX = BookPageTurnPhysics.computeFoldEdgeX(p, size.width, direction)
+                                    .coerceIn(0f, size.width)
+                                val scaleX = (shadowW / baseShadowW).coerceAtLeast(0.01f)
+                                withTransform({
+                                    translate(left = foldX, top = 0f)
+                                    scale(scaleX = scaleX, scaleY = 1f, pivot = Offset.Zero)
+                                }) {
+                                    drawRect(
+                                        brush = cachedShadowBrush,
+                                        topLeft = Offset.Zero,
+                                        size = Size(baseShadowW, size.height)
+                                    )
+                                }
                             }
                         }
                     }
             )
 
-            // Layer 2 (Top turning book page): GPU slide/3D lift + curved folded back-lip + spine gleam
+            // Layer 2 (Top turning book page): pure 2D GPU translationX (zero 3D FBO rebuild) +
+            // pre-baked curved paper back-lip Brush positioned via GPU transform (0 allocations/frame!)
             BookPageSheet(
                 text = topText.orEmpty(),
                 placeholderHint = topHint,
@@ -430,49 +426,46 @@ fun BookPageTurnViewport(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val frame = BookPageTurnPhysics.evaluateFrame(
+                        translationX = BookPageTurnPhysics.computeTopTranslationX(
                             progress = controller.currentProgress(),
                             widthPx = size.width,
-                            direction = direction,
-                            lowSpec = lowSpec
+                            direction = direction
                         )
-                        translationX = frame.topPageTranslationX
-                        if (!lowSpec && frame.topPageRotationY != 0f) {
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            cameraDistance = 14f * density
-                            rotationY = frame.topPageRotationY
-                        }
                     }
-                    .drawWithContent {
-                        drawContent()
-                        val frame = BookPageTurnPhysics.evaluateFrame(
-                            progress = controller.currentProgress(),
-                            widthPx = size.width,
-                            direction = direction,
-                            lowSpec = lowSpec
+                    .drawWithCache {
+                        val baseCurlW = (size.width * 0.12f).coerceAtLeast(1f)
+                        val cachedCurlBrush = Brush.horizontalGradient(
+                            colors = PaperCurlLipColors,
+                            startX = 0f,
+                            endX = baseCurlW
                         )
-                        // Draw curved folded paper-back lip along the peeling right edge of the top sheet
-                        if (frame.curlLipWidthPx > 1.5f) {
-                            val rightEdge = size.width
-                            val lipLeft = (rightEdge - frame.curlLipWidthPx).coerceAtLeast(0f)
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = PaperCurlLipColors,
-                                    startX = lipLeft,
-                                    endX = rightEdge
-                                ),
-                                topLeft = Offset(lipLeft, 0f),
-                                size = Size(rightEdge - lipLeft, size.height)
-                            )
-                        }
-                        // Crisp paper edge sheen right along the moving crease
-                        if (frame.spineHighlightAlpha > 0.01f) {
-                            val lineW = 1.5f * density
-                            drawRect(
-                                color = Color(0xFFDCE7FA).copy(alpha = frame.spineHighlightAlpha),
-                                topLeft = Offset((size.width - lineW).coerceAtLeast(0f), 0f),
-                                size = Size(lineW, size.height)
-                            )
+                        val spineLineW = 1.5f * density
+                        onDrawWithContent {
+                            drawContent()
+                            val p = controller.currentProgress()
+                            val lipW = BookPageTurnPhysics.computeCurlLipWidthPx(p, size.width, lowSpec)
+                            if (lipW > 1.5f) {
+                                val lipLeft = (size.width - lipW).coerceAtLeast(0f)
+                                val scaleX = (lipW / baseCurlW).coerceAtLeast(0.01f)
+                                withTransform({
+                                    translate(left = lipLeft, top = 0f)
+                                    scale(scaleX = scaleX, scaleY = 1f, pivot = Offset.Zero)
+                                }) {
+                                    drawRect(
+                                        brush = cachedCurlBrush,
+                                        topLeft = Offset.Zero,
+                                        size = Size(baseCurlW, size.height)
+                                    )
+                                }
+                            }
+                            val spineAlpha = BookPageTurnPhysics.computeSpineHighlightAlpha(p)
+                            if (spineAlpha > 0.01f) {
+                                drawRect(
+                                    color = Color(0xFFDCE7FA).copy(alpha = spineAlpha),
+                                    topLeft = Offset((size.width - spineLineW).coerceAtLeast(0f), 0f),
+                                    size = Size(spineLineW, size.height)
+                                )
+                            }
                         }
                     }
             )

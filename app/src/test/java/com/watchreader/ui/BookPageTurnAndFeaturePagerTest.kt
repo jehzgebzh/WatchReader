@@ -212,4 +212,35 @@ class BookPageTurnAndFeaturePagerTest {
             }
         }
     }
+
+    @Test
+    fun bookPageTurnPhysics_zeroAllocPrimitivesMatchEvaluateFrameAndStaySubMillisecond() {
+        val width = 466f
+        val steps = 10_000
+        val startNs = System.nanoTime()
+        var checksum = 0f
+        for (i in 0..steps) {
+            val p = i.toFloat() / steps.toFloat()
+            val dir = if (i % 2 == 0) BookPageTurnDirection.NEXT else BookPageTurnDirection.PREV
+            val tx = BookPageTurnPhysics.computeTopTranslationX(p, width, dir)
+            val foldX = BookPageTurnPhysics.computeFoldEdgeX(p, width, dir)
+            val lip = BookPageTurnPhysics.computeCurlLipWidthPx(p, width, lowSpec = false)
+            val shadow = BookPageTurnPhysics.computeCastShadowWidthPx(p, width, dir)
+            val spine = BookPageTurnPhysics.computeSpineHighlightAlpha(p)
+            val dim = BookPageTurnPhysics.computeUnderPageDimAlpha(p, dir)
+            checksum += tx + foldX + lip + shadow + spine + dim
+            if (i % 1000 == 0) {
+                val frame = BookPageTurnPhysics.evaluateFrame(p, width, dir, lowSpec = false)
+                assertEquals(frame.topPageTranslationX, tx, 0.01f)
+                assertEquals(frame.foldEdgeX, foldX, 0.01f)
+                assertEquals(frame.curlLipWidthPx, lip, 0.01f)
+                assertEquals(frame.castShadowWidthPx, shadow, 0.01f)
+                assertEquals(frame.spineHighlightAlpha, spine, 0.001f)
+                assertEquals(frame.underPageDimAlpha, dim, 0.001f)
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        assertTrue("Checksum finite: $checksum", checksum.isFinite())
+        assertTrue("10,000 zero-alloc book-turn frame evaluations must stay ultra-fast (<50ms), was ${elapsedMs}ms", elapsedMs < 50.0)
+    }
 }

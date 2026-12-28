@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -39,15 +40,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -287,6 +288,19 @@ fun HomeHubScreen(
     val localCount = remember(books) { books.count { !it.isOnlineBook } }
     val onlineCount = remember(books) { books.count { it.isOnlineBook } }
 
+    val pagerFlingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        snapPositionalThreshold = 0.25f,
+        snapAnimationSpec = if (lowSpec) {
+            tween(durationMillis = 155, easing = FastOutSlowInEasing)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        }
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -294,79 +308,80 @@ fun HomeHubScreen(
     ) {
         HorizontalPager(
             state = pagerState,
+            key = { HOME_PAGES[it].ordinal },
             beyondViewportPageCount = 1,
+            flingBehavior = pagerFlingBehavior,
+            userScrollEnabled = !showFirstLaunchCard,
             modifier = Modifier.fillMaxSize()
         ) { pageIndex ->
             val page = HOME_PAGES[pageIndex]
 
+            // ZERO offscreen FBOs (alpha stays 1f, no 3D rotationY rebuild) + ZERO per-frame
+            // Brush/Shader allocations (pre-baked once in drawWithCache and translated via GPU)!
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // Draw-phase-only book-page horizontal flip physics (0 recompositions!)
                         val offset = pagerState.getOffsetDistanceInPages(pageIndex)
-                        val absOffset = abs(offset).coerceIn(0f, 1f)
-                        if (lowSpec) {
-                            // Android 7 lightweight GPU fast path: crisp slide & gentle depth dim
-                            alpha = 1f - absOffset * 0.35f
-                        } else {
-                            // Book-like page flip: outgoing left sheet subtly lifts & curls;
-                            // incoming right sheet rises cleanly from underneath with paper depth
-                            if (offset > 0f) {
-                                // Incoming right page revealed underneath
-                                val scale = 0.94f + 0.06f * (1f - absOffset)
-                                scaleX = scale
-                                scaleY = scale
-                                alpha = 1f - absOffset * 0.38f
-                                translationX = -offset * size.width * 0.14f
-                            } else if (offset < 0f) {
-                                // Outgoing top page peeling leftwards with subtle 3D paper curve
-                                val arch = sin(absOffset * PI).toFloat().coerceIn(0f, 1f)
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                                cameraDistance = 14f * density
-                                rotationY = -arch * 8f
-                                alpha = 1f - absOffset * 0.18f
-                            }
+                        if (offset > 0.001f && offset < 0.999f) {
+                            // Subtle underneath page parallax like a real book leaf emerging beneath
+                            translationX = -offset * size.width * 0.12f
                         }
                     }
-                    .drawWithContent {
-                        drawContent()
-                        val offset = pagerState.getOffsetDistanceInPages(pageIndex)
-                        val absOffset = abs(offset).coerceIn(0f, 1f)
-                        if (absOffset > 0.01f && absOffset < 0.99f) {
-                            val arch = sin(absOffset * PI).toFloat().coerceIn(0f, 1f)
-                            if (offset > 0f) {
-                                // Ambient shadow falling onto the revealed underneath page
-                                drawRect(Color.Black.copy(alpha = absOffset * 0.34f))
-                                val shadowW = (arch * size.width * 0.14f).coerceAtLeast(8f)
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = HomeFlipShadowColors,
-                                        startX = 0f,
-                                        endX = shadowW
-                                    ),
-                                    topLeft = Offset.Zero,
-                                    size = Size(shadowW, size.height)
-                                )
-                            } else if (offset < 0f && !lowSpec) {
-                                // Curved paper-back lip & spine gleam on the turning top sheet
-                                val lipW = (arch * size.width * 0.075f).coerceAtLeast(4f)
-                                val lipLeft = (size.width - lipW).coerceAtLeast(0f)
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = HomeFlipCurlColors,
-                                        startX = lipLeft,
-                                        endX = size.width
-                                    ),
-                                    topLeft = Offset(lipLeft, 0f),
-                                    size = Size(lipW, size.height)
-                                )
-                                val gleamW = 1.4f * density
-                                drawRect(
-                                    color = Color(0xFFDCE7FA).copy(alpha = arch * 0.45f),
-                                    topLeft = Offset((size.width - gleamW).coerceAtLeast(0f), 0f),
-                                    size = Size(gleamW, size.height)
-                                )
+                    .drawWithCache {
+                        val baseShadowW = (size.width * 0.14f).coerceAtLeast(1f)
+                        val cachedShadowBrush = Brush.horizontalGradient(
+                            colors = HomeFlipShadowColors,
+                            startX = 0f,
+                            endX = baseShadowW
+                        )
+                        val baseCurlW = (size.width * 0.075f).coerceAtLeast(1f)
+                        val cachedCurlBrush = Brush.horizontalGradient(
+                            colors = HomeFlipCurlColors,
+                            startX = 0f,
+                            endX = baseCurlW
+                        )
+                        val gleamW = 1.4f * density
+                        onDrawWithContent {
+                            drawContent()
+                            val offset = pagerState.getOffsetDistanceInPages(pageIndex)
+                            val absOffset = abs(offset).coerceIn(0f, 1f)
+                            if (absOffset > 0.01f && absOffset < 0.99f) {
+                                val arch = sin(absOffset * PI).toFloat().coerceIn(0f, 1f)
+                                if (offset > 0f) {
+                                    // Pure OLED ambient dimming quad (0 offscreen FBOs!)
+                                    drawRect(Color.Black.copy(alpha = absOffset * 0.36f))
+                                    val shadowW = (arch * baseShadowW).coerceAtLeast(4f)
+                                    val sx = (shadowW / baseShadowW).coerceAtLeast(0.01f)
+                                    withTransform({
+                                        scale(scaleX = sx, scaleY = 1f, pivot = Offset.Zero)
+                                    }) {
+                                        drawRect(
+                                            brush = cachedShadowBrush,
+                                            topLeft = Offset.Zero,
+                                            size = Size(baseShadowW, size.height)
+                                        )
+                                    }
+                                } else if (offset < 0f && !lowSpec) {
+                                    val lipW = (arch * baseCurlW).coerceAtLeast(3f)
+                                    val lipLeft = (size.width - lipW).coerceAtLeast(0f)
+                                    val sx = (lipW / baseCurlW).coerceAtLeast(0.01f)
+                                    withTransform({
+                                        translate(left = lipLeft, top = 0f)
+                                        scale(scaleX = sx, scaleY = 1f, pivot = Offset.Zero)
+                                    }) {
+                                        drawRect(
+                                            brush = cachedCurlBrush,
+                                            topLeft = Offset.Zero,
+                                            size = Size(baseCurlW, size.height)
+                                        )
+                                    }
+                                    drawRect(
+                                        color = Color(0xFFDCE7FA).copy(alpha = arch * 0.42f),
+                                        topLeft = Offset((size.width - gleamW).coerceAtLeast(0f), 0f),
+                                        size = Size(gleamW, size.height)
+                                    )
+                                }
                             }
                         }
                     }
@@ -376,7 +391,6 @@ fun HomeHubScreen(
                     pageIndex = pageIndex,
                     totalPages = HOME_PAGES.size,
                     shapeSpec = shapeSpec,
-                    lowSpec = lowSpec,
                     recentBook = recentBook,
                     totalBookCount = books.size,
                     localCount = localCount,
@@ -412,14 +426,18 @@ fun HomeHubScreen(
             }
         }
 
-        // Draw-phase-only bottom page indicator:
-        // - Round dials: curved along the exact circular bottom bezel arc (zero clipping on 360px..480px!)
-        // - Square watches: crisp centered horizontal pill bar at the bottom
+        // Draw-phase-only bottom page indicator bounded to a compact bottom strip (90% smaller GPU dirty rect!):
+        // - Round dials: curves along the exact bottom circular bezel arc using full screen diameter.
+        // - Square watches: centered horizontal expanding pill bar.
         HorizontalPageDotIndicator(
             pagerState = pagerState,
             pageCount = HOME_PAGES.size,
             isRound = shapeSpec.isRound,
-            modifier = Modifier.fillMaxSize()
+            roundDiameterDp = minOf(shapeSpec.screenWidthDp, shapeSpec.screenHeightDp).toFloat(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (shapeSpec.isRound) 40.dp else 18.dp)
+                .align(Alignment.BottomCenter)
         )
 
         // First-launch one-time device adaptation overlay (never returns once confirmed)
@@ -491,7 +509,6 @@ private fun HorizontalHomePageScaffold(
     pageIndex: Int,
     totalPages: Int,
     shapeSpec: ScreenShapeSpec,
-    lowSpec: Boolean,
     recentBook: BookEntity?,
     totalBookCount: Int,
     localCount: Int,
@@ -520,21 +537,7 @@ private fun HorizontalHomePageScaffold(
     onOpenWebViewDownload: () -> Unit,
     onOpenCacheQueue: () -> Unit
 ) {
-    val bgModifier = if (lowSpec) {
-        Modifier.background(WatchPalette.PureBlack)
-    } else {
-        val auraBrush = remember(page.accentColor) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    page.accentColor.copy(alpha = 0.14f),
-                    WatchPalette.PureBlack,
-                    WatchPalette.PureBlack
-                )
-            )
-        }
-        Modifier.background(auraBrush)
-    }
-
+    // Pure OLED black page background (zero full-screen vertical gradient overdraw during swipes!)
     val isCompactRound = shapeSpec.isRound && shapeSpec.screenWidthDp <= 200
     val headerTopPad = shapeSpec.homeHeaderTopDp
     val headerHPad = shapeSpec.homeHeaderHorizontalInsetDp
@@ -544,7 +547,7 @@ private fun HorizontalHomePageScaffold(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(bgModifier)
+            .background(WatchPalette.PureBlack)
             .padding(top = headerTopPad, bottom = contentBottomPad),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -618,7 +621,6 @@ private fun HorizontalHomePageScaffold(
                         title = "线上搜书",
                         subtitle = "$enabledSourceCount 源聚合 · 作者精确 · 权重排序",
                         badgeColor = WatchPalette.AccentBlue,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenOnlineSearch
                     )
@@ -627,7 +629,6 @@ private fun HorizontalHomePageScaffold(
                         title = "搜书浏览器",
                         subtitle = "全屏抓文 · 解除下载限制 · 历史记录",
                         badgeColor = WatchPalette.AccentPurple,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenWebBrowser
                     )
@@ -636,7 +637,6 @@ private fun HorizontalHomePageScaffold(
                         title = "书源与网站中心",
                         subtitle = "压缩包 / JSON / Legado / 网站登录",
                         badgeColor = WatchPalette.AccentGreen,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenSources
                     )
@@ -645,7 +645,6 @@ private fun HorizontalHomePageScaffold(
                         title = "书籍",
                         subtitle = "手机扫码或复制书籍链接 · 更多源",
                         badgeColor = WatchPalette.AccentAmber,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenBooksLink
                     )
@@ -674,7 +673,6 @@ private fun HorizontalHomePageScaffold(
                         } else {
                             WatchPalette.AccentGreen
                         },
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         progressFraction = cacheQueueSnapshot.runningTask?.progressFraction,
                         onClick = onOpenCacheQueue
@@ -684,7 +682,6 @@ private fun HorizontalHomePageScaffold(
                         title = "Wi-Fi 无线助手",
                         subtitle = "扫码传书 · PDF 转书 · 导备忘录",
                         badgeColor = WatchPalette.AccentBlue,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenWifiTransfer
                     )
@@ -693,7 +690,6 @@ private fun HorizontalHomePageScaffold(
                         title = "本地文件浏览",
                         subtitle = "扫描目录 · TXT / EPUB / 压缩包入架",
                         badgeColor = WatchPalette.AccentAmber,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenLocalFiles
                     )
@@ -702,7 +698,6 @@ private fun HorizontalHomePageScaffold(
                         title = "链接备忘",
                         subtitle = "纯展示不跳转 · 一键复制转发",
                         badgeColor = WatchPalette.AccentGreen,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenCustomLinks
                     )
@@ -716,7 +711,6 @@ private fun HorizontalHomePageScaffold(
                         title = "表冠灵敏度校准",
                         subtitle = "翻页阈值 ${settings.crownPageThreshold.toInt()} · 滚速 ${settings.crownScrollSpeed.toInt()}${if (settings.invertCrownDirection) " · 反转" else ""}",
                         badgeColor = WatchPalette.AccentBlue,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenCalibration
                     )
@@ -725,7 +719,6 @@ private fun HorizontalHomePageScaffold(
                         title = "设备与屏幕适配",
                         subtitle = "${shapeSpec.activePreset.displayName} · ${WatchPerfProfile.current.tierLabel}",
                         badgeColor = WatchPalette.AccentGreen,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenDeviceAdapt
                     )
@@ -734,7 +727,6 @@ private fun HorizontalHomePageScaffold(
                         title = "存储与缓存清理",
                         subtitle = "释放手表在线章节与下载缓存空间",
                         badgeColor = Color(0xFF64748B),
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenStorage
                     )
@@ -761,7 +753,6 @@ private fun HorizontalHomePageScaffold(
                         title = "WebView 独立下载",
                         subtitle = wvSubtitle,
                         badgeColor = if (webViewStatus.isReady) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenWebViewDownload
                     )
@@ -770,7 +761,6 @@ private fun HorizontalHomePageScaffold(
                         title = "浏览器与镜像设置",
                         subtitle = "菜单球 · ${if (settings.browserDefaultDesktop) "桌面模式" else "移动模式"} · 主页镜像",
                         badgeColor = WatchPalette.AccentPurple,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenBrowserSettings
                     )
@@ -779,7 +769,6 @@ private fun HorizontalHomePageScaffold(
                         title = if (hasNew) "发现新版本 v${remote!!.versionName}" else "线上自主更新",
                         subtitle = if (hasNew) "点此自主校验并在线安装更新" else "当前 v${BuildConfig.VERSION_NAME} · 检查线上更新",
                         badgeColor = WatchPalette.AccentBlue,
-                        lowSpec = lowSpec,
                         compact = isCompactRound,
                         onClick = onOpenAppUpdate
                     )
@@ -1042,27 +1031,17 @@ private fun CompactHomeFeatureRow(
     title: String,
     subtitle: String,
     badgeColor: Color,
-    lowSpec: Boolean,
     compact: Boolean = false,
     progressFraction: Float? = null,
     onClick: () -> Unit
 ) {
     val badgeSize = if (compact) 21.dp else 23.dp
-    val badgeMod = if (lowSpec) {
-        Modifier
-            .size(badgeSize)
-            .clip(MiniBadgeShape)
-            .background(badgeColor)
-    } else {
-        val brush = remember(badgeColor) {
-            Brush.verticalGradient(listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f)))
-        }
-        Modifier
-            .size(badgeSize)
-            .clip(MiniBadgeShape)
-            .background(brush)
-            .border(0.6.dp, Color(0x55FFFFFF), MiniBadgeShape)
-    }
+    // Zero-shader solid OLED badge: avoids allocating 14 verticalGradient shaders during horizontal swipes
+    val badgeMod = Modifier
+        .size(badgeSize)
+        .clip(MiniBadgeShape)
+        .background(badgeColor)
+        .border(0.5.dp, Color(0x44FFFFFF), MiniBadgeShape)
 
     Column(
         modifier = Modifier
@@ -1157,10 +1136,12 @@ private fun HorizontalPageDotIndicator(
     pagerState: PagerState,
     pageCount: Int,
     isRound: Boolean,
+    roundDiameterDp: Float,
     modifier: Modifier = Modifier
 ) {
     val inactiveColor = Color(0x45FFFFFF)
     val activeColor = WatchPalette.AccentBlue
+    val widths = remember(pageCount) { FloatArray(pageCount) }
 
     Canvas(modifier = modifier) {
         if (pageCount <= 1) return@Canvas
@@ -1171,19 +1152,19 @@ private fun HorizontalPageDotIndicator(
             val dotRadius = 2.2.dp.toPx()
             val strokePx = 3.8.dp.toPx()
             val bezelInset = 9.dp.toPx()
-            val diameter = minOf(size.width, size.height) - bezelInset * 2f
-            val r = diameter / 2f
+            val fullDiameter = maxOf(size.width, roundDiameterDp.dp.toPx())
+            val arcDiameter = (fullDiameter - bezelInset * 2f).coerceAtLeast(60f)
+            val r = arcDiameter / 2f
             val cx = size.width / 2f
-            val cy = size.height / 2f
+            // Strip sits at bottom of full circular watch dial -> circle center lies above this strip
+            val cy = size.height - fullDiameter / 2f
             val arcTopLeft = Offset(cx - r, cy - r)
-            val arcSize = Size(diameter, diameter)
+            val arcSize = Size(arcDiameter, arcDiameter)
 
-            // Symmetric bottom bezel arc centered at 90° (clockwise: left is >90°, right is <90°)
             val stepDeg = 8.2f
             val spanDeg = stepDeg * (pageCount - 1)
             val leftStartDeg = 90f + spanDeg / 2f
 
-            // Draw inactive dots along the circular arc
             for (i in 0 until pageCount) {
                 val deg = leftStartDeg - i * stepDeg
                 val rad = deg * (PI / 180.0)
@@ -1196,7 +1177,6 @@ private fun HorizontalPageDotIndicator(
                 )
             }
 
-            // Draw glowing curved active pill moving continuously along the bottom bezel arc
             val activeCenterDeg = leftStartDeg - exactPage * stepDeg
             val activeSweepDeg = 7.2f
             drawArc(
@@ -1214,16 +1194,16 @@ private fun HorizontalPageDotIndicator(
             val spacing = 5.dp.toPx()
 
             var totalW = 0f
-            val widths = FloatArray(pageCount) { idx ->
+            for (idx in 0 until pageCount) {
                 val proximity = (1f - abs(exactPage - idx)).coerceIn(0f, 1f)
                 val w = dotSize + (activePillW - dotSize) * proximity
+                widths[idx] = w
                 totalW += w
-                w
             }
             totalW += spacing * (pageCount - 1)
 
             var x = (size.width - totalW) / 2f
-            val cy = (size.height - 9.dp.toPx()).coerceIn(dotSize, size.height - dotSize / 2f)
+            val cy = size.height / 2f
             val radius = CornerRadius(dotSize / 2f, dotSize / 2f)
 
             for (i in 0 until pageCount) {

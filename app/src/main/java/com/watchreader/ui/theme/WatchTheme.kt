@@ -1,5 +1,7 @@
 package com.watchreader.ui.theme
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -60,10 +62,14 @@ object WatchPalette {
 
 val LocalWatchContentColor = compositionLocalOf { WatchPalette.TextPrimary }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WatchReaderTheme(content: @Composable () -> Unit) {
+    // Disabling Android 12+ StretchOverscroll / legacy GlowOverscroll globally prevents
+    // full-screen RenderEffect / EdgeEffect shader stalls at pager and list edges on watch GPUs.
     CompositionLocalProvider(
         LocalWatchContentColor provides WatchPalette.TextPrimary,
+        LocalOverscrollConfiguration provides null,
         content = content
     )
 }
