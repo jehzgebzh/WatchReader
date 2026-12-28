@@ -413,7 +413,7 @@ object WebViewHealthManager {
                     hasPartialDownload = hasPartial
                 )
             }
-        } else if (cur.stage == WebViewInstallStage.IDLE && hasPartial && !hasValidCached && restoredCheckpoint != null) {
+        } else if (cur.stage == WebViewInstallStage.IDLE && hasPartial && !hasValidCached) {
             val pct = if (restoredCheckpoint.totalBytes > 0L) {
                 ((restoredCheckpoint.downloadedBytes * 100L) / restoredCheckpoint.totalBytes).toInt().coerceIn(0, 100)
             } else 0

@@ -605,6 +605,14 @@ fun HomeHubScreen(
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "不可商用！！！纯为爱发电！！！",
+                        color = WatchPalette.AccentAmber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "腕阅 WatchReader v${BuildConfig.VERSION_NAME} · 扒肉条2阶段",
