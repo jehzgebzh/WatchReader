@@ -4,15 +4,22 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.watchreader.BuildConfig
+import com.watchreader.engine.download.DownloadControlHandle
+import com.watchreader.engine.download.ResumableCheckpoint
+import com.watchreader.engine.download.ResumableDownloadOutcome
+import com.watchreader.engine.download.ResumableHttpDownloader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,6 +28,7 @@ import java.io.FileOutputStream
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -45,6 +53,7 @@ enum class UpdateStage {
     UP_TO_DATE,
     UPDATE_AVAILABLE,
     DOWNLOADING,
+    PAUSED,
     VERIFYING,
     NEEDS_INSTALL_PERMISSION,
     WAITING_INSTALL_CONFIRM,
@@ -80,9 +89,13 @@ sealed class ManifestCheckDecision {
 object WatchUpdateManager {
 
     private const val UPDATE_CACHE_DIR = "app_updates"
+    private const val UPDATE_PERSIST_DIR = "apk_installer"
     private const val UPDATE_APK_NAME = "watchreader-update.apk"
+    private const val UPDATE_META_NAME = "watchreader-update.meta.json"
     private const val MAX_APK_BYTES = 80L * 1024L * 1024L
     private val SHA256_HEX_REGEX = Regex("""^[0-9a-fA-F]{64}$""")
+    private val gson = Gson()
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -100,7 +113,86 @@ object WatchUpdateManager {
     private var activeDownloadJob: Job? = null
 
     @Volatile
+    private var activeControlHandle: DownloadControlHandle? = null
+
+    @Volatile
     private var pendingInstallApk: File? = null
+
+    private data class UpdateCheckpointPayload(
+        val manifest: ReleaseUpdateManifest,
+        val checkpoint: ResumableCheckpoint
+    )
+
+    private fun resolveUpdateDir(context: Context): File =
+        File(context.filesDir, UPDATE_PERSIST_DIR).apply { mkdirs() }
+
+    private fun resolvePartFile(context: Context): File = File(resolveUpdateDir(context), "$UPDATE_APK_NAME.part")
+    private fun resolveMetaFile(context: Context): File = File(resolveUpdateDir(context), UPDATE_META_NAME)
+    private fun resolveFinalApk(context: Context): File = File(resolveUpdateDir(context), UPDATE_APK_NAME)
+
+    private fun saveUpdateCheckpoint(context: Context, manifest: ReleaseUpdateManifest, checkpoint: ResumableCheckpoint) {
+        runCatching {
+            val file = resolveMetaFile(context)
+            file.parentFile?.mkdirs()
+            file.writeText(gson.toJson(UpdateCheckpointPayload(manifest, checkpoint)), StandardCharsets.UTF_8)
+        }
+    }
+
+    private fun readUpdateCheckpoint(context: Context): UpdateCheckpointPayload? {
+        val part = resolvePartFile(context)
+        val meta = resolveMetaFile(context)
+        if (!part.exists() || part.length() <= 0L || !meta.exists()) return null
+        return runCatching {
+            val payload = gson.fromJson(meta.readText(StandardCharsets.UTF_8), UpdateCheckpointPayload::class.java)
+            payload.copy(checkpoint = payload.checkpoint.copy(downloadedBytes = part.length()))
+        }.getOrNull()
+    }
+
+    private fun clearUpdatePartialFiles(context: Context) {
+        runCatching { resolvePartFile(context).delete() }
+        runCatching { resolveMetaFile(context).delete() }
+    }
+
+    /**
+     * Restores a previously paused or interrupted OTA download after app restart so the user
+     * immediately sees the saved progress and can resume via HTTP Range.
+     */
+    fun restorePausedStateIfPresent(context: Context) {
+        if (activeDownloadJob?.isActive == true) return
+        val cur = _stateFlow.value
+        if (cur.stage == UpdateStage.DOWNLOADING || cur.stage == UpdateStage.VERIFYING) return
+        val saved = readUpdateCheckpoint(context.applicationContext) ?: return
+        if (saved.manifest.versionCode <= BuildConfig.VERSION_CODE) {
+            clearUpdatePartialFiles(context.applicationContext)
+            return
+        }
+        val total = saved.checkpoint.totalBytes.takeIf { it > 0L } ?: saved.manifest.sizeBytes
+        val downloaded = saved.checkpoint.downloadedBytes
+        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+        _stateFlow.value = cur.copy(
+            stage = UpdateStage.PAUSED,
+            manifest = saved.manifest,
+            percent = pct,
+            downloadedBytes = downloaded,
+            totalBytes = total,
+            statusMessage = "已恢复上次未完成的 v${saved.manifest.versionName} 下载：$pct% (${formatMb(downloaded)} / ${formatMb(total)})，点击继续断点续传",
+            errorReason = null
+        )
+    }
+
+    fun startDownloadVerifyAndInstall(context: Context, manifest: ReleaseUpdateManifest) {
+        val appCtx = context.applicationContext
+        if (activeDownloadJob?.isActive == true) return
+        activeDownloadJob = downloadScope.launch {
+            downloadVerifyAndInstall(appCtx, manifest)
+        }
+    }
+
+    fun pauseDownload(): Boolean {
+        val handle = activeControlHandle ?: return false
+        handle.requestPause()
+        return true
+    }
 
     /**
      * Pure manifest parser supporting WatchReader's canonical latest.json (produced by
@@ -351,84 +443,171 @@ object WatchUpdateManager {
     }
 
     /**
-     * Autonomously downloads, triple-verifies (size + SHA-256 + binary package/version/signature),
-     * and launches system installer for [manifest]. Never corrupts existing app data on failure.
+     * Autonomously downloads (with pause & HTTP Range resume), triple-verifies
+     * (size + SHA-256 + binary package/version/signature), and launches system installer for [manifest].
+     * Never corrupts existing app data on failure.
      */
     suspend fun downloadVerifyAndInstall(
         context: Context,
         manifest: ReleaseUpdateManifest
     ) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
         activeDownloadJob = coroutineContext[Job]
-        val dir = File(context.cacheDir, UPDATE_CACHE_DIR).apply { mkdirs() }
-        val partFile = File(dir, "$UPDATE_APK_NAME.part")
-        val finalApk = File(dir, UPDATE_APK_NAME)
-        if (partFile.exists()) partFile.delete()
+        val partFile = resolvePartFile(appCtx)
+        val finalApk = resolveFinalApk(appCtx)
+        val stagedVerified = File(resolveUpdateDir(appCtx), "$UPDATE_APK_NAME.staged")
+        if (stagedVerified.exists()) stagedVerified.delete()
+
+        val saved = readUpdateCheckpoint(appCtx)
+        val checkpoint = if (saved != null &&
+            saved.manifest.apkUrl == manifest.apkUrl &&
+            saved.manifest.versionCode == manifest.versionCode &&
+            saved.manifest.sha256.equals(manifest.sha256, ignoreCase = true)
+        ) {
+            saved.checkpoint
+        } else {
+            clearUpdatePartialFiles(appCtx)
+            ResumableCheckpoint(
+                url = manifest.apkUrl,
+                totalBytes = manifest.sizeBytes.takeIf { it > 0L } ?: -1L
+            )
+        }
+
+        val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        val control = DownloadControlHandle()
+        activeControlHandle = control
 
         _stateFlow.value = _stateFlow.value.copy(
             stage = UpdateStage.DOWNLOADING,
             manifest = manifest,
-            percent = 0,
-            downloadedBytes = 0L,
+            percent = if (manifest.sizeBytes > 0L && existingBytes > 0L) {
+                ((existingBytes * 100L) / manifest.sizeBytes).toInt().coerceIn(0, 100)
+            } else 0,
+            downloadedBytes = existingBytes,
             totalBytes = manifest.sizeBytes.takeIf { it > 0L } ?: -1L,
-            statusMessage = "正在下载 v${manifest.versionName}...",
+            statusMessage = if (existingBytes > 0L) {
+                "正在断点续传 v${manifest.versionName}..."
+            } else {
+                "正在下载 v${manifest.versionName}..."
+            },
             errorReason = null
         )
 
         try {
-            val req = Request.Builder()
-                .url(manifest.apkUrl)
-                .header("User-Agent", "WatchReader/${BuildConfig.VERSION_NAME}")
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("下载安装包失败 HTTP ${resp.code}")
-                }
-                val body = resp.body ?: throw IllegalStateException("安装包响应为空")
-                val total = body.contentLength().takeIf { it > 0L } ?: manifest.sizeBytes
-                if (total > MAX_APK_BYTES) {
-                    throw IllegalStateException("安装包体积异常过大（>${MAX_APK_BYTES / (1024 * 1024)}MB），已中止")
-                }
-
-                var downloaded = 0L
-                var lastPct = -1
-                var lastReportMs = 0L
-
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            if (!isActive) throw CancellationException("用户取消下载")
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            downloaded += read
-                            if (downloaded > MAX_APK_BYTES) {
-                                throw IllegalStateException("下载流超过体积上限，已中止")
-                            }
-                            output.write(buf, 0, read)
-
-                            val now = System.currentTimeMillis()
-                            val pct = if (total > 0L) {
-                                ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                            } else 0
-                            if (pct != lastPct && (now - lastReportMs >= 200L || pct == 100)) {
-                                lastPct = pct
-                                lastReportMs = now
-                                _stateFlow.value = _stateFlow.value.copy(
-                                    stage = UpdateStage.DOWNLOADING,
-                                    percent = pct,
-                                    downloadedBytes = downloaded,
-                                    totalBytes = total,
-                                    statusMessage = if (total > 0L) {
-                                        "正在下载：$pct% (${formatMb(downloaded)} / ${formatMb(total)})"
-                                    } else {
-                                        "正在下载：已下载 ${formatMb(downloaded)}"
-                                    }
-                                )
-                            }
-                        }
-                        output.flush()
+            val outcome = ResumableHttpDownloader.download(
+                url = manifest.apkUrl,
+                destFile = stagedVerified,
+                tempFile = partFile,
+                checkpoint = checkpoint,
+                headers = mapOf("User-Agent" to "WatchReader/${BuildConfig.VERSION_NAME}"),
+                control = control,
+                client = httpClient,
+                maxBytes = MAX_APK_BYTES,
+                onProgress = { progress ->
+                    val effTotal = progress.totalBytes.takeIf { it > 0L } ?: manifest.sizeBytes
+                    saveUpdateCheckpoint(
+                        appCtx,
+                        manifest,
+                        ResumableCheckpoint(
+                            url = manifest.apkUrl,
+                            etag = progress.etag,
+                            lastModified = progress.lastModified,
+                            totalBytes = effTotal,
+                            downloadedBytes = progress.downloadedBytes
+                        )
+                    )
+                    val prefix = when {
+                        progress.fellBackToRestart -> "不支持续传，从头下载："
+                        progress.resumedFromBytes > 0L -> "断点续传："
+                        else -> "正在下载："
                     }
+                    _stateFlow.value = _stateFlow.value.copy(
+                        stage = UpdateStage.DOWNLOADING,
+                        percent = progress.percent,
+                        downloadedBytes = progress.downloadedBytes,
+                        totalBytes = effTotal,
+                        statusMessage = if (effTotal > 0L) {
+                            "$prefix${progress.percent}% (${formatMb(progress.downloadedBytes)} / ${formatMb(effTotal)})"
+                        } else {
+                            "${prefix}已下载 ${formatMb(progress.downloadedBytes)}"
+                        }
+                    )
+                }
+            )
+
+            when (outcome) {
+                is ResumableDownloadOutcome.Paused -> {
+                    val effTotal = outcome.totalBytes.takeIf { it > 0L } ?: manifest.sizeBytes
+                    saveUpdateCheckpoint(
+                        appCtx,
+                        manifest,
+                        ResumableCheckpoint(
+                            url = manifest.apkUrl,
+                            etag = outcome.etag,
+                            lastModified = outcome.lastModified,
+                            totalBytes = effTotal,
+                            downloadedBytes = outcome.downloadedBytes
+                        )
+                    )
+                    val pct = if (effTotal > 0L) ((outcome.downloadedBytes * 100L) / effTotal).toInt().coerceIn(0, 100) else 0
+                    _stateFlow.value = _stateFlow.value.copy(
+                        stage = UpdateStage.PAUSED,
+                        percent = pct,
+                        downloadedBytes = outcome.downloadedBytes,
+                        totalBytes = effTotal,
+                        statusMessage = "已暂停下载：$pct% (${formatMb(outcome.downloadedBytes)} / ${formatMb(effTotal)})，可随时继续续传",
+                        errorReason = null
+                    )
+                    return@withContext
+                }
+
+                ResumableDownloadOutcome.Cancelled -> {
+                    clearUpdatePartialFiles(appCtx)
+                    stagedVerified.delete()
+                    _stateFlow.value = _stateFlow.value.copy(
+                        stage = UpdateStage.UPDATE_AVAILABLE,
+                        percent = 0,
+                        downloadedBytes = 0L,
+                        statusMessage = "已取消下载并清理临时文件（当前版本与数据保持不变）",
+                        errorReason = null
+                    )
+                    return@withContext
+                }
+
+                is ResumableDownloadOutcome.Failed -> {
+                    val effTotal = outcome.totalBytes.takeIf { it > 0L } ?: manifest.sizeBytes
+                    val keptPartial = outcome.tempFile.exists() && outcome.tempFile.length() > 0L
+                    if (keptPartial) {
+                        saveUpdateCheckpoint(
+                            appCtx,
+                            manifest,
+                            ResumableCheckpoint(
+                                url = manifest.apkUrl,
+                                etag = outcome.etag,
+                                lastModified = outcome.lastModified,
+                                totalBytes = effTotal,
+                                downloadedBytes = outcome.downloadedBytes
+                            )
+                        )
+                    }
+                    val pct = if (effTotal > 0L) ((outcome.downloadedBytes * 100L) / effTotal).toInt().coerceIn(0, 100) else 0
+                    _stateFlow.value = _stateFlow.value.copy(
+                        stage = UpdateStage.FAILED,
+                        percent = pct,
+                        downloadedBytes = outcome.downloadedBytes,
+                        totalBytes = effTotal,
+                        statusMessage = if (keptPartial) {
+                            "下载中断（已保留 ${formatMb(outcome.downloadedBytes)}，点击继续可断点续传）"
+                        } else {
+                            "更新中止（已有书架与阅读进度不受影响）"
+                        },
+                        errorReason = outcome.errorMessage
+                    )
+                    return@withContext
+                }
+
+                is ResumableDownloadOutcome.Completed -> {
+                    // Proceed to Watch-side Triple Self-Verification Gate
                 }
             }
 
@@ -440,14 +619,14 @@ object WatchUpdateManager {
             )
 
             // 1. Size check
-            if (manifest.sizeBytes > 0L && partFile.length() != manifest.sizeBytes) {
+            if (manifest.sizeBytes > 0L && stagedVerified.length() != manifest.sizeBytes) {
                 throw IllegalStateException(
-                    "文件大小校验失败：实际 ${partFile.length()}B，期望 ${manifest.sizeBytes}B（传输不完整）"
+                    "文件大小校验失败：实际 ${stagedVerified.length()}B，期望 ${manifest.sizeBytes}B（传输不完整）"
                 )
             }
 
             // 2. SHA-256 digest check
-            val actualSha256 = computeFileSha256(partFile)
+            val actualSha256 = computeFileSha256(stagedVerified)
             if (!actualSha256.equals(manifest.sha256, ignoreCase = true)) {
                 throw IllegalStateException(
                     "SHA-256 完整性校验失败（文件损坏或被篡改），已拒绝安装"
@@ -455,23 +634,24 @@ object WatchUpdateManager {
             }
 
             // 3. Binary package / versionCode / signing certificate verification
-            verifyDownloadedApkBinary(context, partFile, manifest)
+            verifyDownloadedApkBinary(appCtx, stagedVerified, manifest)
 
             if (finalApk.exists()) finalApk.delete()
-            if (!partFile.renameTo(finalApk)) {
+            if (!stagedVerified.renameTo(finalApk)) {
                 try {
-                    partFile.copyTo(finalApk, overwrite = true)
-                    partFile.delete()
+                    stagedVerified.copyTo(finalApk, overwrite = true)
+                    stagedVerified.delete()
                 } catch (copyErr: Exception) {
                     finalApk.delete()
                     throw copyErr
                 }
             }
+            clearUpdatePartialFiles(appCtx)
             pendingInstallApk = finalApk
 
             withContext(Dispatchers.Main) {
-                if (!canInstallPackages(context)) {
-                    val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
+                if (!canInstallPackages(appCtx)) {
+                    val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(appCtx)
                     if (openedSettings) {
                         _stateFlow.value = _stateFlow.value.copy(
                             stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
@@ -479,22 +659,22 @@ object WatchUpdateManager {
                             errorReason = null
                         )
                     } else {
-                        launchApkInstaller(context, finalApk)
+                        launchApkInstaller(appCtx, finalApk)
                     }
                 } else {
-                    launchApkInstaller(context, finalApk)
+                    launchApkInstaller(appCtx, finalApk)
                 }
             }
         } catch (ce: CancellationException) {
-            partFile.delete()
+            val kept = partFile.exists() && partFile.length() > 0L
             _stateFlow.value = _stateFlow.value.copy(
-                stage = UpdateStage.UPDATE_AVAILABLE,
-                percent = 0,
-                statusMessage = "已取消下载（当前版本与数据保持不变）",
+                stage = if (kept) UpdateStage.PAUSED else UpdateStage.UPDATE_AVAILABLE,
+                statusMessage = if (kept) "已暂停下载并保留进度" else "已取消下载（当前版本与数据保持不变）",
                 errorReason = null
             )
         } catch (e: Exception) {
-            partFile.delete()
+            stagedVerified.delete()
+            clearUpdatePartialFiles(appCtx)
             if (pendingInstallApk != finalApk && finalApk.exists()) {
                 finalApk.delete()
             }
@@ -510,6 +690,7 @@ object WatchUpdateManager {
                 errorReason = reason
             )
         } finally {
+            activeControlHandle = null
             activeDownloadJob = null
         }
     }
@@ -644,9 +825,22 @@ object WatchUpdateManager {
         }
     }
 
-    fun cancelDownload() {
+    fun cancelDownload(context: Context? = null) {
+        activeControlHandle?.requestCancel()
+        activeControlHandle = null
         activeDownloadJob?.cancel()
         activeDownloadJob = null
+        if (context != null) {
+            clearUpdatePartialFiles(context.applicationContext)
+        }
+        val cur = _stateFlow.value
+        _stateFlow.value = cur.copy(
+            stage = if (cur.manifest != null) UpdateStage.UPDATE_AVAILABLE else UpdateStage.IDLE,
+            percent = 0,
+            downloadedBytes = 0L,
+            statusMessage = "已取消下载并清理临时文件",
+            errorReason = null
+        )
     }
 
     private fun canInstallPackages(context: Context): Boolean {

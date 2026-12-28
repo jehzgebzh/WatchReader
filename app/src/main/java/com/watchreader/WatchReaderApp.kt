@@ -7,6 +7,7 @@ import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SourceCookieStore
+import com.watchreader.engine.update.WatchUpdateManager
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.WebViewHealthManager
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,7 @@ class WatchReaderApp : Application() {
         appInitScope.launch {
             runCatching { readerPreferences.ensureDefaultUpdateSourceMigrated() }
             runCatching { WebViewHealthManager.inspect(this@WatchReaderApp) }
+            runCatching { WatchUpdateManager.restorePausedStateIfPresent(this@WatchReaderApp) }
             runCatching { bookRepository.ensureSampleBookInstalled() }
             runCatching { sourceRepository.ensureDefaultPublicOpdsSeeded() }
         }

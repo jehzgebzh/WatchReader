@@ -77,6 +77,7 @@ import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
+import com.watchreader.engine.web.BrowserDownloadManager
 import com.watchreader.engine.web.BrowserDownloadPolicy
 import com.watchreader.engine.web.BrowserDownloadRecord
 import com.watchreader.engine.web.BrowserDownloadStatus
@@ -207,88 +208,39 @@ fun WebBookBrowserScreen(
         decision: BrowserDownloadPolicy.DownloadDecision,
         refererUrl: String = currentUrl
     ) {
-        if (isDownloading) {
-            showToast("当前已有下载任务进行中，请稍候")
-            return
-        }
         val fileName = decision.suggestedFileName
         val isBook = decision.category == BrowserDownloadPolicy.DownloadCategory.BOOK
-        val isSourceArchive = decision.category == BrowserDownloadPolicy.DownloadCategory.SOURCE_ARCHIVE
         val targetDir = if (isBook) booksDir else downloadsDir
         val destFile = File(targetDir, fileName)
 
-        val recordId = java.util.UUID.randomUUID().toString()
-        val initialRecord = BrowserDownloadRecord(
-            id = recordId,
-            fileName = fileName,
-            url = url,
-            localPath = destFile.absolutePath,
-            extension = decision.extension,
-            sizeBytes = 0L,
-            status = BrowserDownloadStatus.DOWNLOADING,
-            note = "正在下载..."
-        )
-        BrowserDownloadHistoryStore.upsert(initialRecord)
-
-        isDownloading = true
-        downloadProgress = WebDownloadProgress(0, 1, "正在下载 $fileName...", 0)
-        scope.launch {
-            val reqHeaders = LinkedHashMap<String, String>()
-            val webCookie = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
-            if (webCookie.isNotBlank()) reqHeaders["Cookie"] = webCookie
-            if (refererUrl.startsWith("http://", true) || refererUrl.startsWith("https://", true)) {
-                reqHeaders["Referer"] = refererUrl
-            }
-            reqHeaders["User-Agent"] = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
-
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    SourceHttpClient.downloadToFile(
-                        url = url,
-                        destFile = destFile,
-                        headers = reqHeaders
-                    )
-                }
-                val fileSize = destFile.length()
-                if (isBook) {
-                    val imported = bookRepository.importLocalFile(destFile)
-                    BrowserDownloadHistoryStore.upsert(
-                        initialRecord.copy(
-                            sizeBytes = fileSize,
-                            status = BrowserDownloadStatus.SUCCESS,
-                            importedBookId = imported.id,
-                            note = "已自动分章入架（${imported.totalChapters}章）"
-                        )
-                    )
-                    savedBookId = imported.id
-                    savedBanner = "已下载并自动分章导入：《${imported.title}》（${imported.totalChapters}章）"
-                } else {
-                    val savedNote = if (isSourceArchive) {
-                        "已保存，可在「下载记录」一键导入书源"
-                    } else {
-                        "已保存至手表下载目录"
-                    }
-                    BrowserDownloadHistoryStore.upsert(
-                        initialRecord.copy(
-                            sizeBytes = fileSize,
-                            status = BrowserDownloadStatus.SUCCESS,
-                            note = savedNote
-                        )
-                    )
-                    showToast("下载完成：$fileName（可在菜单 → 下载记录查看）")
-                }
-            }.onFailure { err ->
-                val reason = err.message ?: "网络异常"
-                BrowserDownloadHistoryStore.upsert(
-                    initialRecord.copy(
-                        status = BrowserDownloadStatus.FAILED,
-                        note = "下载失败：$reason"
-                    )
-                )
-                showToast("下载失败：$reason", danger = true)
-            }
-            isDownloading = false
+        val reqHeaders = LinkedHashMap<String, String>()
+        val webCookie = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        if (webCookie.isNotBlank()) reqHeaders["Cookie"] = webCookie
+        if (refererUrl.startsWith("http://", true) || refererUrl.startsWith("https://", true)) {
+            reqHeaders["Referer"] = refererUrl
         }
+        reqHeaders["User-Agent"] = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+
+        BrowserDownloadManager.startNewDownload(
+            url = url,
+            fileName = fileName,
+            extension = decision.extension,
+            destFile = destFile,
+            headers = reqHeaders,
+            autoImportToShelf = isBook,
+            bookRepository = bookRepository,
+            onBookImported = { bookId, title, chapters ->
+                scope.launch {
+                    savedBookId = bookId
+                    savedBanner = "已下载并自动分章导入：《$title》（${chapters}章）"
+                }
+            },
+            onStatusNotice = { msg, danger ->
+                scope.launch { showToast(msg, danger = danger) }
+            }
+        )
+        activeOverlay = BrowserOverlay.DOWNLOADS
+        showToast("已开始下载：$fileName（支持暂停与断点续传）")
     }
 
     // Create WebView safely once with unrestricted DownloadListener + Download & Browsing History tracking
@@ -712,18 +664,54 @@ fun WebBookBrowserScreen(
                             color = WatchPalette.AccentBlue
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        CompactActionPill(
-                            text = "取消下载",
-                            danger = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { WebViewHealthManager.cancelDownload() }
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (wvInstall.stage == WebViewInstallStage.DOWNLOADING) {
+                                CompactActionPill(
+                                    text = "暂停下载（保留断点）",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { WebViewHealthManager.pauseDownload() }
+                                )
+                            }
+                            CompactActionPill(
+                                text = "取消并清理临时文件",
+                                danger = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { WebViewHealthManager.cancelDownload(context) }
+                            )
+                        }
                     } else {
+                        if (wvInstall.stage == WebViewInstallStage.PAUSED || (wvInstall.stage == WebViewInstallStage.FAILED && wvInstall.hasPartialDownload)) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            IosProgressBar(
+                                progress = (wvInstall.percent / 100f).coerceIn(0.03f, 1f),
+                                color = if (wvInstall.stage == WebViewInstallStage.PAUSED) WatchPalette.AccentAmber else WatchPalette.DangerRed
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (wvInstall.stage == WebViewInstallStage.PAUSED || (wvInstall.stage == WebViewInstallStage.FAILED && wvInstall.hasPartialDownload)) {
+                                CompactActionPill(
+                                    text = "继续下载 WebView（断点续传 ${wvInstall.percent}%）",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        WebViewHealthManager.startDownloadAndInstall(
+                                            context = context,
+                                            overrideDownloadUrl = latestSettings.webviewDownloadUrl
+                                        )
+                                    }
+                                )
+                                CompactActionPill(
+                                    text = "取消并清理临时文件",
+                                    danger = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { WebViewHealthManager.cancelDownload(context) }
+                                )
+                            }
                             CompactActionPill(
                                 text = "引导安装系统 WebView",
-                                accent = true,
+                                accent = wvInstall.stage != WebViewInstallStage.PAUSED && !wvInstall.hasPartialDownload,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     val sys = WebViewHealthManager.tryOpenSystemWebViewInstallEntry(context)
@@ -1304,7 +1292,14 @@ fun WebBookBrowserScreen(
                             CompactActionPill(
                                 text = "清空",
                                 danger = true,
-                                onClick = { BrowserDownloadHistoryStore.clearAll(deleteLocalFiles = false) }
+                                onClick = {
+                                    downloads.forEach { d ->
+                                        if (d.status == BrowserDownloadStatus.DOWNLOADING) {
+                                            BrowserDownloadManager.cancel(d.id)
+                                        }
+                                    }
+                                    BrowserDownloadHistoryStore.clearAll(deleteLocalFiles = false)
+                                }
                             )
                         }
                         CompactActionPill(
@@ -1334,18 +1329,27 @@ fun WebBookBrowserScreen(
                                 val statusColor = when (rec.status) {
                                     BrowserDownloadStatus.SUCCESS -> WatchPalette.AccentGreen
                                     BrowserDownloadStatus.DOWNLOADING -> WatchPalette.AccentBlue
+                                    BrowserDownloadStatus.PAUSED -> WatchPalette.AccentAmber
                                     BrowserDownloadStatus.FAILED -> WatchPalette.DangerRed
                                 }
                                 val statusLabel = when (rec.status) {
                                     BrowserDownloadStatus.SUCCESS -> "已完成"
-                                    BrowserDownloadStatus.DOWNLOADING -> "下载中"
+                                    BrowserDownloadStatus.DOWNLOADING -> "下载中 ${rec.progressPercent}%"
+                                    BrowserDownloadStatus.PAUSED -> "已暂停 ${rec.progressPercent}%"
                                     BrowserDownloadStatus.FAILED -> "失败"
                                 }
+                                val displayBytes = if (rec.status == BrowserDownloadStatus.SUCCESS) {
+                                    rec.sizeBytes
+                                } else if (rec.totalBytes > 0L) {
+                                    rec.totalBytes
+                                } else {
+                                    rec.downloadedBytes
+                                }
                                 val sizeStr = when {
-                                    rec.sizeBytes <= 0L -> ""
-                                    rec.sizeBytes < 1024L -> "${rec.sizeBytes}B"
-                                    rec.sizeBytes < 1024L * 1024L -> "${rec.sizeBytes / 1024L}KB"
-                                    else -> String.format(Locale.US, "%.1fMB", rec.sizeBytes / (1024f * 1024f))
+                                    displayBytes <= 0L -> ""
+                                    displayBytes < 1024L -> "${displayBytes}B"
+                                    displayBytes < 1024L * 1024L -> "${displayBytes / 1024L}KB"
+                                    else -> String.format(Locale.US, "%.1fMB", displayBytes / (1024f * 1024f))
                                 }
                                 val extLower = rec.extension.lowercase()
                                 val localFile = remember(rec.localPath) {
@@ -1353,7 +1357,10 @@ fun WebBookBrowserScreen(
                                 }
                                 val fileExists = localFile?.exists() == true
 
-                                IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                                IosTactileCard(
+                                    accentGlow = if (rec.status == BrowserDownloadStatus.PAUSED) WatchPalette.AccentAmber else null,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
                                         text = rec.fileName,
                                         color = WatchPalette.TextPrimary,
@@ -1373,6 +1380,16 @@ fun WebBookBrowserScreen(
                                         color = statusColor,
                                         fontSize = 10.sp
                                     )
+                                    if (rec.status == BrowserDownloadStatus.DOWNLOADING ||
+                                        rec.status == BrowserDownloadStatus.PAUSED ||
+                                        (rec.status == BrowserDownloadStatus.FAILED && rec.downloadedBytes > 0L)
+                                    ) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        IosProgressBar(
+                                            progress = (rec.progressPercent / 100f).coerceIn(0.03f, 1f),
+                                            color = statusColor
+                                        )
+                                    }
                                     if (rec.note.isNotBlank()) {
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
@@ -1515,24 +1532,79 @@ fun WebBookBrowserScreen(
                                                     }
                                                 )
                                             }
-                                        } else if (rec.status == BrowserDownloadStatus.FAILED) {
+                                        } else if (rec.status == BrowserDownloadStatus.DOWNLOADING) {
                                             CompactActionPill(
-                                                text = "重新下载",
+                                                text = "暂停下载",
                                                 accent = true,
                                                 modifier = Modifier.fillMaxWidth(),
                                                 onClick = {
-                                                    activeOverlay = BrowserOverlay.NONE
-                                                    val dec = BrowserDownloadPolicy.evaluateDownload(rec.url)
-                                                    downloadBrowserFile(rec.url, dec, currentUrl)
+                                                    BrowserDownloadManager.pause(rec.id)
+                                                    showToast("正在暂停：${rec.fileName}")
+                                                }
+                                            )
+                                            CompactActionPill(
+                                                text = "取消并清理临时文件",
+                                                danger = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    BrowserDownloadManager.cancel(rec.id)
+                                                    showToast("已取消并清理临时文件")
+                                                }
+                                            )
+                                        } else if (rec.status == BrowserDownloadStatus.PAUSED ||
+                                            rec.status == BrowserDownloadStatus.FAILED
+                                        ) {
+                                            CompactActionPill(
+                                                text = if (rec.status == BrowserDownloadStatus.PAUSED) {
+                                                    "继续下载（断点续传）"
+                                                } else if (rec.downloadedBytes > 0L) {
+                                                    "继续 / 重试下载（断点续传）"
+                                                } else {
+                                                    "重试下载"
+                                                },
+                                                accent = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    val freshCookie = runCatching {
+                                                        CookieManager.getInstance().getCookie(rec.url).orEmpty()
+                                                    }.getOrDefault("")
+                                                    val extra = if (freshCookie.isNotBlank()) {
+                                                        mapOf("Cookie" to freshCookie)
+                                                    } else emptyMap()
+                                                    BrowserDownloadManager.resumeOrRetry(
+                                                        recordId = rec.id,
+                                                        overrideHeaders = extra,
+                                                        bookRepository = bookRepository,
+                                                        onBookImported = { bookId, title, chapters ->
+                                                            scope.launch {
+                                                                savedBookId = bookId
+                                                                savedBanner = "已续传完成并入架：《$title》（${chapters}章）"
+                                                            }
+                                                        },
+                                                        onStatusNotice = { msg, danger ->
+                                                            scope.launch { showToast(msg, danger = danger) }
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                            CompactActionPill(
+                                                text = "取消并清理临时文件",
+                                                danger = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    BrowserDownloadManager.cancel(rec.id)
+                                                    showToast("已取消并清理临时文件")
                                                 }
                                             )
                                         }
-                                        CompactActionPill(
-                                            text = "删除记录",
-                                            danger = true,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            onClick = { BrowserDownloadHistoryStore.remove(rec.id, deleteLocalFile = false) }
-                                        )
+                                        if (rec.status == BrowserDownloadStatus.SUCCESS) {
+                                            CompactActionPill(
+                                                text = "删除记录",
+                                                danger = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = { BrowserDownloadHistoryStore.remove(rec.id, deleteLocalFile = false) }
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -1,12 +1,13 @@
 package com.watchreader.engine.source
 
+import com.watchreader.engine.download.ResumableDownloadOutcome
+import com.watchreader.engine.download.ResumableHttpDownloader
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -102,35 +103,23 @@ object SourceHttpClient {
         basicAuthPass: String = "",
         headers: Map<String, String> = emptyMap()
     ): File {
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .get()
-        applyHeadersAndAuth(reqBuilder, headers, basicAuthUser, basicAuthPass)
-
-        client.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("下载失败 HTTP ${resp.code}")
-            }
-            val body = resp.body ?: throw IllegalStateException("响应体为空")
-            destFile.parentFile?.mkdirs()
-            val tmp = File(destFile.parentFile, ".dl_${System.currentTimeMillis()}_${destFile.name}")
-            try {
-                body.byteStream().use { input ->
-                    FileOutputStream(tmp).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
-                    }
-                }
-                if (destFile.exists()) destFile.delete()
-                if (!tmp.renameTo(destFile)) {
-                    tmp.copyTo(destFile, overwrite = true)
-                    tmp.delete()
-                }
-                return destFile
-            } catch (e: Exception) {
-                tmp.delete()
-                throw e
-            }
+        val mergedHeaders = LinkedHashMap<String, String>()
+        mergedHeaders["User-Agent"] = USER_AGENT
+        headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) mergedHeaders[k] = v }
+        if (basicAuthUser.isNotBlank()) {
+            mergedHeaders["Authorization"] = Credentials.basic(basicAuthUser, basicAuthPass)
+        }
+        val partFile = File(destFile.parentFile, "${destFile.name}.part")
+        when (val outcome = ResumableHttpDownloader.download(
+            url = url,
+            destFile = destFile,
+            tempFile = partFile,
+            headers = mergedHeaders
+        )) {
+            is ResumableDownloadOutcome.Completed -> return outcome.destFile
+            is ResumableDownloadOutcome.Failed -> throw IllegalStateException(outcome.errorMessage)
+            is ResumableDownloadOutcome.Paused -> throw IllegalStateException("下载已暂停")
+            ResumableDownloadOutcome.Cancelled -> throw IllegalStateException("下载已取消")
         }
     }
 

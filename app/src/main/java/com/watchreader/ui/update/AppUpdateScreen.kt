@@ -89,6 +89,11 @@ fun AppUpdateScreen(
             ?: "未知"
     }
 
+    // Restore any paused/interrupted OTA download checkpoint on entry
+    LaunchedEffect(Unit) {
+        WatchUpdateManager.restorePausedStateIfPresent(context)
+    }
+
     // Auto-resume installation after unknown-sources permission grant
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -175,6 +180,7 @@ fun AppUpdateScreen(
                 val glow = when (updateState.stage) {
                     UpdateStage.UPDATE_AVAILABLE -> WatchPalette.AccentBlue
                     UpdateStage.UP_TO_DATE -> WatchPalette.AccentGreen
+                    UpdateStage.PAUSED -> WatchPalette.AccentAmber
                     UpdateStage.FAILED -> WatchPalette.DangerRed
                     UpdateStage.DOWNLOADING, UpdateStage.VERIFYING -> WatchPalette.AccentPurple
                     else -> null
@@ -186,6 +192,7 @@ fun AppUpdateScreen(
                         UpdateStage.UP_TO_DATE -> "已是最新"
                         UpdateStage.UPDATE_AVAILABLE -> "发现新版本"
                         UpdateStage.DOWNLOADING -> "下载中 ${updateState.percent}%"
+                        UpdateStage.PAUSED -> "已暂停 ${updateState.percent}%"
                         UpdateStage.VERIFYING -> "三重校验中..."
                         UpdateStage.NEEDS_INSTALL_PERMISSION -> "等待安装授权"
                         UpdateStage.WAITING_INSTALL_CONFIRM -> "等待系统安装"
@@ -261,26 +268,62 @@ fun AppUpdateScreen(
                             color = WatchPalette.AccentBlue
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        CompactActionPill(
-                            text = "取消下载",
-                            danger = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { WatchUpdateManager.cancelDownload() }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(7.dp))
-                        if (remote != null && (updateState.stage == UpdateStage.UPDATE_AVAILABLE || updateState.stage == UpdateStage.FAILED)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (updateState.stage == UpdateStage.DOWNLOADING) {
+                                CompactActionPill(
+                                    text = "暂停下载（保留断点）",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { WatchUpdateManager.pauseDownload() }
+                                )
+                            }
                             CompactActionPill(
-                                text = if (updateState.stage == UpdateStage.FAILED) "重试下载并安装" else "下载校验并自主安装",
-                                accent = true,
+                                text = "取消并清理临时文件",
+                                danger = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                    scope.launch {
-                                        WatchUpdateManager.downloadVerifyAndInstall(context, remote)
-                                    }
-                                }
+                                onClick = { WatchUpdateManager.cancelDownload(context) }
                             )
+                        }
+                    } else {
+                        if (updateState.stage == UpdateStage.PAUSED || (updateState.stage == UpdateStage.FAILED && updateState.downloadedBytes > 0L)) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            IosProgressBar(
+                                progress = (updateState.percent / 100f).coerceIn(0.03f, 1f),
+                                color = if (updateState.stage == UpdateStage.PAUSED) WatchPalette.AccentAmber else WatchPalette.DangerRed
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(7.dp))
+                        if (remote != null && (updateState.stage == UpdateStage.UPDATE_AVAILABLE ||
+                                updateState.stage == UpdateStage.PAUSED ||
+                                updateState.stage == UpdateStage.FAILED)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                CompactActionPill(
+                                    text = when {
+                                        updateState.stage == UpdateStage.PAUSED ->
+                                            "继续下载更新（断点续传 ${updateState.percent}%）"
+                                        updateState.stage == UpdateStage.FAILED && updateState.downloadedBytes > 0L ->
+                                            "继续 / 重试下载（断点续传）"
+                                        updateState.stage == UpdateStage.FAILED ->
+                                            "重试下载并安装"
+                                        else -> "下载校验并自主安装"
+                                    },
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                        WatchUpdateManager.startDownloadVerifyAndInstall(context, remote)
+                                    }
+                                )
+                                if (updateState.stage == UpdateStage.PAUSED || updateState.downloadedBytes > 0L) {
+                                    CompactActionPill(
+                                        text = "取消并清理临时文件",
+                                        danger = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { WatchUpdateManager.cancelDownload(context) }
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(5.dp))
                         }
                         CompactActionPill(

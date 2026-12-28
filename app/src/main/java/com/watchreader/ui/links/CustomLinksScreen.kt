@@ -236,7 +236,8 @@ fun CustomLinksScreen(
                                     toastMessage = err.message ?: "导出失败"
                                 }
                         },
-                        onCancelDownload = { WebViewHealthManager.cancelDownload() },
+                        onPauseDownload = { WebViewHealthManager.pauseDownload() },
+                        onCancelDownload = { WebViewHealthManager.cancelDownload(context) },
                         onDeclineUsePlainText = {
                             WebViewHealthManager.markUserDeclined()
                             toastMessage = "已降级为纯文本展示与复制模式"
@@ -422,6 +423,7 @@ private fun WebViewInstallGuideCard(
     onRetrySessionInstall: () -> Unit,
     onRetryIntentInstall: () -> Unit,
     onExportApkManual: () -> Unit,
+    onPauseDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeclineUsePlainText: () -> Unit,
     onReopenPrompt: () -> Unit,
@@ -522,23 +524,54 @@ private fun WebViewInstallGuideCard(
                 color = WatchPalette.AccentBlue
             )
             Spacer(modifier = Modifier.height(6.dp))
-            CompactActionPill(
-                text = "取消下载（切纯文本模式）",
-                danger = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onCancelDownload
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (progress.stage == WebViewInstallStage.DOWNLOADING) {
+                    CompactActionPill(
+                        text = "暂停下载（保留断点）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onPauseDownload
+                    )
+                }
+                CompactActionPill(
+                    text = "取消下载并清理临时文件",
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onCancelDownload
+                )
+            }
         } else {
+            if (progress.stage == WebViewInstallStage.PAUSED || (progress.stage == WebViewInstallStage.FAILED && progress.hasPartialDownload)) {
+                Spacer(modifier = Modifier.height(5.dp))
+                IosProgressBar(
+                    progress = (progress.percent / 100f).coerceIn(0.03f, 1f),
+                    color = if (progress.stage == WebViewInstallStage.PAUSED) WatchPalette.AccentAmber else WatchPalette.DangerRed
+                )
+            }
             Spacer(modifier = Modifier.height(7.dp))
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 val disabledPkg = (status as? WebViewHealthStatus.Unusable)?.disabledPackageName
+                if (progress.stage == WebViewInstallStage.PAUSED || (progress.stage == WebViewInstallStage.FAILED && progress.hasPartialDownload)) {
+                    CompactActionPill(
+                        text = "继续下载 WebView（断点续传 ${progress.percent}%）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDirectInAppDownload
+                    )
+                    CompactActionPill(
+                        text = "取消并清理临时文件",
+                        danger = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onCancelDownload
+                    )
+                }
                 CompactActionPill(
                     text = if (!disabledPkg.isNullOrBlank()) {
                         "启用系统预装 WebView"
                     } else {
                         "引导安装系统 WebView"
                     },
-                    accent = true,
+                    accent = progress.stage != WebViewInstallStage.PAUSED && !progress.hasPartialDownload,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onSystemInstallFirst
                 )
@@ -559,7 +592,7 @@ private fun WebViewInstallGuideCard(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onExportApkManual
                     )
-                } else {
+                } else if (progress.stage != WebViewInstallStage.PAUSED && !progress.hasPartialDownload) {
                     CompactActionPill(
                         text = "应用内直接下载并安装（华为兼容）",
                         modifier = Modifier.fillMaxWidth(),
