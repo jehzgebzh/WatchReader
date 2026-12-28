@@ -98,6 +98,21 @@ data class BookSourceEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * Lightweight Room projection omitting [BookSourceEntity.configJson].
+ * Prevents multi-megabyte SQLite CursorWindow allocations when hundreds of Legado sources are imported.
+ */
+@Immutable
+data class BookSourceSummary(
+    val id: Long,
+    val name: String,
+    val type: String,
+    val baseUrl: String,
+    val enabled: Boolean,
+    val hasUnsupportedJs: Boolean,
+    val addedAt: Long
+)
+
 @Immutable
 @Entity(tableName = "search_history")
 data class SearchHistoryEntity(

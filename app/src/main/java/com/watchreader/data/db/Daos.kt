@@ -86,11 +86,26 @@ interface BookSourceDao {
     @Query("SELECT * FROM book_sources ORDER BY enabled DESC, addedAt DESC")
     fun observeAllSources(): Flow<List<BookSourceEntity>>
 
+    @Query("SELECT COUNT(*) FROM book_sources WHERE enabled = 1")
+    fun observeEnabledSourceCount(): Flow<Int>
+
+    @Query("SELECT id, name, type, baseUrl, enabled, hasUnsupportedJs, addedAt FROM book_sources ORDER BY enabled DESC, addedAt DESC")
+    fun observeSourceSummaries(): Flow<List<BookSourceSummary>>
+
+    @Query("SELECT id, name, type, baseUrl, enabled, hasUnsupportedJs, addedAt FROM book_sources ORDER BY enabled DESC, addedAt DESC")
+    suspend fun getSourceSummariesSnapshot(): List<BookSourceSummary>
+
+    @Query("SELECT id, name, type, baseUrl, enabled, hasUnsupportedJs, addedAt FROM book_sources WHERE enabled = 1 ORDER BY addedAt DESC")
+    suspend fun getEnabledSourceSummaries(): List<BookSourceSummary>
+
     @Query("SELECT * FROM book_sources ORDER BY enabled DESC, addedAt DESC")
     suspend fun getAllSourcesSnapshot(): List<BookSourceEntity>
 
     @Query("SELECT * FROM book_sources WHERE enabled = 1 ORDER BY addedAt DESC")
     suspend fun getEnabledSources(): List<BookSourceEntity>
+
+    @Query("SELECT * FROM book_sources WHERE id IN (:sourceIds)")
+    suspend fun getSourcesByIds(sourceIds: List<Long>): List<BookSourceEntity>
 
     @Query("SELECT * FROM book_sources WHERE id = :sourceId LIMIT 1")
     suspend fun getSourceById(sourceId: Long): BookSourceEntity?

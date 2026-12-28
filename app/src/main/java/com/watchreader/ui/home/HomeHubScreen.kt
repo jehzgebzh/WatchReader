@@ -94,7 +94,7 @@ fun HomeHubScreen(
 ) {
     val context = LocalContext.current
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
-    val sources by sourceRepository.observeSources().collectAsStateWithLifecycle(initialValue = emptyList())
+    val enabledSourceCount by sourceRepository.observeEnabledSourceCount().collectAsStateWithLifecycle(initialValue = 0)
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val webViewStatus by WebViewHealthManager.statusFlow.collectAsStateWithLifecycle()
     val webViewInstallProgress by WebViewHealthManager.installProgressFlow.collectAsStateWithLifecycle()
@@ -146,7 +146,6 @@ fun HomeHubScreen(
     val recentBook = books.firstOrNull()
     val localCount = remember(books) { books.count { !it.isOnlineBook } }
     val onlineCount = remember(books) { books.count { it.isOnlineBook } }
-    val enabledSourceCount = remember(sources) { sources.count { it.enabled } }
 
     Box(
         modifier = Modifier

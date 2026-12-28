@@ -6,7 +6,9 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.watchreader.data.db.AppDatabase
 import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.data.db.BookSourceSummary
 import com.watchreader.data.db.SearchHistoryEntity
+import java.util.concurrent.atomic.AtomicBoolean
 import com.watchreader.engine.source.ArchiveOrgProvider
 import com.watchreader.engine.source.CustomWebsiteConfig
 import com.watchreader.engine.source.LegadoRuleEvaluator
@@ -52,8 +54,13 @@ class SourceRepository(private val database: AppDatabase) {
     private val sourceDao = database.bookSourceDao()
     private val historyDao = database.searchHistoryDao()
     private val gson = Gson()
+    private val builtInsVerifiedInSession = AtomicBoolean(false)
 
     fun observeSources(): Flow<List<BookSourceEntity>> = sourceDao.observeAllSources()
+
+    fun observeEnabledSourceCount(): Flow<Int> = sourceDao.observeEnabledSourceCount()
+
+    fun observeSourceSummaries(): Flow<List<BookSourceSummary>> = sourceDao.observeSourceSummaries()
 
     suspend fun getAllSourcesSnapshot(): List<BookSourceEntity> = withContext(Dispatchers.IO) {
         sourceDao.getAllSourcesSnapshot()
@@ -61,6 +68,37 @@ class SourceRepository(private val database: AppDatabase) {
 
     suspend fun getEnabledSources(): List<BookSourceEntity> = withContext(Dispatchers.IO) {
         sourceDao.getEnabledSources()
+    }
+
+    /**
+     * Loads full [BookSourceEntity] rows (with configJson) ONLY for the top prioritized enabled sources,
+     * avoiding multi-MB SQLite reads when the user has imported hundreds of Legado sources.
+     * Returns `(loadedSources, totalEnabledCount)`.
+     */
+    suspend fun getEnabledSourcesCapped(maxCount: Int): Pair<List<BookSourceEntity>, Int> = withContext(Dispatchers.IO) {
+        val summaries = sourceDao.getEnabledSourceSummaries()
+        if (summaries.isEmpty()) return@withContext emptyList<BookSourceEntity>() to 0
+        val prioritized = summaries.sortedWith(
+            compareBy<BookSourceSummary> { it.hasUnsupportedJs }
+                .thenBy { summarySpeedPriority(it.type) }
+                .thenByDescending { it.addedAt }
+        )
+        val topIds = prioritized.take(maxCount.coerceAtLeast(1)).map { it.id }
+        val loadedById = sourceDao.getSourcesByIds(topIds).associateBy { it.id }
+        val orderedLoaded = topIds.mapNotNull { loadedById[it] }
+        orderedLoaded to summaries.size
+    }
+
+    private fun summarySpeedPriority(type: String): Int {
+        return when (runCatching { SourceType.valueOf(type) }.getOrDefault(SourceType.LEGADO)) {
+            SourceType.LEGADO_WEB -> 0
+            SourceType.CUSTOM_WEBSITE -> 1
+            SourceType.ZONGHENG_FREE, SourceType.SFACG_FREE -> 2
+            SourceType.LEGADO -> 3
+            SourceType.OPDS -> 4
+            SourceType.WEBDAV -> 5
+            SourceType.WIKISOURCE, SourceType.OPEN_LIBRARY, SourceType.ARCHIVE_ORG, SourceType.SYOSETU -> 6
+        }
     }
 
     suspend fun getSourceById(sourceId: Long): BookSourceEntity? = withContext(Dispatchers.IO) {
@@ -73,23 +111,27 @@ class SourceRepository(private val database: AppDatabase) {
      * without touching any user-imported book sources.
      */
     suspend fun ensureDefaultPublicOpdsSeeded() = withContext(Dispatchers.IO) {
-        val existing = sourceDao.getAllSourcesSnapshot()
+        if (builtInsVerifiedInSession.get()) return@withContext
+        val existing = sourceDao.getSourceSummariesSnapshot()
         // Migrate old m.gutenberg.org URL (301 redirect) to direct www.gutenberg.org
         val oldGutenberg = existing.firstOrNull {
             it.type == SourceType.OPDS.name && it.baseUrl.contains("m.gutenberg.org", ignoreCase = true)
         }
         if (oldGutenberg != null) {
-            val newCfg = OpdsConfig(
-                catalogUrl = "https://www.gutenberg.org/ebooks/search.opds/",
-                searchUrlTemplate = "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}"
-            )
-            sourceDao.insertSource(
-                oldGutenberg.copy(
-                    name = "古腾堡工程（Project Gutenberg）",
-                    baseUrl = newCfg.catalogUrl,
-                    configJson = gson.toJson(newCfg)
+            val fullOld = sourceDao.getSourceById(oldGutenberg.id)
+            if (fullOld != null) {
+                val newCfg = OpdsConfig(
+                    catalogUrl = "https://www.gutenberg.org/ebooks/search.opds/",
+                    searchUrlTemplate = "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}"
                 )
-            )
+                sourceDao.insertSource(
+                    fullOld.copy(
+                        name = "古腾堡工程（Project Gutenberg）",
+                        baseUrl = newCfg.catalogUrl,
+                        configJson = gson.toJson(newCfg)
+                    )
+                )
+            }
         }
         val hasLatestBuiltIns = existing.any { it.type == SourceType.WIKISOURCE.name } &&
             existing.any { it.type == SourceType.OPEN_LIBRARY.name } &&
@@ -97,8 +139,12 @@ class SourceRepository(private val database: AppDatabase) {
             existing.any { it.type == SourceType.ZONGHENG_FREE.name } &&
             existing.any { it.type == SourceType.SFACG_FREE.name } &&
             existing.any { it.baseUrl.contains("standardebooks.org", ignoreCase = true) }
-        if (existing.isNotEmpty() && hasLatestBuiltIns) return@withContext
+        if (existing.isNotEmpty() && hasLatestBuiltIns) {
+            builtInsVerifiedInSession.set(true)
+            return@withContext
+        }
         insertMissingBuiltInSources(forceEnable = false)
+        builtInsVerifiedInSession.set(true)
     }
 
     /**

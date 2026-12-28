@@ -56,7 +56,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material.Text
-import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.data.db.BookSourceSummary
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
@@ -99,7 +99,7 @@ fun OnlineSearchScreen(
             books.map { it.title.trim().lowercase() }.toSet()
     }
     val history by sourceRepository.observeSearchHistory().collectAsStateWithLifecycle(initialValue = emptyList())
-    val sources by sourceRepository.observeSources().collectAsStateWithLifecycle(initialValue = emptyList())
+    val sources by sourceRepository.observeSourceSummaries().collectAsStateWithLifecycle(initialValue = emptyList())
     val enabledSources = remember(sources) { sources.filter { it.enabled } }
     val pinnedSource = remember(sources, settings.activeSearchSourceId) {
         if (settings.activeSearchSourceId > 0L) {
@@ -142,13 +142,15 @@ fun OnlineSearchScreen(
                 "与《${seedBook.title}》书名相似"
             }
             sourceRepository.ensureDefaultPublicOpdsSeeded()
-            val allEnabled = sourceRepository.getEnabledSources()
-            if (allEnabled.isEmpty()) {
+            val (cappedEnabled, _) = sourceRepository.getEnabledSourcesCapped(
+                OnlineSearchEngine.MAX_SIMILAR_SOURCES_PER_SEARCH
+            )
+            if (cappedEnabled.isEmpty()) {
                 isSearching = false
                 statusBanner = "暂无已启用书源"
                 return@launch
             }
-            onlineSearchEngine.searchSimilarBooksStreaming(allEnabled, seedBook, byContent).collect { event ->
+            onlineSearchEngine.searchSimilarBooksStreaming(cappedEnabled, seedBook, byContent).collect { event ->
                 results = event.results
                 completedSources = event.completedSources
                 totalSources = event.totalSources
@@ -186,14 +188,30 @@ fun OnlineSearchScreen(
             sourceRepository.ensureDefaultPublicOpdsSeeded()
             sourceRepository.recordSearch(clean, mode)
 
-            val allEnabled = sourceRepository.getEnabledSources()
             val targetId = overrideSourceId ?: latestSettings.activeSearchSourceId
-            val targetSources = if (targetId > 0L) {
-                val single = allEnabled.firstOrNull { it.id == targetId }
-                    ?: sourceRepository.getSourceById(targetId)
-                if (single != null) listOf(single) else allEnabled
+            val targetSources: List<com.watchreader.data.db.BookSourceEntity>
+            var cappedHint: String? = null
+            if (targetId > 0L) {
+                val single = sourceRepository.getSourceById(targetId)
+                if (single != null) {
+                    targetSources = listOf(single)
+                } else {
+                    val (capped, totalEnabled) = sourceRepository.getEnabledSourcesCapped(
+                        OnlineSearchEngine.MAX_UNPINNED_SOURCES_PER_SEARCH
+                    )
+                    targetSources = capped
+                    if (totalEnabled > capped.size) {
+                        cappedHint = "已启用 $totalEnabled 源，为保证手表流畅仅检索前 ${capped.size} 优先源（可锁定单源精准搜索）"
+                    }
+                }
             } else {
-                allEnabled
+                val (capped, totalEnabled) = sourceRepository.getEnabledSourcesCapped(
+                    OnlineSearchEngine.MAX_UNPINNED_SOURCES_PER_SEARCH
+                )
+                targetSources = capped
+                if (totalEnabled > capped.size) {
+                    cappedHint = "已启用 $totalEnabled 源，为保证手表流畅仅检索前 ${capped.size} 优先源（可锁定单源精准搜索）"
+                }
             }
 
             if (targetSources.isEmpty()) {
@@ -215,6 +233,8 @@ fun OnlineSearchScreen(
                     } else {
                         "未找到匹配「$clean」的书籍，可换关键词或通过 Wi-Fi 导入更多 Legado 书源"
                     }
+                } else if (event.finished && cappedHint != null) {
+                    statusBanner = cappedHint
                 }
             }
         }
@@ -976,7 +996,7 @@ fun OnlineSearchScreen(
 
 @Composable
 private fun SourcePickerOverlay(
-    sources: List<BookSourceEntity>,
+    sources: List<BookSourceSummary>,
     activeSourceId: Long,
     shapeSpec: com.watchreader.ui.theme.ScreenShapeSpec,
     onSelectSource: (Long) -> Unit,

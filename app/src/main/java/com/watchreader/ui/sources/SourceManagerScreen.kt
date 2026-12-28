@@ -49,7 +49,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material.Text
-import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.data.db.BookSourceSummary
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.SourceRepository
@@ -79,7 +79,7 @@ fun SourceManagerScreen(
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val sources by sourceRepository.observeSources().collectAsStateWithLifecycle(initialValue = emptyList())
+    val sources by sourceRepository.observeSourceSummaries().collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val latestSettings by rememberUpdatedState(settings)
     val shapeSpec = rememberScreenShapeSpec(settings)
@@ -744,7 +744,7 @@ private fun AddLegadoWebOverlay(
 
 @Composable
 private fun SourceItemCard(
-    source: BookSourceEntity,
+    source: BookSourceSummary,
     isPinned: Boolean,
     onSelectActive: () -> Unit,
     onToggle: () -> Unit,
