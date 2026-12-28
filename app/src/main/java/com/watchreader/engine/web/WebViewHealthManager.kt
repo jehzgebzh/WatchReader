@@ -5,16 +5,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.webkit.WebView
 import com.watchreader.engine.update.ApkInstallerHelper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,7 +47,8 @@ sealed class WebViewHealthStatus {
     ) : WebViewHealthStatus()
 
     data class Unusable(
-        val reason: String
+        val reason: String,
+        val disabledPackageName: String? = null
     ) : WebViewHealthStatus()
 
     val isReady: Boolean get() = this is Available
@@ -70,7 +73,9 @@ data class WebViewInstallProgress(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
     val message: String = "",
-    val errorReason: String? = null
+    val errorReason: String? = null,
+    val hasCachedApk: Boolean = false,
+    val exportedApkPath: String? = null
 )
 
 data class SystemInstallEntryResult(
@@ -80,21 +85,25 @@ data class SystemInstallEntryResult(
 
 /**
  * Centralized WebView health detection, guided installation (System Store / Settings -> In-App APK
- * download & FileProvider install), progress tracking, automatic resume recovery, and safe
- * plain-text fallback signaling for watches without GMS or WebView.
+ * download & Huawei-resilient multi-tier install), progress tracking, automatic resume recovery,
+ * cached-APK retry, manual file export, and safe plain-text fallback signaling.
  */
 object WebViewHealthManager {
 
     const val MIN_RECOMMENDED_MAJOR_VERSION = 80
-    private const val WEBVIEW_INSTALLER_DIR = "webview_installer"
+    private const val WEBVIEW_INSTALLER_DIR = "apk_installer"
+    private const val LEGACY_CACHE_DIR = "webview_installer"
     private const val WEBVIEW_APK_NAME = "SystemWebView.apk"
     private const val MIN_VALID_APK_BYTES = 512L * 1024L // 512 KB sanity floor
+    private const val MIN_FREE_SPACE_BYTES = 120L * 1024L * 1024L // 120 MB free floor
 
     // Live-verified official open-source SystemWebView APK releases by CPU ABI (HTTP 200 confirmed):
     // Bromite provides compact watch-friendly builds for arm (53MB), arm64 (99MB), and x86 (59MB);
     // Cromite serves as secondary mirror for arm64-v8a.
     private const val BROMITE_BASE = "https://github.com/bromite/bromite/releases/latest/download"
     private const val CROMITE_BASE = "https://github.com/uazo/cromite/releases/latest/download"
+
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -116,6 +125,9 @@ object WebViewHealthManager {
 
     @Volatile
     private var pendingInstallApk: File? = null
+
+    @Volatile
+    private var lastInstallLaunchMs: Long = 0L
 
     /**
      * Pure version parser for unit tests and runtime inspection (e.g. "124.0.6367.82" -> 124).
@@ -188,6 +200,22 @@ object WebViewHealthManager {
             .replace("{abiFull}", abiFull, ignoreCase = true)
     }
 
+    private fun resolveInstallerApkFile(context: Context): File {
+        val dir = File(context.filesDir, WEBVIEW_INSTALLER_DIR).apply { mkdirs() }
+        return File(dir, WEBVIEW_APK_NAME)
+    }
+
+    fun getCachedApkIfValid(context: Context): File? {
+        val mem = pendingInstallApk
+        if (mem != null && mem.exists() && mem.length() >= MIN_VALID_APK_BYTES) return mem
+        val persisted = resolveInstallerApkFile(context)
+        if (persisted.exists() && persisted.length() >= MIN_VALID_APK_BYTES) {
+            pendingInstallApk = persisted
+            return persisted
+        }
+        return null
+    }
+
     /**
      * Inspects system WebView availability safely without ever crashing on stripped watch ROMs.
      */
@@ -198,7 +226,6 @@ object WebViewHealthManager {
                 evaluatePackage(pkgInfo.packageName, pkgInfo.versionName)
             } else {
                 // Secondary fallback check for vendor-specific & open-source WebView packages
-                // (includes Huawei WebView on Huawei Android watches)
                 val candidates = listOf(
                     "com.huawei.webview",
                     "com.huawei.webview.beta",
@@ -222,7 +249,10 @@ object WebViewHealthManager {
                                 pm.getApplicationEnabledSetting(cand) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                         }.getOrDefault(true)
                         found = if (!enabled) {
-                            WebViewHealthStatus.Unusable("系统 WebView（$cand）已被禁用，请在系统设置中启用或重新安装")
+                            WebViewHealthStatus.Unusable(
+                                reason = "系统 WebView（$cand）已被禁用，点下方「启用预装 WebView」打开系统应用详情启用即可",
+                                disabledPackageName = cand
+                            )
                         } else {
                             evaluatePackage(info.packageName, info.versionName)
                         }
@@ -236,21 +266,61 @@ object WebViewHealthManager {
         }
 
         _statusFlow.value = evaluated
+        val hasCached = getCachedApkIfValid(context) != null
+        val cur = _installProgressFlow.value
         if (evaluated.isReady) {
-            val cur = _installProgressFlow.value.stage
-            if (cur == WebViewInstallStage.WAITING_INSTALL_CONFIRM ||
-                cur == WebViewInstallStage.SYSTEM_STORE_OPENED ||
-                cur == WebViewInstallStage.NEEDS_INSTALL_PERMISSION
+            if (cur.stage == WebViewInstallStage.WAITING_INSTALL_CONFIRM ||
+                cur.stage == WebViewInstallStage.SYSTEM_STORE_OPENED ||
+                cur.stage == WebViewInstallStage.NEEDS_INSTALL_PERMISSION ||
+                cur.stage == WebViewInstallStage.FAILED
             ) {
                 cleanupCachedApk(context)
                 _installProgressFlow.value = WebViewInstallProgress(
                     stage = WebViewInstallStage.INSTALLED,
                     percent = 100,
-                    message = "WebView 已就绪，页面已自动恢复"
+                    message = "WebView 已就绪，页面已自动恢复",
+                    hasCachedApk = false
                 )
             }
+        } else if (cur.hasCachedApk != hasCached) {
+            _installProgressFlow.value = cur.copy(hasCachedApk = hasCached)
         }
         return evaluated
+    }
+
+    /**
+     * Called by [ApkInstallerHelper] when PackageInstaller.Session finishes asynchronously.
+     */
+    fun onSessionInstallCallback(context: Context, event: ApkInstallerHelper.ApkInstallCallbackEvent) {
+        val hasCached = getCachedApkIfValid(context) != null
+        if (event.isSuccess) {
+            val status = inspect(context)
+            if (status.isReady) {
+                cleanupCachedApk(context)
+                _installProgressFlow.value = WebViewInstallProgress(
+                    stage = WebViewInstallStage.INSTALLED,
+                    percent = 100,
+                    message = "WebView 安装成功，页面已自动恢复",
+                    hasCachedApk = false
+                )
+            } else {
+                // APK installed (e.g. org.bromite.webview), but watch ROM may require selecting it
+                // in WebView settings or reopening the app.
+                _installProgressFlow.value = WebViewInstallProgress(
+                    stage = WebViewInstallStage.SYSTEM_STORE_OPENED,
+                    percent = 100,
+                    message = "安装包（${event.packageName.ifBlank { "SystemWebView" }}）已安装完成；若仍未生效请点「重新检测」或前往系统 WebView 设置切换",
+                    hasCachedApk = hasCached
+                )
+            }
+        } else {
+            _installProgressFlow.value = _installProgressFlow.value.copy(
+                stage = WebViewInstallStage.FAILED,
+                message = "应用内流式安装未成功（安装包已缓存，无需重新下载）",
+                errorReason = event.readableMessage,
+                hasCachedApk = hasCached
+            )
+        }
     }
 
     /**
@@ -262,34 +332,36 @@ object WebViewHealthManager {
         if (status.isReady) {
             return status
         }
-        val currentStage = _installProgressFlow.value.stage
-        val apk = pendingInstallApk
-        if (currentStage == WebViewInstallStage.NEEDS_INSTALL_PERMISSION && apk != null && apk.exists()) {
+        val cur = _installProgressFlow.value
+        val apk = getCachedApkIfValid(context)
+        if (cur.stage == WebViewInstallStage.NEEDS_INSTALL_PERMISSION && apk != null) {
             if (canInstallPackages(context)) {
-                launchApkInstaller(context, apk)
+                launchApkInstaller(context, apk, ApkInstallerHelper.InstallStrategy.AUTO)
             } else {
-                _installProgressFlow.value = WebViewInstallProgress(
+                _installProgressFlow.value = cur.copy(
                     stage = WebViewInstallStage.FAILED,
-                    message = "未授予「安装未知应用」权限，已降级为纯文本与复制模式",
-                    errorReason = "权限未授予，可在系统设置中开启后重试"
+                    message = "未授予「安装未知应用」权限（安装包已保留，授权后可直接重试安装）",
+                    errorReason = "请在系统设置中允许「腕阅」安装未知应用后点击重试安装",
+                    hasCachedApk = true
                 )
             }
-        } else if (currentStage == WebViewInstallStage.WAITING_INSTALL_CONFIRM) {
-            _installProgressFlow.value = WebViewInstallProgress(
+        } else if (cur.stage == WebViewInstallStage.WAITING_INSTALL_CONFIRM &&
+            System.currentTimeMillis() - lastInstallLaunchMs > 2500L
+        ) {
+            // Do NOT destroy cached APK: allow instant retry via Session / Intent / File Manager
+            _installProgressFlow.value = cur.copy(
                 stage = WebViewInstallStage.FAILED,
-                message = "尚未检测到可用 WebView，已自动降级为纯文本展示与复制模式",
-                errorReason = "可能取消了系统安装，或当前手表系统限制替换系统 WebView"
+                message = "尚未检测到 WebView 生效（安装包已保留，免重下）",
+                errorReason = "若未弹出系统安装框或华为手表拦截了本次通道，请点击下方「改用系统安装器安装」或「导出 APK 手动安装」",
+                hasCachedApk = apk != null
             )
         }
         return status
     }
 
-    /**
-     * Marks that the user explicitly declined installation, cleanly degrading to plain-text mode.
-     */
     fun markUserDeclined() {
         cancelDownload()
-        _installProgressFlow.value = WebViewInstallProgress(
+        _installProgressFlow.value = _installProgressFlow.value.copy(
             stage = WebViewInstallStage.DECLINED,
             message = "已切换为纯文本展示与复制模式（可随时重新安装 WebView）"
         )
@@ -297,7 +369,10 @@ object WebViewHealthManager {
 
     fun resetInstallState() {
         cancelDownload()
-        _installProgressFlow.value = WebViewInstallProgress(stage = WebViewInstallStage.IDLE)
+        _installProgressFlow.value = _installProgressFlow.value.copy(
+            stage = WebViewInstallStage.IDLE,
+            errorReason = null
+        )
     }
 
     fun cancelDownload() {
@@ -306,14 +381,23 @@ object WebViewHealthManager {
     }
 
     /**
-     * Priority 1: Launches official system app store or system WebView settings if present on the watch.
-     * Prioritizes Huawei AppGallery / Huawei WebView on Huawei & Honor Android watches.
+     * Priority 1: Launches official system app store, disabled package settings, or WebView settings.
      */
     fun tryOpenSystemWebViewInstallEntry(context: Context): SystemInstallEntryResult {
+        val currentStatus = _statusFlow.value
+        if (currentStatus is WebViewHealthStatus.Unusable && !currentStatus.disabledPackageName.isNullOrBlank()) {
+            if (ApkInstallerHelper.openAppDetailsSettings(context, currentStatus.disabledPackageName)) {
+                _installProgressFlow.value = _installProgressFlow.value.copy(
+                    stage = WebViewInstallStage.SYSTEM_STORE_OPENED,
+                    message = "已打开预装 WebView（${currentStatus.disabledPackageName}）应用信息，请点击「启用」后返回",
+                    errorReason = null
+                )
+                return SystemInstallEntryResult(true, "已打开预装 WebView 启用页面")
+            }
+        }
+
         val pm = context.packageManager
-        val isHuawei = Build.MANUFACTURER.contains("huawei", ignoreCase = true) ||
-            Build.BRAND.contains("huawei", ignoreCase = true) ||
-            Build.MANUFACTURER.contains("honor", ignoreCase = true)
+        val isHuawei = ApkInstallerHelper.isHuaweiOrHonorDevice()
 
         val candidates = buildList {
             if (isHuawei) {
@@ -354,9 +438,10 @@ object WebViewHealthManager {
                     true
                 }.getOrDefault(false)
                 if (started) {
-                    _installProgressFlow.value = WebViewInstallProgress(
+                    _installProgressFlow.value = _installProgressFlow.value.copy(
                         stage = WebViewInstallStage.SYSTEM_STORE_OPENED,
-                        message = "已打开「$label」，完成安装/启用后返回本页将自动恢复"
+                        message = "已打开「$label」，完成安装/启用后返回本页将自动恢复",
+                        errorReason = null
                     )
                     return SystemInstallEntryResult(true, "已打开$label")
                 }
@@ -366,13 +451,81 @@ object WebViewHealthManager {
     }
 
     /**
+     * Launches WebView APK download + install on an application-scoped coroutine so leaving the page
+     * or dimming the watch screen never cancels an in-progress download.
+     */
+    fun startDownloadAndInstall(
+        context: Context,
+        overrideDownloadUrl: String? = null,
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
+    ) {
+        val appCtx = context.applicationContext
+        if (activeDownloadJob?.isActive == true) return
+        activeDownloadJob = downloadScope.launch {
+            downloadAndInstallWebView(appCtx, overrideDownloadUrl, strategy)
+        }
+    }
+
+    /**
+     * Retries installing an already downloaded & verified WebView APK without re-downloading.
+     */
+    fun retryInstallCachedApk(
+        context: Context,
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
+    ): Boolean {
+        val appCtx = context.applicationContext
+        val apk = getCachedApkIfValid(appCtx) ?: return false
+        val check = ApkInstallerHelper.inspectApkCompatibility(appCtx, apk, MIN_VALID_APK_BYTES)
+        if (!check.valid) {
+            apk.delete()
+            pendingInstallApk = null
+            _installProgressFlow.value = WebViewInstallProgress(
+                stage = WebViewInstallStage.FAILED,
+                message = "本地缓存安装包无效，请重新下载",
+                errorReason = check.errorReason,
+                hasCachedApk = false
+            )
+            return false
+        }
+        ensurePermissionAndLaunchInstall(appCtx, apk, strategy)
+        return true
+    }
+
+    /**
+     * Exports cached WebView APK to public Download/WatchReader/ so Huawei Watch users can tap it
+     * directly in the watch's File Manager if the ROM blocks third-party installer launches.
+     */
+    fun exportCachedApkForManualInstall(context: Context): Result<File> {
+        val appCtx = context.applicationContext
+        val apk = getCachedApkIfValid(appCtx)
+            ?: return Result.failure(IllegalStateException("尚未下载 WebView 安装包，请先点击应用内下载"))
+        val res = ApkInstallerHelper.exportApkForManualInstall(appCtx, apk, WEBVIEW_APK_NAME)
+        res.onSuccess { exported ->
+            _installProgressFlow.value = _installProgressFlow.value.copy(
+                exportedApkPath = exported.absolutePath,
+                message = "已导出安装包到：${exported.absolutePath}，可在手表「文件管理」点击安装",
+                errorReason = null,
+                hasCachedApk = true
+            )
+        }.onFailure { err ->
+            _installProgressFlow.value = _installProgressFlow.value.copy(
+                errorReason = "导出失败：${err.message ?: "存储不可写"}"
+            )
+        }
+        return res
+    }
+
+    /**
      * Priority 2: Streams official open-source SystemWebView APK inside the app with live progress,
-     * validates the APK integrity, requests unknown-sources permission if needed, and invokes installer.
+     * validates APK magic + manifest + minSdkVersion, requests unknown-sources permission if needed,
+     * and invokes Huawei-compatible multi-tier installer.
      */
     suspend fun downloadAndInstallWebView(
         context: Context,
-        overrideDownloadUrl: String? = null
+        overrideDownloadUrl: String? = null,
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
     ) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
         activeDownloadJob = coroutineContext[Job]
         val (abiLabel, defaultUrl) = resolveDownloadAssetForAbis(Build.SUPPORTED_ABIS)
         val candidateUrls = buildList {
@@ -381,9 +534,32 @@ object WebViewHealthManager {
             resolveFallbackDownloadUrl(abiLabel)?.let { add(it) }
         }.distinct()
 
-        val dir = File(context.cacheDir, WEBVIEW_INSTALLER_DIR).apply { mkdirs() }
+        val dir = File(appCtx.filesDir, WEBVIEW_INSTALLER_DIR).apply { mkdirs() }
         val tmpFile = File(dir, "$WEBVIEW_APK_NAME.part")
         val finalApk = File(dir, WEBVIEW_APK_NAME)
+
+        // Reuse valid cached APK immediately unless user explicitly provided a custom mirror URL
+        if (overrideDownloadUrl.isNullOrBlank() &&
+            finalApk.exists() &&
+            ApkInstallerHelper.inspectApkCompatibility(appCtx, finalApk, MIN_VALID_APK_BYTES).valid
+        ) {
+            pendingInstallApk = finalApk
+            withContext(Dispatchers.Main) {
+                ensurePermissionAndLaunchInstall(appCtx, finalApk, strategy)
+            }
+            return@withContext
+        }
+
+        if (dir.usableSpace in 1L until MIN_FREE_SPACE_BYTES) {
+            _installProgressFlow.value = WebViewInstallProgress(
+                stage = WebViewInstallStage.FAILED,
+                message = "手表剩余存储不足（需至少 120MB）",
+                errorReason = "当前可用空间约 ${formatMb(dir.usableSpace)}，请先在「存储管理」清理缓存后重试",
+                hasCachedApk = finalApk.exists()
+            )
+            return@withContext
+        }
+
         if (tmpFile.exists()) tmpFile.delete()
 
         _installProgressFlow.value = WebViewInstallProgress(
@@ -401,13 +577,13 @@ object WebViewHealthManager {
                     _installProgressFlow.value = WebViewInstallProgress(
                         stage = WebViewInstallStage.DOWNLOADING,
                         percent = 0,
-                        message = "主源不可用，自动切换备用下载源 ($abiLabel)..."
+                        message = "当前源不兼容或不可用，自动切换备用下载源 ($abiLabel)..."
                     )
                 }
                 try {
                     val req = Request.Builder()
                         .url(targetUrl)
-                        .header("User-Agent", "WatchReader/2.1 (Android; $abiLabel)")
+                        .header("User-Agent", "WatchReader/2.4 (Android ${Build.VERSION.RELEASE}; $abiLabel)")
                         .build()
 
                     downloadClient.newCall(req).execute().use { resp ->
@@ -457,6 +633,19 @@ object WebViewHealthManager {
                             }
                         }
                     }
+
+                    // Validate APK magic, manifest & minSdk compatibility before finalizing
+                    _installProgressFlow.value = WebViewInstallProgress(
+                        stage = WebViewInstallStage.VERIFYING,
+                        percent = 100,
+                        message = "正在校验 WebView 安装包完整性与系统兼容性..."
+                    )
+                    val compat = ApkInstallerHelper.inspectApkCompatibility(appCtx, tmpFile, MIN_VALID_APK_BYTES)
+                    if (!compat.valid) {
+                        tmpFile.delete()
+                        throw IllegalStateException(compat.errorReason ?: "下载的安装包校验未通过")
+                    }
+
                     downloadedOk = true
                     break
                 } catch (ce: CancellationException) {
@@ -469,17 +658,6 @@ object WebViewHealthManager {
                 throw lastDownloadErr ?: IllegalStateException("所有 WebView 下载源均失败")
             }
 
-            // Verify APK magic header & package metadata before passing to system installer
-            _installProgressFlow.value = WebViewInstallProgress(
-                stage = WebViewInstallStage.VERIFYING,
-                percent = 100,
-                message = "正在校验 WebView 安装包完整性..."
-            )
-            if (!isValidApkFile(context, tmpFile)) {
-                tmpFile.delete()
-                throw IllegalStateException("下载的文件校验失败（非有效 APK 安装包），请检查网络后重试")
-            }
-
             if (finalApk.exists()) finalApk.delete()
             if (!tmpFile.renameTo(finalApk)) {
                 tmpFile.copyTo(finalApk, overwrite = true)
@@ -488,85 +666,92 @@ object WebViewHealthManager {
             pendingInstallApk = finalApk
 
             withContext(Dispatchers.Main) {
-                if (!canInstallPackages(context)) {
-                    val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
-                    if (openedSettings) {
-                        _installProgressFlow.value = WebViewInstallProgress(
-                            stage = WebViewInstallStage.NEEDS_INSTALL_PERMISSION,
-                            percent = 100,
-                            message = "请在系统设置中允许「腕阅」安装应用，返回后将自动继续安装"
-                        )
-                    } else {
-                        // Some stripped watch ROMs (e.g. Huawei Watch 2/3) omit unknown-sources UI;
-                        // attempt multi-tier installer directly instead of dead-ending.
-                        launchApkInstaller(context, finalApk)
-                    }
-                } else {
-                    launchApkInstaller(context, finalApk)
-                }
+                ensurePermissionAndLaunchInstall(appCtx, finalApk, strategy)
             }
         } catch (ce: CancellationException) {
             tmpFile.delete()
             _installProgressFlow.value = WebViewInstallProgress(
                 stage = WebViewInstallStage.DECLINED,
-                message = "已取消下载，当前使用纯文本展示与复制模式"
+                message = "已取消下载，当前使用纯文本展示与复制模式",
+                hasCachedApk = finalApk.exists()
             )
         } catch (e: Exception) {
             tmpFile.delete()
             val readableErr = when (e) {
-                is UnknownHostException -> "网络未连接或无法访问下载源域名（无外网环境建议通过电脑/Wi-Fi 手动安装 WebView）"
+                is UnknownHostException -> "网络未连接或无法访问下载源域名（无外网环境可在 Wi-Fi 助手配置自定义国内镜像源）"
                 is SocketTimeoutException -> "下载超时，手表当前网络较慢或受限"
                 else -> e.message ?: "下载或安装流程异常"
             }
             _installProgressFlow.value = WebViewInstallProgress(
                 stage = WebViewInstallStage.FAILED,
                 message = "WebView 下载失败，已保持纯文本与复制模式可用",
-                errorReason = readableErr
+                errorReason = readableErr,
+                hasCachedApk = finalApk.exists()
             )
         } finally {
             activeDownloadJob = null
         }
     }
 
+    private fun ensurePermissionAndLaunchInstall(
+        context: Context,
+        apkFile: File,
+        strategy: ApkInstallerHelper.InstallStrategy
+    ) {
+        if (!canInstallPackages(context)) {
+            val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
+            if (openedSettings) {
+                _installProgressFlow.value = WebViewInstallProgress(
+                    stage = WebViewInstallStage.NEEDS_INSTALL_PERMISSION,
+                    percent = 100,
+                    message = "请在系统设置中允许「腕阅」安装未知应用，返回后将自动继续安装",
+                    hasCachedApk = true
+                )
+                return
+            }
+        }
+        launchApkInstaller(context, apkFile, strategy)
+    }
+
     private fun canInstallPackages(context: Context): Boolean {
         return ApkInstallerHelper.canRequestPackageInstalls(context)
     }
 
-    private fun launchApkInstaller(context: Context, apkFile: File) {
-        val result = ApkInstallerHelper.launchApkInstall(context, apkFile)
+    private fun launchApkInstaller(
+        context: Context,
+        apkFile: File,
+        strategy: ApkInstallerHelper.InstallStrategy
+    ) {
+        lastInstallLaunchMs = System.currentTimeMillis()
+        val result = ApkInstallerHelper.launchApkInstall(
+            context = context,
+            apkFile = apkFile,
+            installTag = ApkInstallerHelper.TAG_WEBVIEW,
+            strategy = strategy
+        )
         if (result.launched) {
-            _installProgressFlow.value = WebViewInstallProgress(
+            _installProgressFlow.value = _installProgressFlow.value.copy(
                 stage = WebViewInstallStage.WAITING_INSTALL_CONFIRM,
                 percent = 100,
-                message = "已调起系统安装器（${result.method}），请确认安装；完成后返回本页将自动恢复"
+                message = "已启动${result.method}，请在弹窗中确认安装；若未弹出可点下方切换安装通道",
+                errorReason = null,
+                hasCachedApk = true
             )
         } else {
-            _installProgressFlow.value = WebViewInstallProgress(
+            _installProgressFlow.value = _installProgressFlow.value.copy(
                 stage = WebViewInstallStage.FAILED,
-                message = "无法启动系统安装器，已降级为纯文本与复制模式",
-                errorReason = result.errorReason ?: "系统限制应用内安装 APK"
+                message = "无法启动系统安装器（安装包已保留，可切换通道或导出手动安装）",
+                errorReason = result.errorReason ?: "系统限制应用内安装 APK",
+                hasCachedApk = true
             )
         }
-    }
-
-    private fun isValidApkFile(context: Context, file: File): Boolean {
-        if (!file.exists() || file.length() < MIN_VALID_APK_BYTES) return false
-        val header = ByteArray(4)
-        val read = runCatching { file.inputStream().use { it.read(header) } }.getOrDefault(0)
-        if (read < 4 || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
-            return false
-        }
-        val archiveInfo = runCatching {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-        }.getOrNull()
-        return archiveInfo != null && !archiveInfo.packageName.isNullOrBlank()
     }
 
     private fun cleanupCachedApk(context: Context) {
         pendingInstallApk = null
         runCatching {
-            File(context.cacheDir, WEBVIEW_INSTALLER_DIR).deleteRecursively()
+            File(context.filesDir, WEBVIEW_INSTALLER_DIR).resolve(WEBVIEW_APK_NAME).delete()
+            File(context.cacheDir, LEGACY_CACHE_DIR).deleteRecursively()
         }
     }
 

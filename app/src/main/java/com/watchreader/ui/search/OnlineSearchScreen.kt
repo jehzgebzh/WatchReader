@@ -128,6 +128,9 @@ fun OnlineSearchScreen(
     var addError by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var resultHeaderLabel by remember { mutableStateOf<String?>(null) }
+    var lastSearchedQueryKey by remember { mutableStateOf("") }
+    var searchedSourceIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var hasCompletedSearch by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         sourceRepository.ensureDefaultPublicOpdsSeeded()
@@ -173,20 +176,28 @@ fun OnlineSearchScreen(
     fun executeSearch(
         query: String = keyword,
         mode: SearchFilterMode = filterMode,
-        overrideSourceId: Long? = null
+        overrideSourceId: Long? = null,
+        excludeSourceIds: Set<Long> = emptySet(),
+        customHeaderLabel: String? = null
     ) {
         val clean = query.trim()
         if (clean.isEmpty()) {
             statusBanner = "请输入作品名、作者名或内容关键词"
             return
         }
+        val queryKey = "${clean.lowercase()}|${mode.name}"
+        if (queryKey != lastSearchedQueryKey) {
+            lastSearchedQueryKey = queryKey
+            searchedSourceIds = emptySet()
+        }
         keyword = clean
         filterMode = mode
-        resultHeaderLabel = null
+        resultHeaderLabel = customHeaderLabel
         keyboardController?.hide()
         searchJob?.cancel()
         searchJob = scope.launch {
             isSearching = true
+            hasCompletedSearch = false
             statusBanner = null
             results = emptyList()
             sourceRepository.ensureDefaultPublicOpdsSeeded()
@@ -195,7 +206,24 @@ fun OnlineSearchScreen(
             val targetId = overrideSourceId ?: latestSettings.activeSearchSourceId
             val targetSources: List<com.watchreader.data.db.BookSourceEntity>
             var cappedHint: String? = null
-            if (targetId > 0L) {
+            if (excludeSourceIds.isNotEmpty()) {
+                val (batch, totalEnabled, remainingAfter) = sourceRepository.getEnabledSourcesBatch(
+                    excludeIds = excludeSourceIds,
+                    maxCount = OnlineSearchEngine.MAX_UNPINNED_SOURCES_PER_SEARCH
+                )
+                targetSources = batch
+                if (batch.isEmpty()) {
+                    isSearching = false
+                    hasCompletedSearch = true
+                    statusBanner = "全部 $totalEnabled 个已启用书源均已检索完，可点下方「手动挑选书源」或「重置并全部重搜」"
+                    return@launch
+                }
+                cappedHint = if (remainingAfter > 0) {
+                    "已换新一批 ${batch.size} 个书源检索（还有 $remainingAfter 个未搜书源可继续换批）"
+                } else {
+                    "已检索剩余全部 ${batch.size} 个未搜书源"
+                }
+            } else if (targetId > 0L) {
                 val single = sourceRepository.getSourceById(targetId)
                 if (single != null) {
                     targetSources = listOf(single)
@@ -205,7 +233,7 @@ fun OnlineSearchScreen(
                     )
                     targetSources = capped
                     if (totalEnabled > capped.size) {
-                        cappedHint = "已启用 $totalEnabled 源，为保证手表流畅仅检索前 ${capped.size} 优先源（可锁定单源精准搜索）"
+                        cappedHint = "已启用 $totalEnabled 源，先检索前 ${capped.size} 源；不满意可点下方「换下一批未搜书源」"
                     }
                 }
             } else {
@@ -214,15 +242,18 @@ fun OnlineSearchScreen(
                 )
                 targetSources = capped
                 if (totalEnabled > capped.size) {
-                    cappedHint = "已启用 $totalEnabled 源，为保证手表流畅仅检索前 ${capped.size} 优先源（可锁定单源精准搜索）"
+                    cappedHint = "已启用 $totalEnabled 源，先检索前 ${capped.size} 源；不满意可点下方「换下一批未搜书源」"
                 }
             }
 
             if (targetSources.isEmpty()) {
                 isSearching = false
+                hasCompletedSearch = true
                 statusBanner = "暂无已启用书源，请点上方「切换」或「书源设置」启用"
                 return@launch
             }
+
+            searchedSourceIds = searchedSourceIds + targetSources.map { it.id }
 
             onlineSearchEngine.searchStreaming(
                 sources = targetSources,
@@ -234,19 +265,67 @@ fun OnlineSearchScreen(
                 completedSources = event.completedSources
                 totalSources = event.totalSources
                 isSearching = !event.finished
+                if (event.finished) {
+                    hasCompletedSearch = true
+                }
                 if (event.warningMessage != null) {
                     statusBanner = event.warningMessage
                 } else if (event.finished && event.results.isEmpty()) {
                     statusBanner = if (mode == SearchFilterMode.AUTHOR) {
-                        "未找到作者精确匹配「$clean」的作品（已过滤非同名作者）"
-                    } else if (targetId > 0L) {
-                        "当前单源未找到「$clean」，可点上方「切换」换其他书源或切回全部聚合"
+                        "未找到作者精确匹配「$clean」的作品（已过滤非同名作者），可点下方手动换源重搜"
+                    } else if (targetId > 0L && excludeSourceIds.isEmpty()) {
+                        "当前单源未找到「$clean」，可点下方「换下一个书源」或「手动选源」重搜"
                     } else {
-                        "未找到匹配「$clean」的书籍，可换关键词或通过 Wi-Fi 导入更多 Legado 书源"
+                        "当前书源未找到「$clean」，可点下方手动换源继续搜"
                     }
                 } else if (event.finished && cappedHint != null) {
                     statusBanner = cappedHint
                 }
+            }
+        }
+    }
+
+    fun switchToNextSourceAndReSearch() {
+        val enabledIds = enabledSources.map { it.id }
+        val nextId = SourceRepository.pickNextManualSwitchSourceId(
+            enabledSourceIds = enabledIds,
+            currentActiveId = latestSettings.activeSearchSourceId,
+            triedSourceIds = searchedSourceIds
+        )
+        if (nextId == null) {
+            statusBanner = "暂无可切换的已启用书源，请先到书源管理启用"
+            return
+        }
+        val nextSrc = enabledSources.firstOrNull { it.id == nextId }
+        scope.launch {
+            readerPreferences.updateActiveSearchSourceId(nextId)
+            executeSearch(
+                query = keyword,
+                mode = filterMode,
+                overrideSourceId = nextId,
+                customHeaderLabel = "已切换单源：${nextSrc?.name ?: "书源#$nextId"}"
+            )
+        }
+    }
+
+    fun searchNextUnsearchedBatch() {
+        val unsearchedCount = enabledSources.count { it.id !in searchedSourceIds }
+        if (unsearchedCount <= 0) {
+            searchedSourceIds = emptySet()
+            scope.launch {
+                readerPreferences.updateActiveSearchSourceId(0L)
+                executeSearch(query = keyword, mode = filterMode, overrideSourceId = 0L)
+            }
+        } else {
+            scope.launch {
+                readerPreferences.updateActiveSearchSourceId(0L)
+                executeSearch(
+                    query = keyword,
+                    mode = filterMode,
+                    overrideSourceId = 0L,
+                    excludeSourceIds = searchedSourceIds,
+                    customHeaderLabel = "已切换下一批未搜书源（剩余 $unsearchedCount 源）"
+                )
             }
         }
     }
@@ -470,6 +549,66 @@ fun OnlineSearchScreen(
                 }
             }
 
+            // Post-search manual source-switching card (available both when results are found and when empty)
+            if (!isSearching && hasCompletedSearch && keyword.isNotBlank() && enabledSources.isNotEmpty()) {
+                item(key = "manual_switch_top") {
+                    val triedCount = enabledSources.count { it.id in searchedSourceIds }
+                    val remainingUnsearched = (enabledSources.size - triedCount).coerceAtLeast(0)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WatchPalette.SurfaceDark)
+                            .border(0.8.dp, WatchPalette.AccentBlue.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "不满意搜索结果？手动换源（已搜 $triedCount/${enabledSources.size} 源）",
+                            color = WatchPalette.AccentBlue,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (enabledSources.size > 1) {
+                            CompactActionPill(
+                                text = if (remainingUnsearched > 0) {
+                                    "换下一个未搜书源重搜（剩 $remainingUnsearched 源）"
+                                } else {
+                                    "顺序换下一个单源重搜"
+                                },
+                                accent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { switchToNextSourceAndReSearch() }
+                            )
+                        }
+                        if (remainingUnsearched > 0) {
+                            CompactActionPill(
+                                text = "换下一批未搜书源继续聚合搜（剩 $remainingUnsearched 源）",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { searchNextUnsearchedBatch() }
+                            )
+                        } else if (pinnedSource != null && enabledSources.size > 1) {
+                            CompactActionPill(
+                                text = "切回全部已启用书源聚合重搜",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    searchedSourceIds = emptySet()
+                                    scope.launch {
+                                        readerPreferences.updateActiveSearchSourceId(0L)
+                                        executeSearch(keyword, filterMode, overrideSourceId = 0L)
+                                    }
+                                }
+                            )
+                        }
+                        CompactActionPill(
+                            text = "手动挑选指定书源重搜 ›",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { showSourcePicker = true }
+                        )
+                    }
+                }
+            }
+
             // Results list
             if (results.isNotEmpty()) {
                 if (resultHeaderLabel != null) {
@@ -651,6 +790,7 @@ fun OnlineSearchScreen(
             SourcePickerOverlay(
                 sources = sources,
                 activeSourceId = settings.activeSearchSourceId,
+                searchedSourceIds = searchedSourceIds,
                 shapeSpec = shapeSpec,
                 onSelectSource = { selectedId ->
                     showSourcePicker = false
@@ -660,6 +800,8 @@ fun OnlineSearchScreen(
                             if (chosen != null && !chosen.enabled) {
                                 sourceRepository.setSourceEnabled(selectedId, true)
                             }
+                        } else {
+                            searchedSourceIds = emptySet()
                         }
                         readerPreferences.updateActiveSearchSourceId(selectedId)
                         if (keyword.isNotBlank()) {
@@ -864,8 +1006,27 @@ fun OnlineSearchScreen(
                         )
                     }
 
-                    // Cross-source Similar Title & Similar Content discovery actions
+                    // Manual switch source for this exact book + Similar discovery actions
                     Spacer(modifier = Modifier.height(2.dp))
+                    CompactActionPill(
+                        text = "换源找本书（排除当前源重搜）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (!isAddingBook) {
+                                val excludeCurrent = setOf(detail.sourceId)
+                                val bookTitle = detail.title
+                                selectedBook = null
+                                executeSearch(
+                                    query = bookTitle,
+                                    mode = SearchFilterMode.TITLE,
+                                    overrideSourceId = 0L,
+                                    excludeSourceIds = excludeCurrent,
+                                    customHeaderLabel = "换源查找：《$bookTitle》（已排除 ${detail.sourceName}）"
+                                )
+                            }
+                        }
+                    )
                     CompactActionPill(
                         text = "全网找相似书名",
                         modifier = Modifier.fillMaxWidth(),
@@ -1231,6 +1392,7 @@ private fun WeightStepperCard(
 private fun SourcePickerOverlay(
     sources: List<BookSourceSummary>,
     activeSourceId: Long,
+    searchedSourceIds: Set<Long>,
     shapeSpec: com.watchreader.ui.theme.ScreenShapeSpec,
     onSelectSource: (Long) -> Unit,
     onManageSources: () -> Unit,
@@ -1238,6 +1400,22 @@ private fun SourcePickerOverlay(
 ) {
     val isAllSelected = activeSourceId == 0L || sources.none { it.id == activeSourceId }
     val enabledCount = sources.count { it.enabled }
+    var filterQuery by remember { mutableStateOf("") }
+    var onlyUnsearched by remember { mutableStateOf(false) }
+
+    val filteredSources = remember(sources, filterQuery, onlyUnsearched, searchedSourceIds) {
+        val q = filterQuery.trim().lowercase()
+        sources
+            .filter { src ->
+                val matchText = q.isEmpty() || src.name.lowercase().contains(q)
+                val matchUnsearched = !onlyUnsearched || src.id !in searchedSourceIds
+                matchText && matchUnsearched
+            }
+            .sortedWith(
+                compareBy<BookSourceSummary> { it.id in searchedSourceIds }
+                    .thenByDescending { it.enabled }
+            )
+    }
 
     Box(
         modifier = Modifier
@@ -1261,12 +1439,49 @@ private fun SourcePickerOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "切换搜索书源",
+                        text = "手动切换书源 (${filteredSources.size})",
                         color = WatchPalette.TextPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                     CompactActionPill(text = "关闭", onClick = onDismiss)
+                }
+            }
+
+            item(key = "picker_filter") {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WatchPalette.SurfaceDark)
+                            .border(0.8.dp, WatchPalette.Divider, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 8.dp)
+                    ) {
+                        if (filterQuery.isEmpty()) {
+                            Text(
+                                text = "输入书源名快速筛选...",
+                                color = WatchPalette.TextSecondary.copy(alpha = 0.7f),
+                                fontSize = 11.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = filterQuery,
+                            onValueChange = { filterQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 12.5.sp),
+                            cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (searchedSourceIds.isNotEmpty()) {
+                        CompactActionPill(
+                            text = if (onlyUnsearched) "筛选：仅看未搜过书源 ✓" else "筛选：仅看未搜过书源",
+                            accent = onlyUnsearched,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onlyUnsearched = !onlyUnsearched }
+                        )
+                    }
                 }
             }
 
@@ -1288,9 +1503,9 @@ private fun SourcePickerOverlay(
                         .padding(horizontal = 11.dp, vertical = 9.dp)
                 ) {
                     Text(
-                        text = (if (isAllSelected) "✓ " else "") + "全部已启用书源（聚合搜）",
+                        text = (if (isAllSelected) "✓ " else "") + "全部已启用书源（聚合重搜）",
                         color = if (isAllSelected) WatchPalette.AccentGreen else WatchPalette.TextPrimary,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
@@ -1301,8 +1516,9 @@ private fun SourcePickerOverlay(
                 }
             }
 
-            items(sources, key = { "pick_${it.id}" }) { src ->
+            items(filteredSources, key = { "pick_${it.id}" }) { src ->
                 val selected = activeSourceId == src.id
+                val alreadySearched = src.id in searchedSourceIds
                 val badge = runCatching { SourceType.valueOf(src.type).badge }.getOrDefault(src.type)
                 Column(
                     modifier = Modifier
@@ -1323,15 +1539,24 @@ private fun SourcePickerOverlay(
                     Text(
                         text = (if (selected) "✓ " else "") + src.name,
                         color = if (selected) WatchPalette.AccentBlue else WatchPalette.TextPrimary,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val triedLabel = when {
+                        alreadySearched -> " · 本次已搜过"
+                        searchedSourceIds.isNotEmpty() -> " · 未搜过"
+                        else -> ""
+                    }
                     Text(
-                        text = "$badge · ${if (src.enabled) "已启用" else "点选将自动启用"}",
-                        color = WatchPalette.TextSecondary,
-                        fontSize = 11.sp
+                        text = "$badge · ${if (src.enabled) "已启用" else "点选将自动启用"}$triedLabel",
+                        color = if (!alreadySearched && searchedSourceIds.isNotEmpty()) {
+                            WatchPalette.AccentGreen
+                        } else {
+                            WatchPalette.TextSecondary
+                        },
+                        fontSize = 10.5.sp
                     )
                 }
             }

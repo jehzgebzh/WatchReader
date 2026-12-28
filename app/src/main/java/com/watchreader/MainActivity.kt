@@ -1,5 +1,6 @@
 package com.watchreader
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -8,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.HardwareKeyAction
+import com.watchreader.engine.update.ApkInstallStatusReceiver
+import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.ui.navigation.WatchReaderNavHost
 import com.watchreader.ui.theme.WatchReaderTheme
 import kotlin.math.abs
@@ -45,6 +48,19 @@ class MainActivity : ComponentActivity() {
                     readerPreferences = app.readerPreferences
                 )
             }
+        }
+        handleInstallStatusIntentIfPresent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleInstallStatusIntentIfPresent(intent)
+    }
+
+    private fun handleInstallStatusIntentIfPresent(intent: Intent?) {
+        if (intent?.action == ApkInstallStatusReceiver.ACTION_INSTALL_STATUS) {
+            ApkInstallerHelper.handleSessionCallbackIntent(this, intent)
         }
     }
 

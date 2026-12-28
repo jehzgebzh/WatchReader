@@ -653,13 +653,35 @@ object WatchUpdateManager {
         return ApkInstallerHelper.canRequestPackageInstalls(context)
     }
 
+    fun onSessionInstallCallback(event: ApkInstallerHelper.ApkInstallCallbackEvent) {
+        val cur = _stateFlow.value
+        if (event.isSuccess) {
+            _stateFlow.value = cur.copy(
+                stage = UpdateStage.UP_TO_DATE,
+                percent = 100,
+                statusMessage = "新版本安装成功",
+                errorReason = null
+            )
+        } else {
+            _stateFlow.value = cur.copy(
+                stage = UpdateStage.FAILED,
+                statusMessage = "应用内安装未成功（现有数据完好）",
+                errorReason = event.readableMessage
+            )
+        }
+    }
+
     private fun launchApkInstaller(context: Context, apkFile: File) {
-        val result = ApkInstallerHelper.launchApkInstall(context, apkFile)
+        val result = ApkInstallerHelper.launchApkInstall(
+            context = context,
+            apkFile = apkFile,
+            installTag = ApkInstallerHelper.TAG_APP_UPDATE
+        )
         if (result.launched) {
             _stateFlow.value = _stateFlow.value.copy(
                 stage = UpdateStage.WAITING_INSTALL_CONFIRM,
                 percent = 100,
-                statusMessage = "校验全部通过，已调起系统安装器（${result.method}）完成更新",
+                statusMessage = "校验全部通过，已调起${result.method}，请确认完成更新",
                 errorReason = null
             )
         } else {

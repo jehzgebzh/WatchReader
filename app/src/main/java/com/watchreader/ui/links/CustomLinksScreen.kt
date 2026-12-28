@@ -53,6 +53,7 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.web.WebViewHealthManager
 import com.watchreader.engine.web.WebViewHealthStatus
 import com.watchreader.engine.web.WebViewInstallProgress
@@ -148,12 +149,10 @@ fun CustomLinksScreen(
             toastMessage = sysResult.message
         } else {
             toastMessage = "无系统商店入口，开始应用内下载 WebView..."
-            scope.launch {
-                WebViewHealthManager.downloadAndInstallWebView(
-                    context = context,
-                    overrideDownloadUrl = latestSettings.webviewDownloadUrl
-                )
-            }
+            WebViewHealthManager.startDownloadAndInstall(
+                context = context,
+                overrideDownloadUrl = latestSettings.webviewDownloadUrl
+            )
         }
     }
 
@@ -197,12 +196,45 @@ fun CustomLinksScreen(
                         progress = installProgress,
                         onSystemInstallFirst = { triggerPreferredInstall() },
                         onDirectInAppDownload = {
-                            scope.launch {
-                                WebViewHealthManager.downloadAndInstallWebView(
+                            WebViewHealthManager.startDownloadAndInstall(
+                                context = context,
+                                overrideDownloadUrl = latestSettings.webviewDownloadUrl
+                            )
+                        },
+                        onRetrySessionInstall = {
+                            val ok = WebViewHealthManager.retryInstallCachedApk(
+                                context = context,
+                                strategy = ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                            )
+                            if (!ok) {
+                                WebViewHealthManager.startDownloadAndInstall(
                                     context = context,
-                                    overrideDownloadUrl = latestSettings.webviewDownloadUrl
+                                    overrideDownloadUrl = latestSettings.webviewDownloadUrl,
+                                    strategy = ApkInstallerHelper.InstallStrategy.PREFER_SESSION
                                 )
                             }
+                        },
+                        onRetryIntentInstall = {
+                            val ok = WebViewHealthManager.retryInstallCachedApk(
+                                context = context,
+                                strategy = ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                            )
+                            if (!ok) {
+                                WebViewHealthManager.startDownloadAndInstall(
+                                    context = context,
+                                    overrideDownloadUrl = latestSettings.webviewDownloadUrl,
+                                    strategy = ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                                )
+                            }
+                        },
+                        onExportApkManual = {
+                            WebViewHealthManager.exportCachedApkForManualInstall(context)
+                                .onSuccess { file ->
+                                    toastMessage = "已导出：${file.name}（请在文件管理点击安装）"
+                                }
+                                .onFailure { err ->
+                                    toastMessage = err.message ?: "导出失败"
+                                }
                         },
                         onCancelDownload = { WebViewHealthManager.cancelDownload() },
                         onDeclineUsePlainText = {
@@ -387,6 +419,9 @@ private fun WebViewInstallGuideCard(
     progress: WebViewInstallProgress,
     onSystemInstallFirst: () -> Unit,
     onDirectInAppDownload: () -> Unit,
+    onRetrySessionInstall: () -> Unit,
+    onRetryIntentInstall: () -> Unit,
+    onExportApkManual: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeclineUsePlainText: () -> Unit,
     onReopenPrompt: () -> Unit,
@@ -496,17 +531,49 @@ private fun WebViewInstallGuideCard(
         } else {
             Spacer(modifier = Modifier.height(7.dp))
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                val disabledPkg = (status as? WebViewHealthStatus.Unusable)?.disabledPackageName
                 CompactActionPill(
-                    text = "引导安装系统 WebView",
+                    text = if (!disabledPkg.isNullOrBlank()) {
+                        "启用系统预装 WebView"
+                    } else {
+                        "引导安装系统 WebView"
+                    },
                     accent = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onSystemInstallFirst
                 )
-                CompactActionPill(
-                    text = "应用内直接下载安装",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onDirectInAppDownload
-                )
+                if (progress.hasCachedApk) {
+                    CompactActionPill(
+                        text = "流式安装已下载包（华为推荐）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onRetrySessionInstall
+                    )
+                    CompactActionPill(
+                        text = "改用系统安装器安装（免重下）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onRetryIntentInstall
+                    )
+                    CompactActionPill(
+                        text = "导出 APK 到下载目录手动安装",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onExportApkManual
+                    )
+                } else {
+                    CompactActionPill(
+                        text = "应用内直接下载并安装（华为兼容）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDirectInAppDownload
+                    )
+                }
+                if (!progress.exportedApkPath.isNullOrBlank()) {
+                    Text(
+                        text = "已导出路径：${progress.exportedApkPath}",
+                        color = WatchPalette.AccentGreen,
+                        fontSize = 9.sp,
+                        lineHeight = 12.5.sp
+                    )
+                }
                 CompactActionPill(
                     text = "重新检测组件状态",
                     modifier = Modifier.fillMaxWidth(),

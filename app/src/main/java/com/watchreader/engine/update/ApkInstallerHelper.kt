@@ -1,27 +1,158 @@
 package com.watchreader.engine.update
 
 import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.watchreader.engine.web.WebViewHealthManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
 /**
- * Multi-tier APK installer resilient across OPPO ColorOS Watch, standard Wear OS,
- * Huawei Watch 2 (Android 8.0 / API 26), Huawei Watch Kids (8.1-11), and
- * Huawei Watch 3/4/4 Pro Android-APK runtime (API 29-31).
+ * Multi-tier APK installer resilient across Huawei Watch 2 (API 26), Huawei Watch Kids (API 27-30),
+ * Huawei Watch 3/4/4 Pro Android-APK runtime (API 29-31), OPPO ColorOS Watch, and Wear OS.
+ *
+ * Key Huawei compatibility fixes (v2.4.1):
+ * - PackageInstaller.Session now binds to [ApkInstallStatusReceiver] which immediately handles
+ *   STATUS_PENDING_USER_ACTION (launching Intent.EXTRA_INTENT system confirmation dialog) and
+ *   surfaces exact STATUS_SUCCESS / STATUS_FAILURE_* diagnostics instead of stalling silently.
+ * - Huawei/Honor Android 9+ devices default to PackageInstaller.Session first (Binder FD streaming,
+ *   zero FileProvider URI parsing rejections), with Intent tiers as automatic and manual fallbacks.
+ * - Intent tiers set ClipData, explicit grantUriPermission on every resolved installer package,
+ *   and full MIME type on ACTION_INSTALL_PACKAGE, using persistent filesDir/apk_installer/ storage.
  */
 object ApkInstallerHelper {
+
+    const val TAG_WEBVIEW = "webview"
+    const val TAG_APP_UPDATE = "app_update"
+    const val TAG_BROWSER_APK = "browser_apk"
+
+    enum class InstallStrategy {
+        AUTO,
+        PREFER_SESSION,
+        PREFER_INTENT
+    }
 
     data class InstallLaunchResult(
         val launched: Boolean,
         val method: String,
         val errorReason: String? = null
     )
+
+    data class ApkCompatibilityCheck(
+        val valid: Boolean,
+        val packageName: String = "",
+        val versionName: String = "",
+        val minSdkVersion: Int = 0,
+        val errorReason: String? = null
+    )
+
+    data class ApkInstallCallbackEvent(
+        val tag: String,
+        val status: Int,
+        val packageName: String,
+        val readableMessage: String,
+        val rawMessage: String,
+        val timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val isSuccess: Boolean get() = status == PackageInstaller.STATUS_SUCCESS
+        val isPendingUserAction: Boolean get() = status == PackageInstaller.STATUS_PENDING_USER_ACTION
+    }
+
+    private val _lastCallbackEvent = MutableStateFlow<ApkInstallCallbackEvent?>(null)
+    val lastCallbackEvent: StateFlow<ApkInstallCallbackEvent?> = _lastCallbackEvent.asStateFlow()
+
+    fun isHuaweiOrHonorDevice(
+        manufacturer: String = Build.MANUFACTURER,
+        brand: String = Build.BRAND
+    ): Boolean {
+        return manufacturer.contains("huawei", ignoreCase = true) ||
+            brand.contains("huawei", ignoreCase = true) ||
+            manufacturer.contains("honor", ignoreCase = true) ||
+            brand.contains("honor", ignoreCase = true)
+    }
+
+    /**
+     * Pure strategy selector (unit-tested):
+     * - Huawei/Honor API 28+: SESSION first (bypasses FileProvider URI parsing errors on HarmonyOS/EMUI),
+     *   then ACTION_VIEW, then ACTION_INSTALL_PACKAGE.
+     * - Standard Android / Wear OS / Huawei Watch 2 (API 26-27): ACTION_VIEW -> ACTION_INSTALL_PACKAGE -> SESSION.
+     */
+    fun selectTierOrder(
+        isHuaweiOrHonor: Boolean,
+        sdkInt: Int,
+        strategy: InstallStrategy = InstallStrategy.AUTO
+    ): List<String> {
+        return when (strategy) {
+            InstallStrategy.PREFER_SESSION -> listOf("SESSION", "ACTION_VIEW", "ACTION_INSTALL_PACKAGE")
+            InstallStrategy.PREFER_INTENT -> listOf("ACTION_VIEW", "ACTION_INSTALL_PACKAGE", "SESSION")
+            InstallStrategy.AUTO -> {
+                if (isHuaweiOrHonor && sdkInt >= Build.VERSION_CODES.P) {
+                    listOf("SESSION", "ACTION_VIEW", "ACTION_INSTALL_PACKAGE")
+                } else {
+                    listOf("ACTION_VIEW", "ACTION_INSTALL_PACKAGE", "SESSION")
+                }
+            }
+        }
+    }
+
+    /**
+     * Pure translator turning Android PackageInstaller failure codes & raw messages into clear,
+     * actionable Chinese explanations for watch users.
+     */
+    fun formatSessionFailureReason(
+        status: Int,
+        rawMessage: String?,
+        isWebViewApk: Boolean = false
+    ): String {
+        val raw = rawMessage?.trim().orEmpty()
+        val upper = raw.uppercase()
+        return when {
+            status == PackageInstaller.STATUS_FAILURE_ABORTED || upper.contains("ABORT") ->
+                "安装已取消（系统未确认或被中断）"
+            status == PackageInstaller.STATUS_FAILURE_STORAGE || upper.contains("INSUFFICIENT_STORAGE") ->
+                "手表存储空间不足，请先在「存储管理」清理缓存后重试"
+            status == PackageInstaller.STATUS_FAILURE_CONFLICT ||
+                upper.contains("UPDATE_INCOMPATIBLE") ||
+                upper.contains("CONFLICTING_PROVIDER") ->
+                if (isWebViewApk) {
+                    "与手表预装系统 WebView 签名冲突，建议优先从华为应用市场更新或在系统应用管理中启用预装 WebView"
+                } else {
+                    "安装包与设备已有同名应用签名冲突，无法覆盖安装"
+                }
+            status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ||
+                upper.contains("NO_MATCHING_ABIS") ||
+                upper.contains("OLDER_SDK") ->
+                if (isWebViewApk) {
+                    "当前 WebView 安装包与手表 CPU 架构或系统版本不兼容（可在 Wi-Fi 助手更换自定义 WebView 镜像源）"
+                } else {
+                    "安装包与当前手表系统版本或 CPU 架构不兼容"
+                }
+            status == PackageInstaller.STATUS_FAILURE_BLOCKED ||
+                upper.contains("USER_RESTRICTED") ||
+                upper.contains("BLOCKED") ->
+                if (isWebViewApk) {
+                    "华为手表系统安全策略拦截了应用内安装，可点击下方「切换系统安装器」或「导出 APK 手动安装」"
+                } else {
+                    "手表系统策略限制应用内直接安装，请尝试「切换系统安装器」或到文件管理手动安装"
+                }
+            status == PackageInstaller.STATUS_FAILURE_INVALID || upper.contains("PARSE") ->
+                "安装包文件损坏或解析失败，建议重新下载后安装"
+            raw.isNotBlank() ->
+                "系统安装返回错误：$raw"
+            else ->
+                "系统安装未成功（错误码 $status），可尝试切换系统安装器或导出 APK 手动安装"
+        }
+    }
 
     fun canRequestPackageInstalls(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -31,10 +162,26 @@ object ApkInstallerHelper {
         }
     }
 
+    fun openAppDetailsSettings(context: Context, packageName: String): Boolean {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            if (intent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(intent)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     /**
      * Opens the system unknown-sources permission page safely across stripped watch ROMs.
-     * Returns true if a settings screen was launched; false if the watch ROM provides no such UI
-     * (in which case callers can attempt direct PackageInstaller launch instead of dead-ending).
+     * Returns true if a settings screen was launched; false if the watch ROM provides no such UI.
      */
     fun tryOpenUnknownSourcesSettings(context: Context): Boolean {
         val pm = context.packageManager
@@ -66,90 +213,322 @@ object ApkInstallerHelper {
     }
 
     /**
-     * Launches APK installation using a 3-tier fallback chain:
-     * 1. ACTION_VIEW + FileProvider URI (standard Android 9-14)
-     * 2. ACTION_INSTALL_PACKAGE + FileProvider URI (reliable on Huawei Watch 2 / Android 8.0)
-     * 3. PackageInstaller.Session streaming commit (reliable on restricted Huawei AOSP 10-12 ROMs)
+     * Validates an APK's ZIP header, manifest readability, package name, and minSdkVersion before
+     * handing it to the system installer.
      */
-    @Suppress("DEPRECATION")
-    fun launchApkInstall(context: Context, apkFile: File): InstallLaunchResult {
-        val pm = context.packageManager
-        val contentUri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        }.getOrElse { err ->
-            return InstallLaunchResult(
-                launched = false,
-                method = "FileProvider",
-                errorReason = "无法生成安装 URI：${err.message}"
+    fun inspectApkCompatibility(context: Context, apkFile: File, minSizeBytes: Long = 100L * 1024L): ApkCompatibilityCheck {
+        if (!apkFile.exists() || apkFile.length() < minSizeBytes) {
+            return ApkCompatibilityCheck(false, errorReason = "安装包不完整或文件过小")
+        }
+        val header = ByteArray(4)
+        val read = runCatching { apkFile.inputStream().use { it.read(header) } }.getOrDefault(0)
+        if (read < 4 || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+            return ApkCompatibilityCheck(false, errorReason = "下载的文件不是有效的 APK 压缩包（非 PK 包头）")
+        }
+        @Suppress("DEPRECATION")
+        val archiveInfo = runCatching {
+            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }.getOrNull()
+        if (archiveInfo == null || archiveInfo.packageName.isNullOrBlank()) {
+            return ApkCompatibilityCheck(false, errorReason = "APK 清单解析失败，安装包可能已损坏")
+        }
+        val minSdk = runCatching { archiveInfo.applicationInfo?.minSdkVersion ?: 0 }.getOrDefault(0)
+        if (minSdk > Build.VERSION.SDK_INT) {
+            return ApkCompatibilityCheck(
+                valid = false,
+                packageName = archiveInfo.packageName,
+                versionName = archiveInfo.versionName.orEmpty(),
+                minSdkVersion = minSdk,
+                errorReason = "该安装包最低要求 Android API $minSdk，当前手表为 API ${Build.VERSION.SDK_INT}，版本不兼容"
             )
         }
+        return ApkCompatibilityCheck(
+            valid = true,
+            packageName = archiveInfo.packageName,
+            versionName = archiveInfo.versionName.orEmpty(),
+            minSdkVersion = minSdk
+        )
+    }
 
-        // Tier 1: Standard ACTION_VIEW package installer
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+    /**
+     * Launches APK installation using an adaptive multi-tier chain.
+     */
+    fun launchApkInstall(
+        context: Context,
+        apkFile: File,
+        installTag: String = TAG_APP_UPDATE,
+        strategy: InstallStrategy = InstallStrategy.AUTO
+    ): InstallLaunchResult {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return InstallLaunchResult(false, "FileCheck", "安装包文件不存在或为空")
+        }
+        val tierOrder = selectTierOrder(
+            isHuaweiOrHonor = isHuaweiOrHonorDevice(),
+            sdkInt = Build.VERSION.SDK_INT,
+            strategy = strategy
+        )
+        val errors = mutableListOf<String>()
+
+        for (tier in tierOrder) {
+            val res = when (tier) {
+                "SESSION" -> launchViaPackageInstallerSession(context, apkFile, installTag)
+                "ACTION_VIEW" -> launchViaViewIntent(context, apkFile)
+                "ACTION_INSTALL_PACKAGE" -> launchViaInstallPackageIntent(context, apkFile)
+                else -> InstallLaunchResult(false, tier, "未知安装模式")
+            }
+            if (res.launched) return res
+            res.errorReason?.takeIf { it.isNotBlank() }?.let { errors.add("${res.method}: $it") }
+        }
+
+        return InstallLaunchResult(
+            launched = false,
+            method = tierOrder.joinToString("->"),
+            errorReason = errors.lastOrNull() ?: "当前手表系统限制应用内调起安装，可尝试导出 APK 后在文件管理手动安装"
+        )
+    }
+
+    private fun resolveFileProviderUri(context: Context, apkFile: File): Result<Uri> {
+        // Attempt direct FileProvider URI first; if apkFile sits outside configured roots,
+        // stage a clean copy inside filesDir/apk_installer/ which is declared in file_paths.xml.
+        val direct = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        }
+        if (direct.isSuccess) return direct
+
+        return runCatching {
+            val stageDir = File(context.filesDir, "apk_installer").apply { mkdirs() }
+            val staged = File(stageDir, apkFile.name.ifBlank { "staged_install.apk" })
+            if (staged.absolutePath != apkFile.absolutePath) {
+                apkFile.copyTo(staged, overwrite = true)
+            }
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", staged)
+        }
+    }
+
+    private fun grantUriToResolvers(context: Context, intent: Intent, contentUri: Uri) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val resolvers = context.packageManager.queryIntentActivities(
+                intent,
+                PackageManager.MATCH_DEFAULT_ONLY
+            )
+            for (info in resolvers) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                context.grantUriPermission(pkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
+
+    private fun launchViaViewIntent(context: Context, apkFile: File): InstallLaunchResult {
+        val contentUri = resolveFileProviderUri(context, apkFile).getOrElse { err ->
+            return InstallLaunchResult(false, "ACTION_VIEW", "无法生成安装 URI：${err.message}")
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(contentUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("apk", contentUri)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        if (runCatching { viewIntent.resolveActivity(pm) != null }.getOrDefault(false)) {
-            val ok = runCatching {
-                context.startActivity(viewIntent)
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                return InstallLaunchResult(launched = true, method = "ACTION_VIEW")
-            }
+        grantUriToResolvers(context, intent, contentUri)
+        val hasHandler = runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+        if (!hasHandler) {
+            return InstallLaunchResult(false, "ACTION_VIEW", "系统未找到默认 APK 查看安装器")
         }
+        return runCatching {
+            context.startActivity(intent)
+            InstallLaunchResult(launched = true, method = "系统安装器(ACTION_VIEW)")
+        }.getOrElse { err ->
+            InstallLaunchResult(false, "ACTION_VIEW", err.message ?: "无法打开系统安装器")
+        }
+    }
 
-        // Tier 2: Legacy ACTION_INSTALL_PACKAGE (key fallback for Huawei Watch 2 Android 8.0 API 26)
-        val installPkgIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-            data = contentUri
+    @Suppress("DEPRECATION")
+    private fun launchViaInstallPackageIntent(context: Context, apkFile: File): InstallLaunchResult {
+        val contentUri = resolveFileProviderUri(context, apkFile).getOrElse { err ->
+            return InstallLaunchResult(false, "ACTION_INSTALL_PACKAGE", "无法生成安装 URI：${err.message}")
+        }
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("apk", contentUri)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
             putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, context.packageName)
         }
-        if (runCatching { installPkgIntent.resolveActivity(pm) != null }.getOrDefault(false)) {
-            val ok = runCatching {
-                context.startActivity(installPkgIntent)
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                return InstallLaunchResult(launched = true, method = "ACTION_INSTALL_PACKAGE")
-            }
+        grantUriToResolvers(context, intent, contentUri)
+        val hasHandler = runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+        if (!hasHandler) {
+            return InstallLaunchResult(false, "ACTION_INSTALL_PACKAGE", "系统未找到兼容包安装器")
         }
+        return runCatching {
+            context.startActivity(intent)
+            InstallLaunchResult(launched = true, method = "兼容安装器(INSTALL_PACKAGE)")
+        }.getOrElse { err ->
+            InstallLaunchResult(false, "ACTION_INSTALL_PACKAGE", err.message ?: "兼容安装器拉起失败")
+        }
+    }
 
-        // Tier 3: PackageInstaller Session API (works on Huawei AOSP ROMs where Intent installer is hidden)
-        val sessionResult = runCatching {
+    private fun launchViaPackageInstallerSession(
+        context: Context,
+        apkFile: File,
+        installTag: String
+    ): InstallLaunchResult {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val targetPkg = runCatching {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName.orEmpty()
+        }.getOrDefault("")
+
+        return runCatching {
             val installer = pm.packageInstaller
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            val sessionId = installer.createSession(params)
-            installer.openSession(sessionId).use { session ->
-                apkFile.inputStream().use { input ->
-                    session.openWrite("watchreader_pkg", 0L, apkFile.length()).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
-                        session.fsync(output)
-                    }
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setSize(apkFile.length())
+                if (targetPkg.isNotBlank()) {
+                    setAppPackageName(targetPkg)
                 }
-                val callbackIntent = Intent(context, com.watchreader.MainActivity::class.java).apply {
-                    action = "com.watchreader.ACTION_INSTALL_STATUS"
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
-                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
-                val pending = PendingIntent.getActivity(context, sessionId, callbackIntent, flags)
-                session.commit(pending.intentSender)
             }
-            InstallLaunchResult(launched = true, method = "PackageInstaller.Session")
+            val sessionId = installer.createSession(params)
+            try {
+                installer.openSession(sessionId).use { session ->
+                    apkFile.inputStream().use { input ->
+                        session.openWrite("watchreader_pkg.apk", 0L, apkFile.length()).use { output ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                            session.fsync(output)
+                        }
+                    }
+                    val callbackIntent = Intent(context.applicationContext, ApkInstallStatusReceiver::class.java).apply {
+                        action = ApkInstallStatusReceiver.ACTION_INSTALL_STATUS
+                        putExtra(ApkInstallStatusReceiver.EXTRA_INSTALL_TAG, installTag)
+                        putExtra(ApkInstallStatusReceiver.EXTRA_TARGET_PACKAGE, targetPkg)
+                    }
+                    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val pending = PendingIntent.getBroadcast(
+                        context.applicationContext,
+                        sessionId,
+                        callbackIntent,
+                        flags
+                    )
+                    session.commit(pending.intentSender)
+                }
+            } catch (err: Exception) {
+                runCatching { installer.abandonSession(sessionId) }
+                throw err
+            }
+            InstallLaunchResult(launched = true, method = "应用内流式安装(Session)")
         }.getOrElse { err ->
             InstallLaunchResult(
                 launched = false,
                 method = "PackageInstaller.Session",
-                errorReason = err.message ?: "当前手表系统限制应用内调起安装"
+                errorReason = err.message ?: "流式安装提交失败"
             )
         }
-        return sessionResult
+    }
+
+    /**
+     * Handles PackageInstaller.Session status callbacks delivered to [ApkInstallStatusReceiver]
+     * or [com.watchreader.MainActivity].
+     */
+    fun handleSessionCallbackIntent(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
+        if (status == Int.MIN_VALUE) return
+
+        val rawMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        val tag = intent.getStringExtra(ApkInstallStatusReceiver.EXTRA_INSTALL_TAG).orEmpty()
+        val pkg = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME)
+            ?: intent.getStringExtra(ApkInstallStatusReceiver.EXTRA_TARGET_PACKAGE).orEmpty()
+
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val confirmIntent = ApkInstallStatusReceiver.extractConfirmIntent(intent)
+            if (confirmIntent != null) {
+                confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val started = runCatching {
+                    context.startActivity(confirmIntent)
+                    true
+                }.getOrDefault(false)
+                if (!started) {
+                    val failEvt = ApkInstallCallbackEvent(
+                        tag = tag,
+                        status = PackageInstaller.STATUS_FAILURE_BLOCKED,
+                        packageName = pkg,
+                        readableMessage = "手表系统拦截了确认弹窗，请点击「改用系统安装器」或「导出 APK 手动安装」",
+                        rawMessage = "confirm_intent_launch_failed"
+                    )
+                    dispatchCallbackEvent(context, failEvt)
+                }
+            }
+            return
+        }
+
+        val readable = if (status == PackageInstaller.STATUS_SUCCESS) {
+            "安装成功"
+        } else {
+            formatSessionFailureReason(
+                status = status,
+                rawMessage = rawMessage,
+                isWebViewApk = tag == TAG_WEBVIEW
+            )
+        }
+        val evt = ApkInstallCallbackEvent(
+            tag = tag,
+            status = status,
+            packageName = pkg,
+            readableMessage = readable,
+            rawMessage = rawMessage
+        )
+        dispatchCallbackEvent(context, evt)
+    }
+
+    private fun dispatchCallbackEvent(context: Context, evt: ApkInstallCallbackEvent) {
+        _lastCallbackEvent.value = evt
+        when (evt.tag) {
+            TAG_WEBVIEW -> WebViewHealthManager.onSessionInstallCallback(context, evt)
+            TAG_APP_UPDATE -> WatchUpdateManager.onSessionInstallCallback(evt)
+        }
+    }
+
+    /**
+     * Exports a verified APK to a user-visible directory so Huawei Watch users can also install it
+     * directly via the watch's built-in File Manager if the ROM blocks third-party installer popups.
+     */
+    fun exportApkForManualInstall(
+        context: Context,
+        apkFile: File,
+        exportFileName: String = apkFile.name.ifBlank { "WatchReader_Install.apk" }
+    ): Result<File> = runCatching {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            throw IllegalStateException("本地安装包不存在，请重新下载")
+        }
+        val candidates = buildList<File> {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val pubDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (pubDl != null) add(File(pubDl, "WatchReader"))
+            }
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { add(it) }
+            add(File(context.filesDir, "apk_installer"))
+        }
+        var lastErr: Exception? = null
+        for (dir in candidates) {
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, exportFileName)
+                if (dest.absolutePath != apkFile.absolutePath) {
+                    apkFile.copyTo(dest, overwrite = true)
+                }
+                if (dest.exists() && dest.length() == apkFile.length()) {
+                    return@runCatching dest
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: IllegalStateException("无法写入外部下载目录")
     }
 }

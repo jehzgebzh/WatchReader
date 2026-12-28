@@ -83,6 +83,46 @@ class SourceRepository(private val database: AppDatabase) {
         sourceDao.getEnabledSources()
     }
 
+    companion object {
+        /**
+         * Pure helper for manual "next source" switching after search finishes:
+         * Picks the first enabled source not yet tried for the current query (and not the current
+         * active source). When all enabled sources have been tried, wraps cleanly to the next
+         * source after [currentActiveId] so the user is never dead-ended.
+         */
+        fun pickNextManualSwitchSourceId(
+            enabledSourceIds: List<Long>,
+            currentActiveId: Long,
+            triedSourceIds: Set<Long>
+        ): Long? {
+            if (enabledSourceIds.isEmpty()) return null
+            val untried = enabledSourceIds.firstOrNull { it !in triedSourceIds && it != currentActiveId }
+            if (untried != null) return untried
+            val idx = enabledSourceIds.indexOf(currentActiveId)
+            return if (idx >= 0) {
+                enabledSourceIds[(idx + 1) % enabledSourceIds.size]
+            } else {
+                enabledSourceIds.first()
+            }
+        }
+
+        /**
+         * Pure helper for selecting the next batch of unsearched sources when manually switching
+         * batches after an aggregated search finishes.
+         */
+        fun selectUnsearchedBatchIds(
+            orderedEnabledIds: List<Long>,
+            excludeIds: Set<Long>,
+            maxCount: Int
+        ): Pair<List<Long>, Int> {
+            val remaining = orderedEnabledIds.filter { it !in excludeIds }
+            if (remaining.isEmpty()) return emptyList<Long>() to 0
+            val batch = remaining.take(maxCount.coerceAtLeast(1))
+            val leftover = (remaining.size - batch.size).coerceAtLeast(0)
+            return batch to leftover
+        }
+    }
+
     /**
      * Loads full [BookSourceEntity] rows (with configJson) ONLY for the top prioritized enabled sources,
      * avoiding multi-MB SQLite reads when the user has imported hundreds of Legado sources.
@@ -100,6 +140,29 @@ class SourceRepository(private val database: AppDatabase) {
         val loadedById = sourceDao.getSourcesByIds(topIds).associateBy { it.id }
         val orderedLoaded = topIds.mapNotNull { loadedById[it] }
         orderedLoaded to summaries.size
+    }
+
+    /**
+     * Loads the next batch of prioritized enabled sources excluding [excludeIds], enabling
+     * post-search manual "换下一批未搜书源" even when hundreds of sources are enabled.
+     * Returns `Triple(loadedBatch, totalEnabledCount, remainingUnsearchedAfterThisBatch)`.
+     */
+    suspend fun getEnabledSourcesBatch(
+        excludeIds: Set<Long>,
+        maxCount: Int
+    ): Triple<List<BookSourceEntity>, Int, Int> = withContext(Dispatchers.IO) {
+        val summaries = sourceDao.getEnabledSourceSummaries()
+        if (summaries.isEmpty()) return@withContext Triple(emptyList(), 0, 0)
+        val prioritizedIds = summaries.sortedWith(
+            compareBy<BookSourceSummary> { it.hasUnsupportedJs }
+                .thenBy { summarySpeedPriority(it.type) }
+                .thenByDescending { it.addedAt }
+        ).map { it.id }
+        val (batchIds, remainingAfter) = selectUnsearchedBatchIds(prioritizedIds, excludeIds, maxCount)
+        if (batchIds.isEmpty()) return@withContext Triple(emptyList(), summaries.size, 0)
+        val loadedById = sourceDao.getSourcesByIds(batchIds).associateBy { it.id }
+        val orderedLoaded = batchIds.mapNotNull { loadedById[it] }
+        Triple(orderedLoaded, summaries.size, remainingAfter)
     }
 
     private fun summarySpeedPriority(type: String): Int {

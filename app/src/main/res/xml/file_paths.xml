@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <files-path
+        name="apk_installer"
+        path="apk_installer/" />
+    <files-path
+        name="browser_downloads"
+        path="browser_downloads/" />
+    <external-files-path
+        name="external_apk_installer"
+        path="apk_installer/" />
     <cache-path
         name="webview_installer"
         path="webview_installer/" />

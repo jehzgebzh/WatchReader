@@ -75,6 +75,7 @@ import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.source.SourceHttpClient
+import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.BrowserDownloadPolicy
 import com.watchreader.engine.web.BrowserDownloadRecord
@@ -719,22 +720,80 @@ fun WebBookBrowserScreen(
                         )
                     } else {
                         Spacer(modifier = Modifier.height(6.dp))
-                        CompactActionPill(
-                            text = "下载/安装系统 WebView",
-                            accent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val sys = WebViewHealthManager.tryOpenSystemWebViewInstallEntry(context)
-                                if (!sys.launched) {
-                                    scope.launch {
-                                        WebViewHealthManager.downloadAndInstallWebView(
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            CompactActionPill(
+                                text = "引导安装系统 WebView",
+                                accent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val sys = WebViewHealthManager.tryOpenSystemWebViewInstallEntry(context)
+                                    if (!sys.launched) {
+                                        WebViewHealthManager.startDownloadAndInstall(
                                             context = context,
                                             overrideDownloadUrl = latestSettings.webviewDownloadUrl
                                         )
                                     }
                                 }
+                            )
+                            if (wvInstall.hasCachedApk) {
+                                CompactActionPill(
+                                    text = "流式安装已下载包（华为推荐）",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        if (!WebViewHealthManager.retryInstallCachedApk(
+                                                context,
+                                                ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                                            )
+                                        ) {
+                                            WebViewHealthManager.startDownloadAndInstall(
+                                                context = context,
+                                                overrideDownloadUrl = latestSettings.webviewDownloadUrl,
+                                                strategy = ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                                            )
+                                        }
+                                    }
+                                )
+                                CompactActionPill(
+                                    text = "改用系统安装器安装（免重下）",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        WebViewHealthManager.retryInstallCachedApk(
+                                            context,
+                                            ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                                        )
+                                    }
+                                )
+                                CompactActionPill(
+                                    text = "导出 APK 到下载目录手动安装",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        WebViewHealthManager.exportCachedApkForManualInstall(context)
+                                            .onSuccess { showToast("已导出：${it.name}，请在文件管理点击安装") }
+                                            .onFailure { showToast(it.message ?: "导出失败", danger = true) }
+                                    }
+                                )
+                            } else {
+                                CompactActionPill(
+                                    text = "应用内直接下载并安装（华为兼容）",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        WebViewHealthManager.startDownloadAndInstall(
+                                            context = context,
+                                            overrideDownloadUrl = latestSettings.webviewDownloadUrl
+                                        )
+                                    }
+                                )
                             }
-                        )
+                            if (!wvInstall.exportedApkPath.isNullOrBlank()) {
+                                Text(
+                                    text = "已导出：${wvInstall.exportedApkPath}",
+                                    color = WatchPalette.AccentGreen,
+                                    fontSize = 9.sp,
+                                    lineHeight = 12.5.sp
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(5.dp))
                     CompactActionPill(
@@ -1370,6 +1429,70 @@ fun WebBookBrowserScreen(
                                                                     showToast("导入失败：${err.message ?: "格式异常"}", danger = true)
                                                                 }
                                                         }
+                                                    }
+                                                )
+                                            } else if (extLower == "apk") {
+                                                CompactActionPill(
+                                                    text = "应用内流式安装 APK（华为推荐）",
+                                                    accent = true,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onClick = {
+                                                        val compat = ApkInstallerHelper.inspectApkCompatibility(context, localFile)
+                                                        if (!compat.valid) {
+                                                            showToast(compat.errorReason ?: "APK 校验失败", danger = true)
+                                                            return@CompactActionPill
+                                                        }
+                                                        if (!ApkInstallerHelper.canRequestPackageInstalls(context)) {
+                                                            val opened = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
+                                                            if (opened) {
+                                                                showToast("请先开启「允许安装未知应用」后返回再点安装")
+                                                                return@CompactActionPill
+                                                            }
+                                                        }
+                                                        val res = ApkInstallerHelper.launchApkInstall(
+                                                            context = context,
+                                                            apkFile = localFile,
+                                                            installTag = ApkInstallerHelper.TAG_BROWSER_APK,
+                                                            strategy = ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                                                        )
+                                                        if (res.launched) {
+                                                            showToast("已启动${res.method}，请确认安装")
+                                                        } else {
+                                                            showToast("安装失败：${res.errorReason ?: "系统限制"}", danger = true)
+                                                        }
+                                                    }
+                                                )
+                                                CompactActionPill(
+                                                    text = "用系统安装器安装 APK",
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onClick = {
+                                                        val res = ApkInstallerHelper.launchApkInstall(
+                                                            context = context,
+                                                            apkFile = localFile,
+                                                            installTag = ApkInstallerHelper.TAG_BROWSER_APK,
+                                                            strategy = ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                                                        )
+                                                        if (res.launched) {
+                                                            showToast("已调起${res.method}")
+                                                        } else {
+                                                            showToast("调起失败：${res.errorReason ?: "可点下方导出"}", danger = true)
+                                                        }
+                                                    }
+                                                )
+                                                CompactActionPill(
+                                                    text = "导出 APK 到下载目录手动安装",
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onClick = {
+                                                        ApkInstallerHelper.exportApkForManualInstall(context, localFile, rec.fileName)
+                                                            .onSuccess { dest ->
+                                                                BrowserDownloadHistoryStore.upsert(
+                                                                    rec.copy(note = "已导出至 ${dest.absolutePath}")
+                                                                )
+                                                                showToast("已导出到：${dest.name}，可在文件管理点击安装")
+                                                            }
+                                                            .onFailure { err ->
+                                                                showToast("导出失败：${err.message ?: "存储不可写"}", danger = true)
+                                                            }
                                                     }
                                                 )
                                             } else if ((extLower == "zip" || extLower == "json") && sourceRepository != null) {
