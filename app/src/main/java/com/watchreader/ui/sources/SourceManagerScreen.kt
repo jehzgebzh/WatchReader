@@ -55,6 +55,7 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.source.BundledLegadoPack
 import com.watchreader.engine.source.SourceType
 import com.watchreader.server.LanAddressResolver
 import com.watchreader.ui.bookshelf.CompactActionPill
@@ -378,6 +379,21 @@ fun SourceManagerScreen(
                             scope.launch {
                                 val cnt = sourceRepository.restoreBuiltInSources()
                                 feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "补全预置书源（${BundledLegadoPack.EXPECTED_COUNT}）",
+                        horizontalPadding = 8.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                val cnt = sourceRepository.restoreBundledLegadoSources()
+                                feedbackBanner = if (cnt > 0) {
+                                    "已补入 $cnt 个预置 Legado 书源（默认停用，可按需启用）"
+                                } else {
+                                    "预置 Legado 书源已齐全（默认停用，可按需启用）"
+                                }
                             }
                         }
                     )

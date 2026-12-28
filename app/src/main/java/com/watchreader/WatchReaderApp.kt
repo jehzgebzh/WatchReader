@@ -35,7 +35,7 @@ class WatchReaderApp : Application() {
         super.onCreate()
         database = AppDatabase.getInstance(this)
         onlineSearchEngine = OnlineSearchEngine()
-        sourceRepository = SourceRepository(database)
+        sourceRepository = SourceRepository(database, this)
         bookRepository = BookRepository(
             context = this,
             database = database,

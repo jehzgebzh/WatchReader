@@ -1,5 +1,6 @@
 package com.watchreader.data.repo
 
+import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -8,6 +9,7 @@ import com.watchreader.data.db.AppDatabase
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.db.SearchHistoryEntity
 import com.watchreader.engine.source.ArchiveOrgProvider
+import com.watchreader.engine.source.BundledLegadoPack
 import com.watchreader.engine.source.CustomWebsiteConfig
 import com.watchreader.engine.source.LegadoRuleEvaluator
 import com.watchreader.engine.source.LegadoWebConfig
@@ -24,6 +26,8 @@ import com.watchreader.engine.source.WikisourceProvider
 import com.watchreader.engine.source.ZonghengFreeProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class ImportSourceReport(
@@ -47,11 +51,18 @@ data class SourceAuditReport(
     val disabledCount: Int
 )
 
-class SourceRepository(private val database: AppDatabase) {
+class SourceRepository(
+    private val database: AppDatabase,
+    private val appContext: Context? = null
+) {
 
     private val sourceDao = database.bookSourceDao()
     private val historyDao = database.searchHistoryDao()
     private val gson = Gson()
+    private val seedMutex = Mutex()
+    private val builtInPrefs by lazy(LazyThreadSafetyMode.NONE) {
+        appContext?.getSharedPreferences("watchreader_builtin_sources", Context.MODE_PRIVATE)
+    }
 
     fun observeSources(): Flow<List<BookSourceEntity>> = sourceDao.observeAllSources()
 
@@ -73,32 +84,42 @@ class SourceRepository(private val database: AppDatabase) {
      * without touching any user-imported book sources.
      */
     suspend fun ensureDefaultPublicOpdsSeeded() = withContext(Dispatchers.IO) {
-        val existing = sourceDao.getAllSourcesSnapshot()
-        // Migrate old m.gutenberg.org URL (301 redirect) to direct www.gutenberg.org
-        val oldGutenberg = existing.firstOrNull {
-            it.type == SourceType.OPDS.name && it.baseUrl.contains("m.gutenberg.org", ignoreCase = true)
-        }
-        if (oldGutenberg != null) {
-            val newCfg = OpdsConfig(
-                catalogUrl = "https://www.gutenberg.org/ebooks/search.opds/",
-                searchUrlTemplate = "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}"
-            )
-            sourceDao.insertSource(
-                oldGutenberg.copy(
-                    name = "古腾堡工程（Project Gutenberg）",
-                    baseUrl = newCfg.catalogUrl,
-                    configJson = gson.toJson(newCfg)
+        seedMutex.withLock {
+            // The bundled 670-source pack makes the book source table several megabytes.
+            // After the one-time migration, skip the full-table read on every screen entry.
+            if (builtInPrefs?.getBoolean(BundledLegadoPack.SEED_PREF_KEY, false) == true) {
+                return@withLock
+            }
+            val existing = sourceDao.getAllSourcesSnapshot()
+            // Migrate old m.gutenberg.org URL (301 redirect) to direct www.gutenberg.org
+            val oldGutenberg = existing.firstOrNull {
+                it.type == SourceType.OPDS.name && it.baseUrl.contains("m.gutenberg.org", ignoreCase = true)
+            }
+            if (oldGutenberg != null) {
+                val newCfg = OpdsConfig(
+                    catalogUrl = "https://www.gutenberg.org/ebooks/search.opds/",
+                    searchUrlTemplate = "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}"
                 )
-            )
+                sourceDao.insertSource(
+                    oldGutenberg.copy(
+                        name = "古腾堡工程（Project Gutenberg）",
+                        baseUrl = newCfg.catalogUrl,
+                        configJson = gson.toJson(newCfg)
+                    )
+                )
+            }
+            val hasLatestBuiltIns = existing.any { it.type == SourceType.WIKISOURCE.name } &&
+                existing.any { it.type == SourceType.OPEN_LIBRARY.name } &&
+                existing.any { it.type == SourceType.SYOSETU.name } &&
+                existing.any { it.type == SourceType.ZONGHENG_FREE.name } &&
+                existing.any { it.type == SourceType.SFACG_FREE.name } &&
+                existing.any { it.baseUrl.contains("standardebooks.org", ignoreCase = true) }
+            if (!(existing.isNotEmpty() && hasLatestBuiltIns)) {
+                insertMissingBuiltInSources(forceEnable = false)
+            }
+            seedBundledLegadoSources(force = false)
+            builtInPrefs?.edit()?.putBoolean(BundledLegadoPack.SEED_PREF_KEY, true)?.apply()
         }
-        val hasLatestBuiltIns = existing.any { it.type == SourceType.WIKISOURCE.name } &&
-            existing.any { it.type == SourceType.OPEN_LIBRARY.name } &&
-            existing.any { it.type == SourceType.SYOSETU.name } &&
-            existing.any { it.type == SourceType.ZONGHENG_FREE.name } &&
-            existing.any { it.type == SourceType.SFACG_FREE.name } &&
-            existing.any { it.baseUrl.contains("standardebooks.org", ignoreCase = true) }
-        if (existing.isNotEmpty() && hasLatestBuiltIns) return@withContext
-        insertMissingBuiltInSources(forceEnable = false)
     }
 
     /**
@@ -106,6 +127,63 @@ class SourceRepository(private val database: AppDatabase) {
      */
     suspend fun restoreBuiltInSources(): Int = withContext(Dispatchers.IO) {
         insertMissingBuiltInSources(forceEnable = true)
+    }
+
+    /**
+     * Re-adds missing sources from the bundled Legado pack. Existing entries are
+     * never overwritten or re-enabled, so user choices/imports remain intact.
+     */
+    suspend fun restoreBundledLegadoSources(): Int = withContext(Dispatchers.IO) {
+        seedMutex.withLock { seedBundledLegadoSources(force = true) }
+    }
+
+    private suspend fun seedBundledLegadoSources(force: Boolean): Int {
+        val context = appContext ?: return 0
+        val prefs = builtInPrefs ?: return 0
+        if (!force && prefs.getBoolean(BundledLegadoPack.SEED_PREF_KEY, false)) return 0
+
+        val entries = context.assets.open(BundledLegadoPack.ASSET_PATH)
+            .bufferedReader(Charsets.UTF_8)
+            .use { BundledLegadoPack.parse(it) }
+        val knownUrls = sourceDao.getSourceBaseUrlsByType(SourceType.LEGADO.name).toHashSet()
+        if (prefs.getBoolean(BundledLegadoPack.LEGACY_SEED_PREF_KEY, false)) {
+            // Upgrade from the unsanitized 670-entry v1 bundle: remove only URLs that
+            // belonged to that bundle and were filtered out of the audited v2 pack.
+            val removedHashes = context.assets.open(BundledLegadoPack.REMOVED_HASHES_ASSET_PATH)
+                .bufferedReader(Charsets.US_ASCII)
+                .use { reader ->
+                    reader.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
+                }
+            if (removedHashes.isNotEmpty()) {
+                val removedIds = sourceDao.getAllSourcesSnapshot()
+                    .filter { src ->
+                        src.type == SourceType.LEGADO.name &&
+                            BundledLegadoPack.sha256(src.baseUrl) in removedHashes
+                    }
+                    .map { it.id }
+                removedIds.chunked(200).forEach { chunk -> sourceDao.deleteSourcesByIds(chunk) }
+            }
+        }
+        val missing = entries.mapNotNull { entry ->
+            if (!knownUrls.add(entry.baseUrl)) return@mapNotNull null
+            BookSourceEntity(
+                name = entry.name,
+                type = SourceType.LEGADO.name,
+                baseUrl = entry.baseUrl,
+                // Never fan out an aggregate search to hundreds of sites by surprise.
+                enabled = false,
+                hasUnsupportedJs = entry.hasUnsupportedJs,
+                configJson = entry.configJson
+            )
+        }
+        if (missing.isNotEmpty()) {
+            sourceDao.insertSources(missing)
+        }
+        prefs.edit()
+            .putBoolean(BundledLegadoPack.SEED_PREF_KEY, true)
+            .putBoolean(BundledLegadoPack.LEGACY_SEED_PREF_KEY, false)
+            .apply()
+        return missing.size
     }
 
     suspend fun setAllSourcesEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
