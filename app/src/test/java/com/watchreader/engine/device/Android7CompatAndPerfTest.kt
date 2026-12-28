@@ -1,8 +1,17 @@
 package com.watchreader.engine.device
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.repo.ChapterRescueBus
 import com.watchreader.data.repo.RescuedChapterEvent
+import com.watchreader.ui.navigation.WatchBackStackEntry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicInteger
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownPageAction
 import com.watchreader.engine.crown.CrownRawEvent
@@ -262,5 +271,76 @@ class Android7CompatAndPerfTest {
         assertEquals(7, event.chapterIndex)
         assertEquals(rescuedBody, event.content)
         assertTrue("Rescued content must be non-empty", abs(event.content.length) > 10)
+    }
+
+    /**
+     * Scoped ViewModel using the exact same Closeable-on-clear coroutine cancellation lifecycle as
+     * `ReaderViewModel`'s `viewModelScope` (with Dispatchers.Default for pure JVM execution).
+     */
+    class RescueSubscribingReaderVm : ViewModel() {
+        private val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val receivedCount = AtomicInteger(0)
+        @Volatile
+        var cleared: Boolean = false
+
+        init {
+            vmScope.launch {
+                ChapterRescueBus.events.collect {
+                    receivedCount.incrementAndGet()
+                }
+            }
+        }
+
+        override fun onCleared() {
+            cleared = true
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun android7LowSpec_chapterRescueBusSubscriptionNeverLeaksAfterReaderPop() = runBlocking {
+        val android7LowRam = WatchPerfProfile.resolveProfile(sdkInt = 24, isLowRamDevice = true, totalMemMb = 512L)
+        WatchPerfProfile.overrideForTest(android7LowRam)
+        assertEquals(0, ChapterRescueBus.activeSubscriberCount)
+
+        // Repeat 20 open-Reader -> push-WebBrowser -> capture-rescue -> pop-Reader cycles
+        for (cycle in 1..20) {
+            val readerEntry = WatchBackStackEntry(id = cycle.toLong(), route = "reader/$cycle")
+            val vm = ViewModelProvider(readerEntry)[RescueSubscribingReaderVm::class.java]
+
+            // Wait briefly for collector coroutine to attach
+            withTimeout(1_000L) {
+                while (ChapterRescueBus.activeSubscriberCount < 1) delay(2L)
+            }
+            assertEquals(1, ChapterRescueBus.activeSubscriberCount)
+
+            // Simulate pushing WebBrowser on top (Reader stays on back stack and receives rescued text!)
+            val browserEntry = WatchBackStackEntry(id = 1000L + cycle, route = "browser/$cycle")
+            ChapterRescueBus.publish(bookId = cycle.toLong(), chapterIndex = 0, content = "正文-$cycle")
+            withTimeout(1_000L) {
+                while (vm.receivedCount.get() < 1) delay(2L)
+            }
+            assertEquals(1, vm.receivedCount.get())
+
+            // Pop browser, then pop Reader -> dispose() clears ViewModelStore and cancels subscription!
+            browserEntry.dispose()
+            readerEntry.dispose()
+            assertTrue("Reader ViewModel must be cleared on pop", vm.cleared)
+
+            withTimeout(1_000L) {
+                while (ChapterRescueBus.activeSubscriberCount > 0) delay(2L)
+            }
+            assertEquals(
+                "Zero ChapterRescueBus subscribers may remain after Reader pop (cycle=$cycle)",
+                0,
+                ChapterRescueBus.activeSubscriberCount
+            )
+
+            // Publishing after pop must NOT wake or increment the disposed ViewModel
+            ChapterRescueBus.publish(bookId = cycle.toLong(), chapterIndex = 0, content = "after-pop-$cycle")
+            delay(10L)
+            assertEquals(1, vm.receivedCount.get())
+        }
+        assertEquals(0, ChapterRescueBus.activeSubscriberCount)
     }
 }

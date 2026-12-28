@@ -19,6 +19,7 @@ import com.watchreader.engine.source.OnlineSearchEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,8 +40,14 @@ data class RescuedChapterEvent(
  * immediately refreshes an active ReaderViewModel on the back stack with zero flicker or double-load.
  */
 object ChapterRescueBus {
-    private val _events = MutableSharedFlow<RescuedChapterEvent>(extraBufferCapacity = 8)
+    private val _events = MutableSharedFlow<RescuedChapterEvent>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val events: SharedFlow<RescuedChapterEvent> = _events.asSharedFlow()
+
+    internal val activeSubscriberCount: Int
+        get() = _events.subscriptionCount.value
 
     fun publish(bookId: Long, chapterIndex: Int, content: String) {
         _events.tryEmit(RescuedChapterEvent(bookId, chapterIndex, content))
