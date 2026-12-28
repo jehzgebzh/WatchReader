@@ -236,4 +236,136 @@ class ChapterEmptyRescueAndChangelogTest {
         assertEquals("All 6 distinct books from 6 fast sources must be preserved under throttling", 6, events.last().results.size)
         assertTrue("Throttling should coalesce rapid bursts into fewer UI emissions than total callbacks", events.size <= 7)
     }
+
+    @Test
+    fun forceExtract_neverReturnsOtherNovelsRecommendationsOrHijackedPages() = runBlocking {
+        // 1. Page with empty JS chapter body + long other-novel recommendation sidebar + site disclaimer
+        //    MUST return empty string instead of polluting reader with another novel's blurb!
+        val emptyWithRecommendHtml = """
+            <html><head><title>诡秘之主 - 第1章 绯红</title></head><body>
+              <div id="chaptercontent"></div>
+              <div class="recommend">
+                <h3>猜你喜欢 / 热门推荐</h3>
+                <p>《斗破苍穹》：这里是属于斗气的世界，没有花俏艳丽的魔法，有的仅仅是繁衍到巅峰的斗气！三十年河东，三十年河西，莫欺少年穷！</p>
+              </div>
+              <div class="copyright">本站所有小说均来自互联网，版权归原作者所有，如有侵权请联系删除。</div>
+            </body></html>
+        """.trimIndent()
+        val shouldBeBlank = WebBookExtractor.extractDeepChapterContent(
+            emptyWithRecommendHtml,
+            "https://novel.test/book/1/ch1.html",
+            aggressive = true
+        )
+        assertEquals("Must NOT leak other novel's recommendation blurb when real chapter body is empty", "", shouldBeBlank)
+
+        // 2. Page containing BOTH real chapter body AND sibling .tuijian recommendation block
+        //    MUST extract ONLY the original novel prose with zero recommendation contamination!
+        val mixedHtml = """
+            <html><head><title>诡秘之主 第1章 绯红</title></head><body>
+              <div class="content">
+                <div id="BookText">
+                  <p>痛！好痛！头好痛！光怪陆离满是低语的梦境迅速支离破碎，熟睡中的周明瑞只觉大脑仿佛被一根粗大的铁棒狠狠抽了一下。</p>
+                  <p>迷迷糊糊间，他想要翻身，想要捂住脑袋，却发现身体完全不听使唤。</p>
+                </div>
+                <div class="tuijian">
+                  <p>同类推荐：《凡人修仙传》一个普通山村穷小子偶然跨入江湖小门派，成了一名记名弟子。</p>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val cleanOriginal = WebBookExtractor.extractDeepChapterContent(
+            mixedHtml,
+            "https://novel.test/book/1/ch1.html",
+            aggressive = true
+        )
+        assertTrue("Must contain original novel prose", cleanOriginal.contains("周明瑞"))
+        assertFalse("Must strip sibling recommendation of other novel", cleanOriginal.contains("凡人修仙传"))
+
+        // 3. End-to-end live HTTP check: wrong-novel page, homepage redirect, and JSON recommend blurb MUST all be rejected!
+        val srv = MockRescueServer().also {
+            it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            server = it
+        }
+        val base = "http://127.0.0.1:${srv.listeningPort}"
+        srv.handler = { session ->
+            when (session.uri) {
+                "/book/1/wrong.html" -> {
+                    val html = """
+                        <html><head><title>霸道总裁爱上我 第88章 婚礼现场 - 某小说网</title></head><body>
+                          <div id="BookText"><p>这是一本完全无关的小说正文内容，不应该被误抓成诡秘之主。</p></div>
+                        </body></html>
+                    """.trimIndent()
+                    NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/html; charset=utf-8", html)
+                }
+                "/book/1/to-home.html" -> {
+                    val resp = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.REDIRECT, NanoHTTPD.MIME_PLAINTEXT, "")
+                    resp.addHeader("Location", "$base/")
+                    resp
+                }
+                "/" -> {
+                    val html = """
+                        <html><head><title>某小说网首页</title></head><body>
+                          <article><p>首页站长强推：《另一本书》这是一段首页推荐长文简介内容，绝非目标章节。</p></article>
+                        </body></html>
+                    """.trimIndent()
+                    NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/html; charset=utf-8", html)
+                }
+                "/api/ch-err.json" -> {
+                    val json = """
+                        {"code":404,"msg":"章节不存在","recommend":[{"bookName":"他书","intro":"这是推荐接口返回的另一本小说的超长简介内容，绝对不能当正文！"}]}
+                    """.trimIndent()
+                    NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "application/json; charset=utf-8", json)
+                }
+                else -> NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "404")
+            }
+        }
+
+        val src = BookSourceEntity(
+            id = 899L,
+            name = "串书测试源",
+            type = SourceType.LEGADO.name,
+            baseUrl = base,
+            configJson = """{"bookSourceName":"串书测试源","bookSourceUrl":"$base"}"""
+        )
+        val provider = LegadoSourceProvider()
+
+        val wrongBookErr = runCatching {
+            provider.forceFetchChapterContent(
+                source = src,
+                chapterUrl = "$base/book/1/wrong.html",
+                expectedBookTitle = "诡秘之主",
+                expectedChapterTitle = "第1章 绯红"
+            )
+        }.exceptionOrNull()
+        assertTrue(
+            "Wrong-book page must be rejected with clear mismatch reason, got: ${wrongBookErr?.message}",
+            wrongBookErr != null && wrongBookErr.message.orEmpty().contains("不符")
+        )
+
+        val homeRedirectErr = runCatching {
+            provider.forceFetchChapterContent(
+                source = src,
+                chapterUrl = "$base/book/1/to-home.html",
+                expectedBookTitle = "诡秘之主",
+                expectedChapterTitle = "第1章 绯红"
+            )
+        }.exceptionOrNull()
+        assertTrue(
+            "Homepage redirect must be rejected instead of scraping homepage, got: ${homeRedirectErr?.message}",
+            homeRedirectErr != null && homeRedirectErr.message.orEmpty().contains("首页")
+        )
+
+        val jsonRecommendErr = runCatching {
+            provider.forceFetchChapterContent(
+                source = src,
+                chapterUrl = "$base/api/ch-err.json",
+                expectedBookTitle = "诡秘之主",
+                expectedChapterTitle = "第1章 绯红"
+            )
+        }.exceptionOrNull()
+        assertTrue(
+            "JSON recommend/intro payload must be rejected, got: ${jsonRecommendErr?.message}",
+            jsonRecommendErr != null && jsonRecommendErr.message.orEmpty().contains("非正文")
+        )
+    }
 }

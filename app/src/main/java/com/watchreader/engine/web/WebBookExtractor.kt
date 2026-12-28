@@ -378,7 +378,7 @@ object WebBookExtractor {
         RegexOption.IGNORE_CASE
     )
     private val SCRIPT_CONTENT_ASSIGN_REGEX = Regex(
-        """(?:["']?(?:chapter_?content|book_?content|content|chapterText|txt|articleBody|body)["']?\s*[:=]\s*)(["'])((?:\\.|(?!\1)[\s\S]){20,}?)\1""",
+        """(?:["']?(?:chapter_?content|book_?content|chapterText|articleBody|content|txt)["']?\s*[:=]\s*)(["'])((?:\\.|(?!\1)[\s\S]){20,}?)\1""",
         RegexOption.IGNORE_CASE
     )
     private val UNICODE_ESCAPE_REGEX = Regex("""\\u([0-9a-fA-F]{4})""")
@@ -390,6 +390,199 @@ object WebBookExtractor {
     private val HTML_CLOSE_LI_REGEX = Regex("""</li>""", RegexOption.IGNORE_CASE)
     private val TITLE_SEP_REGEX = Regex("""\s*[-_|—·]\s*""")
     private val UNSAFE_FILE_CHARS_REGEX = Regex("""[<>:"/\\|?*\u0000-\u001F]""")
+    private val NON_WORD_NORM_REGEX = Regex("""[^\p{L}\p{N}\u4E00-\u9FFF]+""")
+    private val CHAPTER_NUM_EXTRACT_REGEX = Regex("""第\s*([0-9零一二两三四五六七八九十百千万]+)\s*[章回节卷话]""")
+
+    /**
+     * Containers that hold navigation, ads, comments, site disclaimers, or OTHER novels'
+     * recommendations ("猜你喜欢 / 热门推荐 / 相关小说") — MUST be stripped so force-extraction
+     * NEVER pulls another novel's blurb or site chrome instead of the original novel chapter!
+     */
+    private const val NON_CHAPTER_NOISE_SELECTORS =
+        "script, style, noscript, iframe, form, button, input, select, svg, canvas, " +
+            "header, footer, nav, aside, .header, .footer, .topbar, .bottom, .menu, .nav, " +
+            ".ads, .ad, .advertisement, .comment, .comments, .review, .pinglun, " +
+            ".sidebar, .breadcrumb, .pagination, .pagenav, .pagenav1, .chapter-nav, " +
+            ".bottem, .bottem1, .bottem2, .page_chapter, .share-bottom, " +
+            ".recommend, .tuijian, .related, .similar, .hot, .hotbook, .rank, .ranking, " +
+            ".top-books, .like, .guess, .booklist, .book-list, .other-books, .author-other, " +
+            ".chapter-list, .listmain, .latest, .update-list, .copyright, .disclaimer, " +
+            ".statement, .notice, .announce, .read-tip, .tips, .report, " +
+            ".book-info, .bookinfo, .intro, .summary, " +
+            "[id*=recommend], [id*=tuijian], [id*=related], [id*=rank], [id*=hotbook], " +
+            "[id*=guess], [id*=comment], [id*=pinglun], [id*=footer], [id*=copyright], " +
+            "[class*=recommend], [class*=tuijian], [class*=related], [class*=rank], " +
+            "[class*=hotbook], [class*=guess], [class*=like-book], [class*=booklist], " +
+            "[class*=comment], [class*=pinglun], [class*=copyright], [class*=disclaimer], " +
+            "table.ws-header, .ws-header, .ws-noexport, .noprint, .mw-editsection, " +
+            ".navbox, .licenseContainer, .catlinks, sup.reference, .toc, .grb-bar"
+
+    private val ERROR_PAGE_TITLE_SIGNATURES = listOf(
+        "404", "403", "500", "502", "503", "not found", "error", "页面不存在", "找不到页面",
+        "章节不存在", "书籍不存在", "资源不存在", "内容不存在", "已被删除", "已下架",
+        "站点维护", "系统维护", "访问出错", "参数错误", "请先登录", "用户登录"
+    )
+
+    private val BOILERPLATE_LINE_SIGNATURES = listOf(
+        "本站所有小说", "版权归原作者", "免责声明", "如有侵权请联系", "热门推荐", "猜你喜欢",
+        "同类推荐", "相关推荐", "大家都在看", "最新更新列表", "热门排行榜", "点击这里跳转",
+        "请开启javascript", "请开启 javascript", "正在加载章节", "页面加载中", "章节报错",
+        "加入书架", "投推荐票", "手机阅读请访问", "all rights reserved"
+    )
+
+    data class ChapterRelevanceResult(
+        val isValid: Boolean,
+        val rejectReason: String = ""
+    )
+
+    /**
+     * Verifies that a fetched chapter webpage genuinely belongs to the original novel/chapter
+     * rather than a hijacked redirect, site homepage, 404 error page, or a different novel.
+     */
+    fun verifyPageMatchesOriginalBook(
+        requestedUrl: String,
+        finalUrl: String,
+        html: String,
+        expectedBookTitle: String = "",
+        expectedChapterTitle: String = ""
+    ): ChapterRelevanceResult {
+        val reqUri = runCatching { URI(requestedUrl) }.getOrNull()
+        val finUri = runCatching { URI(finalUrl.ifBlank { requestedUrl }) }.getOrNull()
+
+        // 1. Detect cross-domain hijack (ignoring same-root subdomain shifts like www. <-> m.)
+        if (reqUri != null && finUri != null) {
+            val reqRoot = rootDomain(reqUri.host.orEmpty())
+            val finRoot = rootDomain(finUri.host.orEmpty())
+            if (reqRoot.isNotBlank() && finRoot.isNotBlank() && !reqRoot.equals(finRoot, ignoreCase = true)) {
+                return ChapterRelevanceResult(
+                    isValid = false,
+                    rejectReason = "章节链接跳转至无关域名（$finRoot ≠ $reqRoot，非原书源站点），已拦截防误抓，请点「网页直看」或「在线换源」"
+                )
+            }
+            // 2. Detect deep chapter URL redirected back to homepage / error / search / login
+            val reqPath = reqUri.path.orEmpty().trimEnd('/')
+            val finPath = finUri.path.orEmpty().trimEnd('/').lowercase()
+            val reqWasDeep = reqPath.count { it == '/' } >= 1 && reqPath.length >= 4
+            val finIsHomepageOrError = finPath.isEmpty() ||
+                finPath == "/index.html" || finPath == "/index.htm" || finPath == "/index.php" ||
+                finPath == "/home" || finPath == "/404" || finPath == "/404.html" ||
+                finPath == "/error" || finPath == "/error.html"
+            if (reqWasDeep && finIsHomepageOrError) {
+                return ChapterRelevanceResult(
+                    isValid = false,
+                    rejectReason = "该章节链接已跳转回网站首页或错误页（非原小说正文），请点「网页直看」核对或「在线换源」"
+                )
+            }
+        }
+
+        val doc = runCatching { Jsoup.parse(html, finalUrl.ifBlank { requestedUrl }) }.getOrNull()
+            ?: return ChapterRelevanceResult(true)
+        val rawPageTitle = doc.title().trim()
+        val h1Text = doc.selectFirst("h1")?.text()?.trim().orEmpty()
+        val combinedHeading = "$rawPageTitle $h1Text".trim()
+        val combinedLower = combinedHeading.lowercase()
+
+        // 3. Reject obvious 404 / deleted / error pages
+        if (combinedHeading.isNotBlank() && ERROR_PAGE_TITLE_SIGNATURES.any { combinedLower.contains(it) }) {
+            return ChapterRelevanceResult(
+                isValid = false,
+                rejectReason = "目标网页为异常提示页（${rawPageTitle.take(28)}），无原小说正文，请点「在线换源」"
+            )
+        }
+
+        // 4. Reject pages whose title/H1 affirmatively names a DIFFERENT novel/book
+        val normExpectedBook = normalizeIdentityText(expectedBookTitle)
+        val normExpectedChapter = normalizeIdentityText(expectedChapterTitle)
+        val normPageHeading = normalizeIdentityText(combinedHeading)
+
+        if (normExpectedBook.length >= 2 && normPageHeading.length >= 4) {
+            val matchesBook = hasIdentityOverlap(normExpectedBook, normPageHeading)
+            val matchesChapter = normExpectedChapter.length >= 2 &&
+                hasIdentityOverlap(normExpectedChapter, normPageHeading)
+            val expectedNum = CHAPTER_NUM_EXTRACT_REGEX.find(expectedChapterTitle)?.groupValues?.getOrNull(1).orEmpty()
+            val pageNum = CHAPTER_NUM_EXTRACT_REGEX.find(combinedHeading)?.groupValues?.getOrNull(1).orEmpty()
+            val matchesChapterNum = expectedNum.isNotEmpty() && expectedNum == pageNum
+
+            if (!matchesBook && !matchesChapter && !matchesChapterNum) {
+                // Only reject when the page heading affirmatively looks like a specific book/site title
+                // (not a generic placeholder like "阅读页" or "在线阅读" or empty heading)
+                val looksGeneric = combinedHeading.length <= 6 ||
+                    combinedLower.contains("阅读") && combinedHeading.length <= 10 ||
+                    combinedLower.contains("chapter") && pageNum.isEmpty()
+                if (!looksGeneric) {
+                    val displayPageTitle = (h1Text.ifBlank { rawPageTitle }).take(26)
+                    return ChapterRelevanceResult(
+                        isValid = false,
+                        rejectReason = "抓取网页「$displayPageTitle」与原书《$expectedBookTitle》不符（疑似跳转到其他小说或推荐页），已阻止误抓；请点「网页直看」核对或「在线换源」"
+                    )
+                }
+            }
+        }
+        return ChapterRelevanceResult(true)
+    }
+
+    private fun rootDomain(host: String): String {
+        val parts = host.lowercase().trim().split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return parts.joinToString(".")
+        val lastTwo = parts.takeLast(2).joinToString(".")
+        // Handle compound TLDs like .com.cn / .co.uk / .org.cn
+        val compoundSecond = parts[parts.size - 2]
+        return if (compoundSecond in setOf("com", "net", "org", "co", "gov", "edu") && parts.size >= 3) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            lastTwo
+        }
+    }
+
+    private fun normalizeIdentityText(raw: String): String {
+        return NON_WORD_NORM_REGEX.replace(raw.trim().lowercase(), "")
+    }
+
+    private fun hasIdentityOverlap(expectedNorm: String, pageNorm: String): Boolean {
+        if (expectedNorm.length < 2 || pageNorm.isEmpty()) return false
+        if (pageNorm.contains(expectedNorm)) return true
+        // Strip leading "第X章" prefix when comparing chapter title stem
+        val stripped = expectedNorm.replace(Regex("""^第[0-9零一二两三四五六七八九十百千万]+[章回节卷话]"""), "")
+        val probe = if (stripped.length >= 2) stripped else expectedNorm
+        if (probe.length >= 2 && pageNorm.contains(probe)) return true
+        // Check any 2-char bigram match for long book titles (handles minor subtitle / 简繁 diffs)
+        val n = probe.length
+        if (n >= 3) {
+            var hits = 0
+            val totalBigrams = n - 1
+            for (i in 0 until totalBigrams) {
+                if (pageNorm.contains(probe.substring(i, i + 2))) hits++
+            }
+            if (hits >= 2 || (totalBigrams <= 3 && hits >= 1)) return true
+        }
+        return false
+    }
+
+    /**
+     * Checks whether extracted text looks like site boilerplate / navigation / book-list junk
+     * rather than genuine novel chapter prose.
+     */
+    internal fun isLikelyNonChapterJunk(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return true
+        val lower = clean.lowercase()
+        val lines = clean.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.isEmpty()) return true
+
+        val boilerplateLines = lines.count { line ->
+            val l = line.lowercase()
+            BOILERPLATE_LINE_SIGNATURES.any { sig -> l.contains(sig) } || isNavNoise(line)
+        }
+        if (boilerplateLines * 2 >= lines.size && clean.length < 400) return true
+        if (BOILERPLATE_LINE_SIGNATURES.count { lower.contains(it) } >= 3 && clean.length < 500) return true
+
+        // Pure list of recommended book titles / chapter links (many short lines with almost no prose punctuation)
+        if (lines.size >= 6) {
+            val shortLinkLikeLines = lines.count { it.length <= 22 && !it.any { ch -> ch in "。！？，；”" } }
+            if (shortLinkLikeLines.toDouble() / lines.size.toDouble() >= 0.78) return true
+        }
+        return false
+    }
 
     /**
      * Detects `<meta http-equiv="refresh">` or simple inline JS redirects (`location.href = '...'`)
@@ -434,11 +627,13 @@ object WebBookExtractor {
     }
 
     /**
-     * Multi-tier deep chapter extractor designed to rescue book sources whose rules return blank:
-     * 1. Mainstream readability density extraction (expanded novel-site selectors)
-     * 2. Short-chapter / `<pre>` / `<textarea>` / `<noscript>` / `[data-content]` rescue
-     * 3. Embedded JSON-LD (`articleBody`), `__NEXT_DATA__`, and `<script>` JS string variables (with `\uXXXX` decode)
-     * 4. When [aggressive] is true (user tapped "强制深度读取"): full clean visible page text rescue
+     * Multi-tier deep chapter extractor designed to rescue book sources whose rules return blank
+     * WITHOUT contaminating the reader with other novels' recommendations, site footers, or 404 junk:
+     * 1. Mainstream readability density extraction (tightest chapter prose container, zero raw-body dump)
+     * 2. Embedded JSON-LD (`articleBody`), `__NEXT_DATA__`, and `<script>` chapter variables (prose-validated)
+     * 3. Explicit chapter container / short-chapter `<p>` / `<pre>` rescue (prologues, poems, author notes)
+     * 4. When [aggressive] is true: clean paragraph/block prose extraction after stripping ALL
+     *    recommendation/rank/nav/comment/copyright containers & rejecting boilerplate/link lists.
      */
     fun extractDeepChapterContent(
         html: String,
@@ -448,31 +643,34 @@ object WebBookExtractor {
         if (html.isBlank()) return ""
         val rawDoc = runCatching { Jsoup.parse(html, pageUrl) }.getOrNull() ?: return ""
 
-        // Tier 1: Standard readability extraction
+        // Tier 1: Strict readability extraction (strips all recommend/sidebar/nav/comment noise & picks tightest container)
         val standard = extractMainReadableText(rawDoc.clone())
-        if (standard.length >= 25) return standard
+        if (standard.length >= 25 && !isLikelyNonChapterJunk(standard)) return standard
 
         // Tier 2: Embedded JSON-LD / __NEXT_DATA__ / inline <script> chapter string variables
         val fromScript = extractFromEmbeddedScriptsOrDataAttrs(rawDoc)
-        if (fromScript.length >= 16) return fromScript
+        if (fromScript.length >= 16 && !isLikelyNonChapterJunk(fromScript)) return fromScript
 
-        // Tier 3: Short-chapter / <noscript> / <pre> / <textarea> rescue (prologues, poems, author notes)
+        // Tier 3: Short-chapter / explicit chapter container / <pre> rescue (prologues, poems, author notes)
         val fromShort = extractShortOrFallbackBlocks(rawDoc.clone())
-        if (fromShort.length >= 8) return fromShort
-        if (standard.isNotBlank()) return standard
+        if (fromShort.length >= 8 && !isLikelyNonChapterJunk(fromShort)) return fromShort
+        if (standard.isNotBlank() && !isLikelyNonChapterJunk(standard)) return standard
 
-        // Tier 4 (User explicitly requested force-read): clean visible text from body
+        // Tier 4 (User explicitly requested force-read): clean prose blocks after stripping ALL noise & link lists
         if (aggressive) {
             val bodyDoc = rawDoc.clone()
-            bodyDoc.select(
-                "script, style, svg, canvas, nav, header, footer, aside, button, input, select, " +
-                    ".ads, .ad, .advertisement, .breadcrumb, .pagination, .pagenav"
-            ).remove()
+            bodyDoc.select(NON_CHAPTER_NOISE_SELECTORS).remove()
+            // Also drop ul/ol/dl link menus so other novels' titles/recommendations are never dumped
+            bodyDoc.select("ul, ol, dl").forEach { listEl ->
+                val txtLen = listEl.text().trim().length.coerceAtLeast(1)
+                val linkLen = listEl.select("a").sumOf { it.text().trim().length }
+                if (linkLen.toDouble() / txtLen.toDouble() >= 0.35) {
+                    listEl.remove()
+                }
+            }
             val body = bodyDoc.body() ?: return ""
             val forced = elementToCleanParagraphs(body)
-            if (forced.isNotBlank()) return forced
-            val rawVisible = body.text().replace("\u00A0", " ").trim()
-            if (rawVisible.isNotBlank()) return rawVisible
+            if (forced.length >= 8 && !isLikelyNonChapterJunk(forced)) return forced
         }
         return ""
     }
@@ -517,24 +715,33 @@ object WebBookExtractor {
     }
 
     private fun extractShortOrFallbackBlocks(doc: Document): String {
-        doc.select("script, style, iframe, form, button, input, select, svg, canvas, header, footer, nav, aside").remove()
+        doc.select(NON_CHAPTER_NOISE_SELECTORS).remove()
         val selectors = listOf(
-            "#content", ".content", "#chaptercontent", ".chapter-content", "#BookText", "#booktxt",
-            "#txtContent", "#nr", "#nr1", "#chapter_content", ".read-content", ".book-content",
+            "#chaptercontent", ".chapter-content", "#BookText", "#booktxt", "#txtContent",
+            "#nr", "#nr1", "#chapter_content", ".read-content", ".book-content",
             ".txtnav", ".showtxt", ".yd_text2", ".content_read", "#htmlContent", "#articlecontent",
-            "article", "main", "pre"
+            "#content", ".content", "article", "main", "pre"
         )
         for (sel in selectors) {
             for (el in doc.select(sel)) {
+                val txtLen = el.text().trim().length
+                if (txtLen < 8) continue
+                val linkLen = el.select("a").sumOf { it.text().trim().length }
+                if (linkLen.toDouble() / txtLen.toDouble() > 0.35) continue
                 val cleaned = elementToCleanParagraphs(el)
-                if (cleaned.length >= 8) return cleaned
+                if (cleaned.length >= 8 && !isLikelyNonChapterJunk(cleaned)) return cleaned
             }
         }
         val paragraphs = doc.select("p")
+            .filter { p ->
+                val t = p.text().trim()
+                val aLen = p.select("a").sumOf { it.text().trim().length }
+                t.length >= 6 && aLen.toDouble() / t.length.toDouble() < 0.35 && !isNavNoise(t)
+            }
             .map { it.text().replace("\u00A0", " ").trim() }
-            .filter { it.length >= 4 && !isNavNoise(it) }
         if (paragraphs.isNotEmpty()) {
-            return paragraphs.joinToString("\n\n")
+            val joined = paragraphs.joinToString("\n\n")
+            if (!isLikelyNonChapterJunk(joined)) return joined
         }
         return ""
     }
@@ -585,22 +792,15 @@ object WebBookExtractor {
     }
 
     internal fun extractMainReadableText(doc: Document): String {
-        doc.select(
-            "script, style, noscript, iframe, form, button, input, select, svg, canvas, " +
-                "header, footer, nav, aside, .ads, .ad, .advertisement, .comment, .comments, " +
-                ".sidebar, .breadcrumb, .pagination, .pagenav, .pagenav1, .share-bottom, " +
-                "table.ws-header, .ws-header, .ws-noexport, .noprint, .mw-editsection, " +
-                ".navbox, .licenseContainer, .catlinks, sup.reference, .toc, .grb-bar"
-        ).remove()
+        doc.select(NON_CHAPTER_NOISE_SELECTORS).remove()
 
-        // Priority selectors used by mainstream article & novel sites
+        // Priority selectors ordered from most specific novel-chapter IDs to general article wrappers
         val prioritySelectors = listOf(
-            ".newstext", "#content", ".content", "#chaptercontent", ".chapter-content",
-            "#BookText", "#booktxt", "#txtContent", "#nr", "#nr1", "#chapter_content",
-            ".txtnav", ".read-section", ".showtxt", ".yd_text2", ".content_read",
-            "#htmlContent", "#articlecontent", ".article-content",
-            ".read-content", ".book-content", ".mw-parser-output", "article", "main",
-            ".post-content", ".entry-content", "pre"
+            "#chaptercontent", ".chapter-content", "#BookText", "#booktxt", "#txtContent",
+            "#nr", "#nr1", "#chapter_content", ".txtnav", ".read-section", ".showtxt",
+            ".yd_text2", ".content_read", "#htmlContent", "#articlecontent", ".article-content",
+            ".read-content", ".book-content", ".newstext", "#content", ".content",
+            ".mw-parser-output", "article", "main", ".post-content", ".entry-content", "pre"
         )
         var bestElement: Element? = null
         var bestScore = 0.0
@@ -626,20 +826,52 @@ object WebBookExtractor {
             }
         }
 
-        val target = bestElement ?: doc.body() ?: return ""
-        return elementToCleanParagraphs(target)
+        // NEVER fall back to raw doc.body() when no genuine readable container passed scoring!
+        val chosen = bestElement ?: return ""
+        val tightest = refineToTightestProseContainer(chosen)
+        val extracted = elementToCleanParagraphs(tightest)
+        return if (isLikelyNonChapterJunk(extracted)) "" else extracted
+    }
+
+    /**
+     * If an outer layout wrapper (e.g. `<div class="content">`) beat a nested chapter box
+     * (`<div id="BookText">`) simply by wrapping extra sibling headers/blurbs, descend to the
+     * tightest descendant container that still holds >= 68% of the prose length with lower link noise.
+     */
+    private fun refineToTightestProseContainer(root: Element): Element {
+        var current = root
+        repeat(4) {
+            val curLen = current.text().trim().length.coerceAtLeast(1)
+            val betterChild = current.children()
+                .filter { it.tagName() in setOf("div", "article", "section", "main", "pre") }
+                .firstOrNull { child ->
+                    val childLen = child.text().trim().length
+                    val childScore = scoreTextContainer(child)
+                    childLen >= (curLen * 0.68).toInt() && childScore >= 80.0
+                }
+            if (betterChild != null) {
+                current = betterChild
+            } else {
+                return current
+            }
+        }
+        return current
     }
 
     private fun scoreTextContainer(el: Element): Double {
-        val textLen = el.text().trim().length
+        val text = el.text().trim()
+        val textLen = text.length
         if (textLen < 40) return 0.0
         val linkTextLen = el.select("a").sumOf { it.text().trim().length }
         val linkRatio = linkTextLen.toDouble() / textLen.toDouble()
-        if (linkRatio > 0.55) return 0.0
+        if (linkRatio > 0.38) return 0.0
 
         val pCount = el.select("p, br").size
-        val punctuationBonus = el.text().count { it in "。，！？；：,.!?;:" } * 4.0
-        return (textLen * (1.0 - linkRatio)) + (pCount * 15.0) + punctuationBonus
+        val punctuationBonus = text.count { it in "。，！？；：,.!?;:" } * 4.0
+        // Penalize containers packed with <li> items (usually book/recommendation lists, not chapters)
+        val liCount = el.select("li").size
+        val liPenalty = if (liCount >= 4 && pCount < liCount) liCount * 35.0 else 0.0
+        return ((textLen * (1.0 - linkRatio)) + (pCount * 15.0) + punctuationBonus - liPenalty).coerceAtLeast(0.0)
     }
 
     private fun elementToCleanParagraphs(el: Element): String {

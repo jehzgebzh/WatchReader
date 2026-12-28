@@ -473,9 +473,14 @@ class BookRepository(
             }
             val source = sourceRepository.getSourceById(book.sourceId)
                 ?: throw IllegalStateException("书源已删除，请尝试「网页直看」或「在线换源」")
-            val content = onlineSearchEngine.forceFetchChapterContent(source, chapter.href)
+            val content = onlineSearchEngine.forceFetchChapterContent(
+                source = source,
+                chapterUrl = chapter.href,
+                expectedBookTitle = book.title,
+                expectedChapterTitle = chapter.title
+            )
             if (content.isBlank()) {
-                throw IllegalStateException("静态页面未检测到正文（可能为 JS 动态渲染），请点「网页直看 / JS 抓取」")
+                throw IllegalStateException("静态页面未检测到原小说正文（已过滤非正文与推荐内容；可能为 JS 动态渲染），请点「网页直看 / JS 抓取」")
             }
             saveManualOnlineChapterContent(book.id, chapter.chapterIndex, content)
             content

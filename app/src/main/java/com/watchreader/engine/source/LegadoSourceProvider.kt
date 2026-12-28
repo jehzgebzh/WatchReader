@@ -717,12 +717,14 @@ class LegadoSourceProvider : OnlineBookProvider {
     /**
      * Aggressive user-requested force-read mode ("我就要看这个"):
      * Fetches the chapter page directly (retrying plain GET if POST returned blank), follows HTML/JS
-     * redirects, and extracts readable text using deep aggressive heuristics without being blocked
-     * by broken book-source CSS/XPath/JS rules.
+     * redirects, verifies the destination page genuinely belongs to the original novel/chapter (blocking
+     * hijacked redirects, 404/homepage dumps, and other-novel recommendation blurbs), and extracts clean prose.
      */
     suspend fun forceFetchChapterContent(
         source: BookSourceEntity,
-        chapterUrl: String
+        chapterUrl: String,
+        expectedBookTitle: String = "",
+        expectedChapterTitle: String = ""
     ): String {
         val rawRoot = parseConfigObject(source.configJson)
         val root = rawRoot?.let { normalizeLegadoConfig(it) }
@@ -739,6 +741,7 @@ class LegadoSourceProvider : OnlineBookProvider {
         )
         // If chapterUrl used POST options and returned empty/error, retry plain GET on clean URL
         val (plainUrl, optObj) = LegadoRuleEvaluator.splitUrlAndOptions(chapterUrl)
+        val requestedHttpUrl = LegadoRuleEvaluator.resolveUrl(baseUrl, plainUrl)
         if ((resp.code !in 200..299 || resp.bodyText.isBlank()) && optObj != null && plainUrl.isNotBlank()) {
             resp = fetchWithHtmlRedirectFollow(
                 sourceId = source.id,
@@ -755,23 +758,39 @@ class LegadoSourceProvider : OnlineBookProvider {
             throw IllegalStateException("章节网页请求失败 HTTP ${resp.code}，请尝试「网页直看」")
         }
 
-        // If response is JSON, extract the longest meaningful text field recursively
+        // If response is JSON, extract ONLY legitimate chapter-body fields (never intro/recommend/other-book blurbs!)
         val json = LegadoRuleEvaluator.tryParseJson(resp.bodyText)
         if (json != null) {
-            val longestJsonText = findLongestJsonText(json)
-            if (longestJsonText.isNotBlank()) {
-                val formatted = if (longestJsonText.contains('<') && longestJsonText.contains('>')) {
-                    htmlFragmentToParagraphs(longestJsonText)
+            val chapterJsonText = findChapterTextInJson(json)
+            if (chapterJsonText.isNotBlank()) {
+                val formatted = if (chapterJsonText.contains('<') && chapterJsonText.contains('>')) {
+                    htmlFragmentToParagraphs(chapterJsonText)
                 } else {
-                    longestJsonText
+                    chapterJsonText
                 }
-                return cleanChapterText(formatted)
+                val cleaned = cleanChapterText(formatted)
+                if (cleaned.isNotBlank() && !WebBookExtractor.isLikelyNonChapterJunk(cleaned)) {
+                    return cleaned
+                }
             }
+            throw IllegalStateException("接口返回中未找到原小说章节正文（已拦截推荐/简介等非正文数据），请点「网页直看」或「在线换源」")
+        }
+
+        val finalHttpUrl = resp.finalUrl.ifBlank { requestedHttpUrl }
+        val relevance = WebBookExtractor.verifyPageMatchesOriginalBook(
+            requestedUrl = requestedHttpUrl,
+            finalUrl = finalHttpUrl,
+            html = resp.bodyText,
+            expectedBookTitle = expectedBookTitle,
+            expectedChapterTitle = expectedChapterTitle
+        )
+        if (!relevance.isValid) {
+            throw IllegalStateException(relevance.rejectReason)
         }
 
         val rescued = WebBookExtractor.extractDeepChapterContent(
             html = resp.bodyText,
-            pageUrl = resp.finalUrl.ifBlank { plainUrl },
+            pageUrl = finalHttpUrl,
             aggressive = true
         )
         return cleanChapterText(rescued)
@@ -799,22 +818,39 @@ class LegadoSourceProvider : OnlineBookProvider {
         return lastResp
     }
 
-    private fun findLongestJsonText(el: com.google.gson.JsonElement): String {
-        var best = ""
-        fun visit(node: com.google.gson.JsonElement) {
+    /**
+     * Extracts chapter prose from a JSON API response while strictly avoiding unrelated keys
+     * like `recommend`, `intro`, `summary`, `description`, `notice`, or `error` that hold
+     * OTHER novels' blurbs or site disclaimers.
+     */
+    private fun findChapterTextInJson(el: com.google.gson.JsonElement): String {
+        val preferredKeys = setOf(
+            "content", "chaptercontent", "chapter_content", "bookcontent", "book_content",
+            "chaptertext", "chapter_text", "articlebody", "txt", "text", "body", "cpcontent"
+        )
+        val forbiddenKeys = setOf(
+            "intro", "summary", "desc", "description", "recommend", "recommends", "related",
+            "hot", "hotbooks", "rank", "notice", "announcement", "copyright", "disclaimer",
+            "error", "errmsg", "message", "msg", "tip", "tips", "comment", "comments"
+        )
+        var bestPreferred = ""
+        fun visit(node: com.google.gson.JsonElement, keyName: String) {
+            val keyLower = keyName.lowercase()
+            if (keyLower in forbiddenKeys) return
             when {
                 node.isJsonPrimitive && node.asJsonPrimitive.isString -> {
                     val s = node.asString.trim()
-                    if (!s.startsWith("http://", true) && !s.startsWith("https://", true) && s.length > best.length) {
-                        best = s
+                    if (s.length < 12 || s.startsWith("http://", true) || s.startsWith("https://", true)) return
+                    if (keyLower in preferredKeys && s.length > bestPreferred.length) {
+                        bestPreferred = s
                     }
                 }
-                node.isJsonObject -> node.asJsonObject.entrySet().forEach { (_, v) -> visit(v) }
-                node.isJsonArray -> node.asJsonArray.forEach { visit(it) }
+                node.isJsonObject -> node.asJsonObject.entrySet().forEach { (k, v) -> visit(v, k) }
+                node.isJsonArray -> node.asJsonArray.forEach { visit(it, keyName) }
             }
         }
-        visit(el)
-        return best
+        visit(el, "")
+        return bestPreferred
     }
 
     internal fun resolveSearchUrlSpec(

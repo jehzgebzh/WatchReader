@@ -376,33 +376,53 @@ class OnlineSearchEngine {
     }
 
     /**
-     * Aggressive user-triggered chapter rescue when normal source rules return empty ("我就要看这个").
+     * Aggressive user-triggered chapter rescue when normal source rules return empty ("我就要看这个"),
+     * strictly verifying the destination page matches the original book/chapter before extracting.
      */
     suspend fun forceFetchChapterContent(
         source: BookSourceEntity,
-        chapterUrl: String
+        chapterUrl: String,
+        expectedBookTitle: String = "",
+        expectedChapterTitle: String = ""
     ): String = withContext(Dispatchers.IO) {
         val type = parseSourceType(source.type)
         if (type == SourceType.LEGADO) {
-            return@withContext legadoProvider.forceFetchChapterContent(source, chapterUrl)
+            return@withContext legadoProvider.forceFetchChapterContent(
+                source = source,
+                chapterUrl = chapterUrl,
+                expectedBookTitle = expectedBookTitle,
+                expectedChapterTitle = expectedChapterTitle
+            )
         }
         val (cleanUrl, _) = LegadoRuleEvaluator.splitUrlAndOptions(chapterUrl)
+        val resolvedUrl = LegadoRuleEvaluator.resolveUrl(source.baseUrl, cleanUrl)
         val headers = SourceCookieStore.buildRequestHeaders(
             sourceId = source.id,
-            requestUrl = cleanUrl,
+            requestUrl = resolvedUrl,
             baseUrl = source.baseUrl,
             baseHeaders = emptyMap()
         )
-        val resp = SourceHttpClient.getText(cleanUrl, headers = headers)
+        val resp = SourceHttpClient.getText(resolvedUrl, headers = headers)
         if (resp.code == 401 || resp.code == 403) {
             throw IllegalStateException("该页面返回 HTTP ${resp.code}（需要登录），请点「网页直看」登录后抓取")
         }
         if (resp.code !in 200..299 || resp.bodyText.isBlank()) {
             throw IllegalStateException("章节请求失败 HTTP ${resp.code}，请尝试「网页直看」")
         }
+        val finalUrl = resp.finalUrl.ifBlank { resolvedUrl }
+        val relevance = com.watchreader.engine.web.WebBookExtractor.verifyPageMatchesOriginalBook(
+            requestedUrl = resolvedUrl,
+            finalUrl = finalUrl,
+            html = resp.bodyText,
+            expectedBookTitle = expectedBookTitle,
+            expectedChapterTitle = expectedChapterTitle
+        )
+        if (!relevance.isValid) {
+            throw IllegalStateException(relevance.rejectReason)
+        }
         com.watchreader.engine.web.WebBookExtractor.extractDeepChapterContent(
             html = resp.bodyText,
-            pageUrl = resp.finalUrl.ifBlank { cleanUrl },
+            pageUrl = finalUrl,
             aggressive = true
         )
     }
