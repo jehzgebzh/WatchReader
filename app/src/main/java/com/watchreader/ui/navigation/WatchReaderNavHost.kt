@@ -57,7 +57,13 @@ private sealed interface WatchRoute {
     data object Bookshelf : WatchRoute
     data class Reader(val bookId: Long) : WatchRoute
     data object OnlineSearch : WatchRoute
-    data object WebBrowser : WatchRoute
+    data class WebBrowser(
+        val initialUrl: String = "",
+        val sourceId: Long = 0L,
+        val attachBookId: Long = 0L,
+        val attachChapterIndex: Int = -1,
+        val attachChapterTitle: String = ""
+    ) : WatchRoute
     data object BrowserSettings : WatchRoute
     data object Sources : WatchRoute
     data object WifiTransfer : WatchRoute
@@ -139,7 +145,7 @@ fun WatchReaderNavHost(
     }
 
     // Disable edge-swipe dismiss ONLY on Web Browser so horizontal page panning never accidentally exits.
-    val allowSwipeDismiss = canGoBack && currentRoute != WatchRoute.WebBrowser
+    val allowSwipeDismiss = canGoBack && currentRoute !is WatchRoute.WebBrowser
     val density = LocalDensity.current
     val edgeZonePx = with(density) { 36.dp.toPx() }
     var swipeOffsetX by remember(currentRoute) { mutableFloatStateOf(0f) }
@@ -208,7 +214,7 @@ fun WatchReaderNavHost(
                         onOpenBookshelf = { navigate(WatchRoute.Bookshelf) },
                         onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
                         onOpenOnlineSearch = { navigate(WatchRoute.OnlineSearch) },
-                        onOpenWebBrowser = { navigate(WatchRoute.WebBrowser) },
+                        onOpenWebBrowser = { navigate(WatchRoute.WebBrowser()) },
                         onOpenSources = { navigate(WatchRoute.Sources) },
                         onOpenBooksLink = { navigate(WatchRoute.BooksLink) },
                         onOpenWifiTransfer = { navigate(WatchRoute.WifiTransfer) },
@@ -245,10 +251,15 @@ fun WatchReaderNavHost(
                         onBack = { popBackStack() }
                     )
 
-                    WatchRoute.WebBrowser -> WebBookBrowserScreen(
+                    is WatchRoute.WebBrowser -> WebBookBrowserScreen(
                         bookRepository = bookRepository,
                         sourceRepository = sourceRepository,
                         readerPreferences = readerPreferences,
+                        initialUrl = route.initialUrl,
+                        sourceId = route.sourceId,
+                        attachBookId = route.attachBookId,
+                        attachChapterIndex = route.attachChapterIndex,
+                        attachChapterTitle = route.attachChapterTitle,
                         onOpenBook = { bookId -> navigateReplacingToHome(WatchRoute.Reader(bookId)) },
                         onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
                         onOpenBrowserSettings = { navigate(WatchRoute.BrowserSettings) },
@@ -292,7 +303,18 @@ fun WatchReaderNavHost(
                         readerPreferences = readerPreferences,
                         onBackToShelf = { popBackStack() },
                         onOpenCalibration = { navigate(WatchRoute.Calibration) },
-                        onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) }
+                        onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) },
+                        onOpenChapterInBrowser = { chUrl, srcId, bId, chIdx, chTitle ->
+                            navigate(
+                                WatchRoute.WebBrowser(
+                                    initialUrl = chUrl,
+                                    sourceId = srcId,
+                                    attachBookId = bId,
+                                    attachChapterIndex = chIdx,
+                                    attachChapterTitle = chTitle
+                                )
+                            )
+                        }
                     )
 
                     WatchRoute.Calibration -> CrownCalibrationScreen(

@@ -134,6 +134,11 @@ fun WebBookBrowserScreen(
     bookRepository: BookRepository,
     sourceRepository: SourceRepository? = null,
     readerPreferences: ReaderPreferences,
+    initialUrl: String = "",
+    sourceId: Long = 0L,
+    attachBookId: Long = 0L,
+    attachChapterIndex: Int = -1,
+    attachChapterTitle: String = "",
     onOpenBook: (Long) -> Unit,
     onOpenWifiAssistant: () -> Unit,
     onOpenBrowserSettings: () -> Unit,
@@ -148,9 +153,19 @@ fun WebBookBrowserScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var currentUrl by remember { mutableStateOf(settings.browserHomepage.ifBlank { DEFAULT_START_URL }) }
-    var hasManualNavigation by remember { mutableStateOf(false) }
-    var currentTitle by remember { mutableStateOf("搜书浏览器") }
+    val hasExplicitInitialUrl = initialUrl.startsWith("http://", ignoreCase = true) ||
+        initialUrl.startsWith("https://", ignoreCase = true)
+    val isChapterRescueMode = attachBookId > 0L && attachChapterIndex >= 0
+
+    var currentUrl by remember(initialUrl) {
+        mutableStateOf(
+            if (hasExplicitInitialUrl) initialUrl else settings.browserHomepage.ifBlank { DEFAULT_START_URL }
+        )
+    }
+    var hasManualNavigation by remember(initialUrl) { mutableStateOf(hasExplicitInitialUrl) }
+    var currentTitle by remember(attachChapterTitle) {
+        mutableStateOf(attachChapterTitle.ifBlank { "搜书浏览器" })
+    }
     var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var isDesktopMode by remember { mutableStateOf(settings.browserDefaultDesktop) }
@@ -322,6 +337,22 @@ fun WebBookBrowserScreen(
                         if (!title.isNullOrBlank()) currentTitle = title.trim()
                     }
                 }
+                // Sync saved book-source cookies into WebView before loading chapter URL
+                if (sourceId > 0L && hasExplicitInitialUrl) {
+                    val savedCookie = com.watchreader.engine.source.SourceCookieStore
+                        .getCredentials(sourceId)?.cookieHeader.orEmpty()
+                    if (savedCookie.isNotBlank()) {
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            savedCookie.split(';').forEach { part ->
+                                val trimmed = part.trim()
+                                if (trimmed.contains('=')) cm.setCookie(currentUrl, trimmed)
+                            }
+                            cm.flush()
+                        }
+                    }
+                }
                 loadUrl(currentUrl)
             }
         }.onFailure { err ->
@@ -402,6 +433,57 @@ fun WebBookBrowserScreen(
         }
         if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return ""
         return runCatching { gson.fromJson(rawJsResult, String::class.java) }.getOrDefault("")
+    }
+
+    fun captureChapterBackToReader(overrideUrl: String? = null) {
+        if (!isChapterRescueMode || isExtracting) return
+        activeOverlay = BrowserOverlay.NONE
+        isExtracting = true
+        scope.launch {
+            runCatching {
+                val targetUrl = overrideUrl?.takeIf { it.isNotBlank() }
+                    ?: webViewRef.value?.url?.takeIf { it.isNotBlank() }
+                    ?: currentUrl
+
+                // Absorb fresh WebView cookies back into SourceCookieStore so subsequent chapters stay logged in
+                if (sourceId > 0L && targetUrl.startsWith("http", ignoreCase = true)) {
+                    val freshCookie = runCatching { CookieManager.getInstance().getCookie(targetUrl).orEmpty() }.getOrDefault("")
+                    if (freshCookie.isNotBlank()) {
+                        val existingHeaders = com.watchreader.engine.source.SourceCookieStore
+                            .getCredentials(sourceId)?.customHeaders.orEmpty()
+                        com.watchreader.engine.source.SourceCookieStore.saveLoginCredentials(
+                            sourceId = sourceId,
+                            urlOrDomain = targetUrl,
+                            cookieHeader = freshCookie,
+                            customHeaders = existingHeaders
+                        )
+                    }
+                }
+
+                val renderedHtml = if (webViewRef.value != null) captureRenderedHtml() else ""
+                val extracted = withContext(Dispatchers.IO) {
+                    val fromDom = if (renderedHtml.length > 40) {
+                        WebBookExtractor.extractDeepChapterContent(renderedHtml, targetUrl, aggressive = true)
+                    } else {
+                        ""
+                    }
+                    if (fromDom.isNotBlank()) {
+                        fromDom
+                    } else {
+                        val resp = SourceHttpClient.getText(targetUrl)
+                        WebBookExtractor.extractDeepChapterContent(resp.bodyText, resp.finalUrl.ifBlank { targetUrl }, aggressive = true)
+                    }
+                }
+                if (extracted.isBlank()) {
+                    throw IllegalStateException("当前页面未检测到可读正文（若需登录请先完成登录后再点抓取）")
+                }
+                bookRepository.saveManualOnlineChapterContent(attachBookId, attachChapterIndex, extracted)
+                onBack()
+            }.onFailure { err ->
+                showToast(err.message ?: "抓取回阅读器失败", danger = true)
+            }
+            isExtracting = false
+        }
     }
 
     fun analyzeCurrentPage(saveSingleImmediately: Boolean) {
@@ -567,6 +649,19 @@ fun WebBookBrowserScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
+                    if (isChapterRescueMode) {
+                        CompactActionPill(
+                            text = if (isExtracting) "正在强制抓取..." else "强制提取本章正文回阅读器",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (!isExtracting && httpUrlInput.isNotBlank()) {
+                                    captureChapterBackToReader(WebBookExtractor.normalizeInputUrl(httpUrlInput))
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                    }
                     CompactActionPill(
                         text = if (isExtracting) "正在抓取解析..." else "抓取并识别章节目录",
                         accent = true,
@@ -852,6 +947,33 @@ fun WebBookBrowserScreen(
                 }
             }
 
+            // In chapter-rescue mode, offer a compact 1-tap pill at bottom-right to send live JS DOM text back to Reader
+            if (isChapterRescueMode && activeOverlay == BrowserOverlay.NONE && analysisResult == null && !isDownloading && savedBookId == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = shapeSpec.listHorizontalDp.coerceAtLeast(10.dp),
+                            bottom = (shapeSpec.readerBottomDp + 6.dp).coerceAtLeast(14.dp)
+                        )
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(WatchPalette.AccentGreen.copy(alpha = 0.92f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (settings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            captureChapterBackToReader()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (isExtracting) "抓取中..." else "抓回阅读器",
+                        color = Color.Black,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             // Customizable Floating Menu Button anchored at Bottom-Left (#3)
             if (activeOverlay == BrowserOverlay.NONE && analysisResult == null && !isDownloading && savedBookId == null) {
                 Box(
@@ -919,6 +1041,14 @@ fun WebBookBrowserScreen(
                     }
 
                     // Full-width vertically stacked browser menu (100% readable labels)
+                    if (isChapterRescueMode) {
+                        CompactActionPill(
+                            text = "抓取当前页正文回阅读器（第${attachChapterIndex + 1}章）",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { captureChapterBackToReader() }
+                        )
+                    }
                     Text(
                         text = "快捷跳转",
                         color = WatchPalette.AccentAmber,

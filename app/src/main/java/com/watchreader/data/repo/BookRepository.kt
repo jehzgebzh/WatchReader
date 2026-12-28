@@ -419,13 +419,56 @@ class BookRepository(
                 ?: throw IllegalStateException("书源已删除，请在菜单中「换源」")
             val content = onlineSearchEngine.fetchChapterContent(source, chapter.href)
             if (content.isBlank()) {
-                throw IllegalStateException("本章正文为空，请检查网络或尝试换源")
+                throw IllegalStateException("本章正文为空（可点下方「强制深度读取」或「网页直看」直接查看）")
             }
             cacheFile.parentFile?.mkdirs()
             cacheFile.writeText(content, StandardCharsets.UTF_8)
             chapterTextCache.put(key, content)
             content
         }
+
+    /**
+     * Force-fetches an online chapter bypassing stale caches and broken source CSS/JS rules,
+     * using aggressive deep HTML/script/visible-text extraction.
+     */
+    suspend fun forceReadChapterContent(book: BookEntity, chapter: ChapterEntity): String =
+        withContext(Dispatchers.IO) {
+            if (!book.isOnlineBook) {
+                return@withContext readChapterContent(book, chapter)
+            }
+            val source = sourceRepository.getSourceById(book.sourceId)
+                ?: throw IllegalStateException("书源已删除，请尝试「网页直看」或「在线换源」")
+            val content = onlineSearchEngine.forceFetchChapterContent(source, chapter.href)
+            if (content.isBlank()) {
+                throw IllegalStateException("静态页面未检测到正文（可能为 JS 动态渲染），请点「网页直看 / JS 抓取」")
+            }
+            saveManualOnlineChapterContent(book.id, chapter.chapterIndex, content)
+            content
+        }
+
+    /**
+     * Atomically saves rescued chapter text (from force-read or in-app WebView live DOM capture)
+     * to both disk chapter cache and in-memory LRU cache.
+     */
+    suspend fun saveManualOnlineChapterContent(
+        bookId: Long,
+        chapterIndex: Int,
+        content: String
+    ) = withContext(Dispatchers.IO) {
+        val clean = content.trim()
+        if (clean.isEmpty()) return@withContext
+        val targetFile = chapterCacheFile(bookId, chapterIndex)
+        targetFile.parentFile?.mkdirs()
+        val tmpFile = File(targetFile.parentFile, "$chapterIndex.txt.tmp")
+        tmpFile.writeText(clean, StandardCharsets.UTF_8)
+        if (targetFile.exists() && !tmpFile.renameTo(targetFile)) {
+            targetFile.writeText(clean, StandardCharsets.UTF_8)
+            tmpFile.delete()
+        } else if (!targetFile.exists()) {
+            tmpFile.renameTo(targetFile)
+        }
+        chapterTextCache.put(cacheKey(bookId, chapterIndex), clean)
+    }
 
     /**
      * Silently prefetches the next [count] online chapters to local cache so flipping chapters

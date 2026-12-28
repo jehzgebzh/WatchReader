@@ -1,7 +1,9 @@
 package com.watchreader.ui.update
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +50,7 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.update.UpdateStage
 import com.watchreader.engine.update.WatchUpdateManager
 import com.watchreader.ui.bookshelf.CompactActionPill
@@ -172,6 +175,12 @@ fun AppUpdateScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ExpandableChangelogBox(
+                        title = "本版更新内容 (v${BuildConfig.VERSION_NAME})",
+                        changelog = WatchUpdateManager.CURRENT_VERSION_CHANGELOG,
+                        defaultExpanded = false
+                    )
                 }
             }
 
@@ -237,26 +246,29 @@ fun AppUpdateScreen(
                     }
 
                     val remote = updateState.manifest
-                    if (remote != null && updateState.stage != UpdateStage.UP_TO_DATE) {
-                        Spacer(modifier = Modifier.height(5.dp))
-                        val mb = if (remote.sizeBytes > 0L) {
-                            String.format("%.2f MB", remote.sizeBytes / (1024.0 * 1024.0))
-                        } else "未知大小"
-                        Text(
-                            text = "新版本：v${remote.versionName} (code ${remote.versionCode}) · $mb",
-                            color = WatchPalette.AccentBlue,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (remote.changelog.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(2.dp))
+                    if (remote != null) {
+                        if (updateState.stage != UpdateStage.UP_TO_DATE) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            val mb = if (remote.sizeBytes > 0L) {
+                                String.format("%.2f MB", remote.sizeBytes / (1024.0 * 1024.0))
+                            } else "未知大小"
                             Text(
-                                text = remote.changelog,
-                                color = WatchPalette.TextSecondary,
-                                fontSize = 9.5.sp,
-                                lineHeight = 13.5.sp,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
+                                text = "新版本：v${remote.versionName} (code ${remote.versionCode}) · $mb",
+                                color = WatchPalette.AccentBlue,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (remote.changelog.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            ExpandableChangelogBox(
+                                title = if (updateState.stage == UpdateStage.UP_TO_DATE) {
+                                    "线上最新更新说明 (v${remote.versionName})"
+                                } else {
+                                    "v${remote.versionName} 更新内容"
+                                },
+                                changelog = remote.changelog,
+                                defaultExpanded = false
                             )
                         }
                     }
@@ -507,6 +519,98 @@ private fun UpdateUrlConfigOverlay(
                     text = "恢复官方默认更新源",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onSave(ReaderPreferences.DEFAULT_UPDATE_MANIFEST_URL) }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Reusable watch-friendly collapsible/expandable update changelog card:
+ * - Collapsed: shows a concise 2-line preview with an "展开 ▼" pill so small watch screens stay clean.
+ * - Expanded: reveals every bullet line of the release notes with a "收起 ▲" toggle.
+ */
+@Composable
+fun ExpandableChangelogBox(
+    title: String,
+    changelog: String,
+    defaultExpanded: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val lines = remember(changelog) { WatchUpdateManager.formatChangelogLines(changelog) }
+    if (lines.isEmpty()) return
+    var expanded by remember(changelog, defaultExpanded) { mutableStateOf(defaultExpanded) }
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(WatchPalette.SurfaceDark)
+            .border(0.7.dp, WatchPalette.GlassBorderSubtle, RoundedCornerShape(10.dp))
+            .then(if (lowSpec) Modifier else Modifier.animateContentSize())
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = WatchPalette.AccentBlue,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(WatchPalette.SurfaceElevated)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (expanded) "收起 ▲" else "展开 ▼",
+                    color = WatchPalette.AccentBlue,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (expanded) {
+            lines.forEach { line ->
+                Text(
+                    text = line,
+                    color = WatchPalette.TextPrimary,
+                    fontSize = 9.5.sp,
+                    lineHeight = 13.5.sp
+                )
+            }
+            Text(
+                text = "点击收起更新内容 ▲",
+                color = WatchPalette.TextSecondary,
+                fontSize = 8.5.sp
+            )
+        } else {
+            val preview = remember(lines) { lines.take(2).joinToString("\n") }
+            Text(
+                text = preview,
+                color = WatchPalette.TextSecondary,
+                fontSize = 9.5.sp,
+                lineHeight = 13.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (lines.size > 2 || preview.length > 42) {
+                Text(
+                    text = "共 ${lines.size} 条更新 · 点击展开全部 ▼",
+                    color = WatchPalette.AccentBlue,
+                    fontSize = 8.5.sp
                 )
             }
         }

@@ -120,7 +120,14 @@ fun ReaderScreen(
     readerPreferences: ReaderPreferences,
     onBackToShelf: () -> Unit,
     onOpenCalibration: () -> Unit,
-    onOpenCacheQueue: () -> Unit
+    onOpenCacheQueue: () -> Unit,
+    onOpenChapterInBrowser: (
+        chapterUrl: String,
+        sourceId: Long,
+        bookId: Long,
+        chapterIndex: Int,
+        chapterTitle: String
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val viewModel: ReaderViewModel = viewModel(
         key = "reader_$bookId",
@@ -203,8 +210,10 @@ fun ReaderScreen(
 
     DisposableEffect(lifecycleOwner, bookId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                flushProgressNow()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.reloadFromCacheIfRescued()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> flushProgressNow()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -338,7 +347,7 @@ fun ReaderScreen(
             uiState.isLoading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "加载章节中...",
+                        text = if (uiState.isForceLoading) "正在强制深度解析正文..." else "加载章节中...",
                         color = WatchPalette.TextSecondary,
                         fontSize = 13.sp
                     )
@@ -346,6 +355,8 @@ fun ReaderScreen(
             }
 
             uiState.errorMessage != null -> {
+                val chapterUrl = uiState.currentChapterUrl
+                val book = uiState.book
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -357,23 +368,50 @@ fun ReaderScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    if (uiState.currentChapterTitle.isNotBlank()) {
+                        Text(
+                            text = uiState.currentChapterTitle,
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
                     Text(
                         text = uiState.errorMessage.orEmpty(),
                         color = WatchPalette.DangerRed,
-                        fontSize = 13.sp
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(9.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CompactActionPill(
-                            text = "重试加载本章",
-                            accent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { viewModel.retryCurrentChapter() }
-                        )
-                        if (uiState.book?.isOnlineBook == true) {
+                        if (book?.isOnlineBook == true) {
+                            CompactActionPill(
+                                text = "强制深度读取（无视规则）",
+                                accent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { viewModel.forceLoadCurrentChapter() }
+                            )
+                            if (chapterUrl.startsWith("http", ignoreCase = true)) {
+                                CompactActionPill(
+                                    text = "网页直看 / JS 渲染抓取",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        onOpenChapterInBrowser(
+                                            chapterUrl,
+                                            book.sourceId,
+                                            book.id,
+                                            uiState.currentChapterIndex,
+                                            uiState.currentChapterTitle
+                                        )
+                                    }
+                                )
+                            }
                             CompactActionPill(
                                 text = "在线换源",
                                 modifier = Modifier.fillMaxWidth(),
@@ -383,6 +421,12 @@ fun ReaderScreen(
                                 }
                             )
                         }
+                        CompactActionPill(
+                            text = "重试加载本章",
+                            accent = book?.isOnlineBook != true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { viewModel.retryCurrentChapter() }
+                        )
                         CompactActionPill(
                             text = "返回书架",
                             modifier = Modifier.fillMaxWidth(),
@@ -856,6 +900,24 @@ fun ReaderScreen(
                     onToggleAutoPreload = {
                         scope.launch {
                             readerPreferences.updateAutoPreloadNextChapter(!settings.autoPreloadNextChapter)
+                        }
+                    },
+                    onForceReloadChapter = {
+                        activeOverlay = ReaderOverlay.NONE
+                        viewModel.forceLoadCurrentChapter()
+                    },
+                    onOpenChapterInBrowser = uiState.book?.takeIf {
+                        it.isOnlineBook && uiState.currentChapterUrl.startsWith("http", ignoreCase = true)
+                    }?.let { onlineBook ->
+                        {
+                            activeOverlay = ReaderOverlay.NONE
+                            onOpenChapterInBrowser(
+                                uiState.currentChapterUrl,
+                                onlineBook.sourceId,
+                                onlineBook.id,
+                                uiState.currentChapterIndex,
+                                uiState.currentChapterTitle
+                            )
                         }
                     },
                     onRefreshToc = { viewModel.refreshOnlineToc() },

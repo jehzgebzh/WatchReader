@@ -88,6 +88,32 @@ sealed class ManifestCheckDecision {
  */
 object WatchUpdateManager {
 
+    /**
+     * Built-in changelog for the currently installed release so the update screen can always
+     * show expandable/collapsible release notes even before fetching remote latest.json.
+     */
+    const val CURRENT_VERSION_CHANGELOG =
+        "v3.0.4（正文为空深度抢救 + 更新内容可展开收起）\n" +
+            "• 书源正文为空自动抢救：支持跟随 HTML/JS 跳转、自动解码内嵌 <script>/JSON-LD/Unicode 章节文本、修复短章与过宽 replaceRegex 误清空\n" +
+            "• 阅读器「我就要看」兜底：正文为空或菜单中一键「强制深度读取（无视规则）」或「网页直看 / JS 渲染抓取」，网页内一键「抓回阅读器」同步 Cookie 并缓存\n" +
+            "• 更新描述全面升级：首页发现新版本卡片与线上更新页均展示完整更新内容，支持一键展开 / 收起\n" +
+            "• 发包脚本支持 -ChangelogFile 原样写入更新说明，杜绝特殊字符丢字\n" +
+            "⚠️ 声明：不可商用！！！纯为爱发电！！！"
+
+    /**
+     * Normalizes raw changelog text into clean non-empty lines for expandable/collapsible display.
+     */
+    fun formatChangelogLines(rawChangelog: String): List<String> {
+        if (rawChangelog.isBlank()) return emptyList()
+        return rawChangelog
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+    }
+
     private const val UPDATE_CACHE_DIR = "app_updates"
     private const val UPDATE_PERSIST_DIR = "apk_installer"
     private const val UPDATE_APK_NAME = "watchreader-update.apk"

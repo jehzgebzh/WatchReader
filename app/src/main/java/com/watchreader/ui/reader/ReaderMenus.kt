@@ -57,6 +57,8 @@ fun ReaderQuickMenuOverlay(
     onToggleCrownMode: () -> Unit,
     onToggleInvertDirection: () -> Unit,
     onToggleAutoPreload: () -> Unit = {},
+    onForceReloadChapter: () -> Unit = {},
+    onOpenChapterInBrowser: (() -> Unit)? = null,
     onRefreshToc: () -> Unit,
     onEnqueueFullBookCache: () -> Unit = {},
     onEnqueueRemainingCache: () -> Unit = {},
@@ -158,6 +160,19 @@ fun ReaderQuickMenuOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onRefreshToc
                 )
+                CompactActionPill(
+                    text = "强制深度重抓本章正文",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onForceReloadChapter
+                )
+                if (onOpenChapterInBrowser != null) {
+                    CompactActionPill(
+                        text = "网页直看本章（JS 渲染）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onOpenChapterInBrowser
+                    )
+                }
                 CompactActionPill(
                     text = "在线换源",
                     modifier = Modifier.fillMaxWidth(),

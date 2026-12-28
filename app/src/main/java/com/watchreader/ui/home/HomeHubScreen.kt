@@ -65,6 +65,7 @@ import com.watchreader.ui.components.IosSectionHeader
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
+import com.watchreader.ui.update.ExpandableChangelogBox
 import kotlinx.coroutines.launch
 
 /**
@@ -309,40 +310,56 @@ fun HomeHubScreen(
                 }
             }
 
-            // Autonomous online update discovery banner
+            // Autonomous online update discovery banner (with expandable/collapsible changelog)
             if (updateState.stage == UpdateStage.UPDATE_AVAILABLE && updateState.manifest != null) {
                 val remote = updateState.manifest!!
                 item(key = "startup_update_available") {
                     IosTactileCard(
                         accentGlow = WatchPalette.AccentBlue,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenAppUpdate
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "发现新版本 v${remote.versionName}",
-                                    color = WatchPalette.AccentBlue,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "手表可自主校验并安装更新",
-                                    color = WatchPalette.TextSecondary,
-                                    fontSize = 9.5.sp
-                                )
-                            }
                             Text(
-                                text = "更新 ›",
+                                text = "发现新版本 v${remote.versionName}",
                                 color = WatchPalette.AccentBlue,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "code ${remote.versionCode}",
+                                color = WatchPalette.TextSecondary,
+                                fontSize = 9.sp
                             )
                         }
+                        if (remote.changelog.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            ExpandableChangelogBox(
+                                title = "更新描述",
+                                changelog = remote.changelog,
+                                defaultExpanded = false
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "手表可自主校验并安装更新",
+                                color = WatchPalette.TextSecondary,
+                                fontSize = 9.5.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        CompactActionPill(
+                            text = "前往下载并安装更新 ›",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onOpenAppUpdate
+                        )
                     }
                 }
             }

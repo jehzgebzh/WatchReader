@@ -369,6 +369,214 @@ object WebBookExtractor {
         }
     }
 
+    private val META_REFRESH_URL_REGEX = Regex(
+        """url\s*=\s*['"]?([^'">;\s]+)['"]?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val JS_REDIRECT_REGEX = Regex(
+        """(?:window\.)?(?:top\.)?location(?:\.href)?\s*=\s*['"]([^'"]+)['"]|location\.(?:replace|assign)\(\s*['"]([^'"]+)['"]\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SCRIPT_CONTENT_ASSIGN_REGEX = Regex(
+        """(?:["']?(?:chapter_?content|book_?content|content|chapterText|txt|articleBody|body)["']?\s*[:=]\s*)(["'])((?:\\.|(?!\1)[\s\S]){20,}?)\1""",
+        RegexOption.IGNORE_CASE
+    )
+    private val UNICODE_ESCAPE_REGEX = Regex("""\\u([0-9a-fA-F]{4})""")
+
+    /**
+     * Detects `<meta http-equiv="refresh">` or simple inline JS redirects (`location.href = '...'`)
+     * on thin redirect shell pages so chapter fetches can follow through automatically.
+     */
+    fun extractRedirectUrl(html: String, baseUrl: String): String? {
+        if (html.isBlank()) return null
+        val doc = runCatching { Jsoup.parse(html, baseUrl) }.getOrNull() ?: return null
+        // Avoid false redirect hits on full article pages that merely mention `location.href` inside UI scripts
+        val visibleLen = doc.body()?.text()?.trim()?.length ?: 0
+
+        val metaRefresh = doc.select("meta[http-equiv]")
+            .firstOrNull { it.attr("http-equiv").equals("refresh", ignoreCase = true) }
+            ?.attr("content")
+            .orEmpty()
+        if (metaRefresh.isNotBlank()) {
+            val match = META_REFRESH_URL_REGEX.find(metaRefresh)
+            val target = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (target.isNotBlank()) {
+                val resolved = LegadoRuleEvaluator.resolveUrl(baseUrl, target)
+                if (resolved.startsWith("http", ignoreCase = true) && resolved != baseUrl) {
+                    return resolved
+                }
+            }
+        }
+
+        if (visibleLen < 220) {
+            for (script in doc.select("script")) {
+                val js = script.data()
+                if (js.isBlank() || js.length > 4_000) continue
+                val m = JS_REDIRECT_REGEX.find(js) ?: continue
+                val target = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                if (target.isNotBlank() && !target.startsWith("javascript:", true)) {
+                    val resolved = LegadoRuleEvaluator.resolveUrl(baseUrl, target)
+                    if (resolved.startsWith("http", ignoreCase = true) && resolved != baseUrl) {
+                        return resolved
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Multi-tier deep chapter extractor designed to rescue book sources whose rules return blank:
+     * 1. Mainstream readability density extraction (expanded novel-site selectors)
+     * 2. Short-chapter / `<pre>` / `<textarea>` / `<noscript>` / `[data-content]` rescue
+     * 3. Embedded JSON-LD (`articleBody`), `__NEXT_DATA__`, and `<script>` JS string variables (with `\uXXXX` decode)
+     * 4. When [aggressive] is true (user tapped "强制深度读取"): full clean visible page text rescue
+     */
+    fun extractDeepChapterContent(
+        html: String,
+        pageUrl: String,
+        aggressive: Boolean = false
+    ): String {
+        if (html.isBlank()) return ""
+        val rawDoc = runCatching { Jsoup.parse(html, pageUrl) }.getOrNull() ?: return ""
+
+        // Tier 1: Standard readability extraction
+        val standard = extractMainReadableText(rawDoc.clone())
+        if (standard.length >= 25) return standard
+
+        // Tier 2: Embedded JSON-LD / __NEXT_DATA__ / inline <script> chapter string variables
+        val fromScript = extractFromEmbeddedScriptsOrDataAttrs(rawDoc)
+        if (fromScript.length >= 16) return fromScript
+
+        // Tier 3: Short-chapter / <noscript> / <pre> / <textarea> rescue (prologues, poems, author notes)
+        val fromShort = extractShortOrFallbackBlocks(rawDoc.clone())
+        if (fromShort.length >= 8) return fromShort
+        if (standard.isNotBlank()) return standard
+
+        // Tier 4 (User explicitly requested force-read): clean visible text from body
+        if (aggressive) {
+            val bodyDoc = rawDoc.clone()
+            bodyDoc.select(
+                "script, style, svg, canvas, nav, header, footer, aside, button, input, select, " +
+                    ".ads, .ad, .advertisement, .breadcrumb, .pagination, .pagenav"
+            ).remove()
+            val body = bodyDoc.body() ?: return ""
+            val forced = elementToCleanParagraphs(body)
+            if (forced.isNotBlank()) return forced
+            val rawVisible = body.text().replace("\u00A0", " ").trim()
+            if (rawVisible.isNotBlank()) return rawVisible
+        }
+        return ""
+    }
+
+    private fun extractFromEmbeddedScriptsOrDataAttrs(doc: Document): String {
+        // 2a. Explicit data-content / data-text attributes
+        for (attr in listOf("data-content", "data-text", "data-chapter-content")) {
+            val el = doc.selectFirst("[$attr]")
+            val valText = el?.attr(attr)?.trim().orEmpty()
+            if (valText.length >= 20) {
+                val cleaned = cleanPossiblyHtmlOrEscapedText(valText)
+                if (cleaned.length >= 16) return cleaned
+            }
+        }
+
+        // 2b. <noscript> or <textarea> holding chapter body
+        for (el in doc.select("noscript, textarea")) {
+            val raw = el.html().ifBlank { el.text() }.trim()
+            if (raw.length >= 20) {
+                val cleaned = cleanPossiblyHtmlOrEscapedText(raw)
+                if (cleaned.length >= 16) return cleaned
+            }
+        }
+
+        // 2c. JSON-LD (`articleBody` / `text`) or __NEXT_DATA__ or inline JS string variable
+        var best = ""
+        for (script in doc.select("script")) {
+            val data = script.data()
+            if (data.length < 24) continue
+            for (m in SCRIPT_CONTENT_ASSIGN_REGEX.findAll(data)) {
+                val rawStr = m.groupValues.getOrNull(2).orEmpty()
+                if (rawStr.length < 20) continue
+                val decoded = cleanPossiblyHtmlOrEscapedText(unescapeJsString(rawStr))
+                // Skip obvious CSS/JS code snippets masquerading as `content`
+                if (looksLikeCodeNoise(decoded)) continue
+                if (decoded.length > best.length) {
+                    best = decoded
+                }
+            }
+        }
+        return best
+    }
+
+    private fun extractShortOrFallbackBlocks(doc: Document): String {
+        doc.select("script, style, iframe, form, button, input, select, svg, canvas, header, footer, nav, aside").remove()
+        val selectors = listOf(
+            "#content", ".content", "#chaptercontent", ".chapter-content", "#BookText", "#booktxt",
+            "#txtContent", "#nr", "#nr1", "#chapter_content", ".read-content", ".book-content",
+            ".txtnav", ".showtxt", ".yd_text2", ".content_read", "#htmlContent", "#articlecontent",
+            "article", "main", "pre"
+        )
+        for (sel in selectors) {
+            for (el in doc.select(sel)) {
+                val cleaned = elementToCleanParagraphs(el)
+                if (cleaned.length >= 8) return cleaned
+            }
+        }
+        val paragraphs = doc.select("p")
+            .map { it.text().replace("\u00A0", " ").trim() }
+            .filter { it.length >= 4 && !isNavNoise(it) }
+        if (paragraphs.isNotEmpty()) {
+            return paragraphs.joinToString("\n\n")
+        }
+        return ""
+    }
+
+    private fun unescapeJsString(raw: String): String {
+        var s = raw
+            .replace("\\r\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\\r", "\n")
+            .replace("\\t", " ")
+            .replace("\\/", "/")
+            .replace("\\\"", "\"")
+            .replace("\\'", "'")
+            .replace("\\\\", "\\")
+        if (s.contains("\\u")) {
+            s = UNICODE_ESCAPE_REGEX.replace(s) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16)
+                if (cp != null) cp.toChar().toString() else m.value
+            }
+        }
+        return s
+    }
+
+    private fun cleanPossiblyHtmlOrEscapedText(raw: String): String {
+        val withBreaks = raw
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</p>""", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("""</div>""", RegexOption.IGNORE_CASE), "\n")
+        val plain = if (withBreaks.contains('<') && withBreaks.contains('>')) {
+            Jsoup.parse(withBreaks).wholeText()
+        } else {
+            org.jsoup.parser.Parser.unescapeEntities(withBreaks, false)
+        }
+        return plain.replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace("\u00A0", " ")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+    }
+
+    private fun looksLikeCodeNoise(text: String): Boolean {
+        val t = text.trim()
+        if (t.startsWith("http://", true) || t.startsWith("https://", true)) return true
+        if (t.startsWith("function(") || t.startsWith("var ") || t.contains("document.getElementById")) return true
+        val cjkOrAlpha = t.count { it.code >= 0x4E00 || it.isLetter() }
+        return cjkOrAlpha < 8
+    }
+
     internal fun extractMainReadableText(doc: Document): String {
         doc.select(
             "script, style, noscript, iframe, form, button, input, select, svg, canvas, " +
@@ -378,11 +586,14 @@ object WebBookExtractor {
                 ".navbox, .licenseContainer, .catlinks, sup.reference, .toc, .grb-bar"
         ).remove()
 
-        // Priority selectors used by mainstream article & book pages
+        // Priority selectors used by mainstream article & novel sites
         val prioritySelectors = listOf(
             ".newstext", "#content", ".content", "#chaptercontent", ".chapter-content",
+            "#BookText", "#booktxt", "#txtContent", "#nr", "#nr1", "#chapter_content",
+            ".txtnav", ".read-section", ".showtxt", ".yd_text2", ".content_read",
+            "#htmlContent", "#articlecontent", ".article-content",
             ".read-content", ".book-content", ".mw-parser-output", "article", "main",
-            ".post-content", ".entry-content"
+            ".post-content", ".entry-content", "pre"
         )
         var bestElement: Element? = null
         var bestScore = 0.0

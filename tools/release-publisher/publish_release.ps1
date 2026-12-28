@@ -39,11 +39,16 @@ param(
     [string]$Password = "",
     [string]$BearerToken = "",
     [string]$GitHubRepo = "",
-    [string]$Changelog = "优化阅读稳定性、链接备忘与线上自主更新能力"
+    [string]$Changelog = "优化阅读稳定性、链接备忘与线上自主更新能力",
+    [string]$ChangelogFile = ""
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if ($ChangelogFile -and (Test-Path $ChangelogFile -PathType Leaf)) {
+    $Changelog = [System.IO.File]::ReadAllText($ChangelogFile, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF).Trim()
+}
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $gradleFile = Join-Path $repoRoot "app\build.gradle.kts"

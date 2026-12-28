@@ -30,11 +30,13 @@ data class ReaderUiState(
     val totalChaptersCount: Int = 0,
     val currentChapterIndex: Int = 0,
     val currentChapterTitle: String = "",
+    val currentChapterUrl: String = "",
     val chapterText: String = "",
     val targetCharOffset: Int = 0,
     val landing: ChapterLanding = ChapterLanding.SAVED_OFFSET,
     val chapterChangeToken: Int = 0,
     val isLoading: Boolean = true,
+    val isForceLoading: Boolean = false,
     val errorMessage: String? = null,
     val actionNotice: String? = null,
     val isSearchingAltSources: Boolean = false,
@@ -82,6 +84,7 @@ class ReaderViewModel(
             }
 
             val resolvedIdx = activeChapter.chapterIndex
+            val cleanChapterUrl = extractCleanHttpChapterUrl(book, activeChapter)
             runCatching { bookRepository.readChapterContent(book, activeChapter) }
                 .onSuccess { content ->
                     _uiState.update {
@@ -91,11 +94,13 @@ class ReaderViewModel(
                             totalChaptersCount = maxOf(book.totalChapters, preloadedChapters?.size ?: 1),
                             currentChapterIndex = resolvedIdx,
                             currentChapterTitle = activeChapter.title,
+                            currentChapterUrl = cleanChapterUrl,
                             chapterText = content,
                             targetCharOffset = book.currentCharOffset.coerceIn(0, content.length),
                             landing = ChapterLanding.SAVED_OFFSET,
                             chapterChangeToken = it.chapterChangeToken + 1,
                             isLoading = false,
+                            isForceLoading = false,
                             errorMessage = null
                         )
                     }
@@ -121,7 +126,9 @@ class ReaderViewModel(
                             totalChaptersCount = all.size.coerceAtLeast(book.totalChapters),
                             currentChapterIndex = resolvedIdx,
                             currentChapterTitle = activeChapter.title,
+                            currentChapterUrl = cleanChapterUrl,
                             isLoading = false,
+                            isForceLoading = false,
                             errorMessage = err.message ?: "章节加载失败"
                         )
                     }
@@ -136,7 +143,17 @@ class ReaderViewModel(
             val chapter = state.chapters.getOrNull(index)
                 ?: bookRepository.getChapterAtIndex(book.id, index)
                 ?: return@launch
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val cleanChapterUrl = extractCleanHttpChapterUrl(book, chapter)
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    isForceLoading = false,
+                    errorMessage = null,
+                    currentChapterIndex = chapter.chapterIndex,
+                    currentChapterTitle = chapter.title,
+                    currentChapterUrl = cleanChapterUrl
+                )
+            }
             runCatching { bookRepository.readChapterContent(book, chapter) }
                 .onSuccess { content ->
                     val offset = when (landing) {
@@ -149,11 +166,13 @@ class ReaderViewModel(
                         it.copy(
                             currentChapterIndex = chapter.chapterIndex,
                             currentChapterTitle = chapter.title,
+                            currentChapterUrl = cleanChapterUrl,
                             chapterText = content,
                             targetCharOffset = offset,
                             landing = landing,
                             chapterChangeToken = it.chapterChangeToken + 1,
                             isLoading = false,
+                            isForceLoading = false,
                             errorMessage = null
                         )
                     }
@@ -163,7 +182,9 @@ class ReaderViewModel(
                         it.copy(
                             currentChapterIndex = chapter.chapterIndex,
                             currentChapterTitle = chapter.title,
+                            currentChapterUrl = cleanChapterUrl,
                             isLoading = false,
+                            isForceLoading = false,
                             errorMessage = err.message ?: "网络章节加载失败"
                         )
                     }
@@ -174,6 +195,106 @@ class ReaderViewModel(
     fun retryCurrentChapter() {
         val idx = _uiState.value.currentChapterIndex
         goToChapter(idx, ChapterLanding.START)
+    }
+
+    /**
+     * User-requested aggressive force-read when normal source extraction returns empty ("我就要看这个").
+     */
+    fun forceLoadCurrentChapter() {
+        val state = _uiState.value
+        val book = state.book ?: return
+        viewModelScope.launch {
+            val chapter = state.chapters.getOrNull(state.currentChapterIndex)
+                ?: bookRepository.getChapterAtIndex(book.id, state.currentChapterIndex)
+                ?: return@launch
+            val cleanChapterUrl = extractCleanHttpChapterUrl(book, chapter)
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    isForceLoading = true,
+                    errorMessage = null,
+                    currentChapterUrl = cleanChapterUrl
+                )
+            }
+            runCatching { bookRepository.forceReadChapterContent(book, chapter) }
+                .onSuccess { content ->
+                    bookRepository.saveProgressFireAndForget(book.id, chapter.chapterIndex, 0)
+                    _uiState.update {
+                        it.copy(
+                            currentChapterIndex = chapter.chapterIndex,
+                            currentChapterTitle = chapter.title,
+                            currentChapterUrl = cleanChapterUrl,
+                            chapterText = content,
+                            targetCharOffset = 0,
+                            landing = ChapterLanding.START,
+                            chapterChangeToken = it.chapterChangeToken + 1,
+                            isLoading = false,
+                            isForceLoading = false,
+                            errorMessage = null,
+                            actionNotice = "已通过深度强制读取恢复本章正文"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isForceLoading = false,
+                            errorMessage = err.message ?: "强制深度读取未获取到正文，请点「网页直看」查看原网页"
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * Reloads the current chapter from local cache when returning from WebBookBrowserScreen
+     * after the user captured a live JS-rendered chapter back into the reader.
+     */
+    fun reloadFromCacheIfRescued() {
+        val state = _uiState.value
+        val book = state.book ?: return
+        if (!book.isOnlineBook || state.isLoading) return
+        val idx = state.currentChapterIndex
+        if (!bookRepository.isOnlineChapterCached(book.id, idx)) return
+        if (state.errorMessage != null || state.chapterText.isBlank()) {
+            goToChapter(idx, ChapterLanding.START)
+        } else {
+            viewModelScope.launch {
+                val chapter = state.chapters.getOrNull(idx)
+                    ?: bookRepository.getChapterAtIndex(book.id, idx)
+                    ?: return@launch
+                runCatching { bookRepository.readChapterContent(book, chapter) }
+                    .onSuccess { fresh ->
+                        if (fresh.isNotBlank() && fresh != _uiState.value.chapterText) {
+                            _uiState.update {
+                                it.copy(
+                                    chapterText = fresh,
+                                    targetCharOffset = 0,
+                                    landing = ChapterLanding.START,
+                                    chapterChangeToken = it.chapterChangeToken + 1,
+                                    errorMessage = null
+                                )
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun extractCleanHttpChapterUrl(book: BookEntity, chapter: ChapterEntity): String {
+        if (!book.isOnlineBook) return ""
+        val raw = chapter.href.trim()
+        if (raw.isEmpty()) return ""
+        val (urlOnly, _) = com.watchreader.engine.source.LegadoRuleEvaluator.splitUrlAndOptions(raw)
+        val resolved = com.watchreader.engine.source.LegadoRuleEvaluator.resolveUrl(book.bookUrl, urlOnly)
+        return if (resolved.startsWith("http://", ignoreCase = true) ||
+            resolved.startsWith("https://", ignoreCase = true)
+        ) {
+            resolved
+        } else {
+            ""
+        }
     }
 
     fun nextChapter(): Boolean {
