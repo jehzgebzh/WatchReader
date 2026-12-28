@@ -42,6 +42,10 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
 import com.watchreader.ui.theme.WatchPalette
 
+private val DefaultCardShape = RoundedCornerShape(15.dp)
+private val FeatureTileShape = RoundedCornerShape(14.dp)
+private val FeatureBadgeShape = RoundedCornerShape(8.dp)
+
 /**
  * Clean iOS-inspired skeuomorphic card with subtle top-lit glass bevel and tactile spring press.
  */
@@ -53,34 +57,44 @@ fun IosTactileCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && onClick != null) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "ios_card_scale"
-    )
-    val shape = RoundedCornerShape(cornerRadius)
-    val bgBrush = if (accentGlow != null) {
-        Brush.verticalGradient(
-            colors = listOf(
-                accentGlow.copy(alpha = 0.24f),
-                Color(0xFF141820)
-            )
-        )
-    } else {
-        WatchPalette.CardSurfaceBrush
+    val shape = remember(cornerRadius) {
+        when (cornerRadius) {
+            15.dp -> DefaultCardShape
+            14.dp -> FeatureTileShape
+            else -> RoundedCornerShape(cornerRadius)
+        }
     }
-    val borderBrush = if (accentGlow != null) {
-        Brush.verticalGradient(
-            colors = listOf(accentGlow.copy(alpha = 0.65f), accentGlow.copy(alpha = 0.16f))
-        )
-    } else {
-        WatchPalette.BevelBorderBrush
+    val bgBrush = remember(accentGlow) {
+        if (accentGlow != null) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    accentGlow.copy(alpha = 0.24f),
+                    Color(0xFF141820)
+                )
+            )
+        } else {
+            WatchPalette.CardSurfaceBrush
+        }
+    }
+    val borderBrush = remember(accentGlow) {
+        if (accentGlow != null) {
+            Brush.verticalGradient(
+                colors = listOf(accentGlow.copy(alpha = 0.65f), accentGlow.copy(alpha = 0.16f))
+            )
+        } else {
+            WatchPalette.BevelBorderBrush
+        }
     }
 
-    Column(
-        modifier = modifier
+    val interactiveModifier = if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed) 0.97f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "ios_card_scale"
+        )
+        Modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -88,17 +102,21 @@ fun IosTactileCard(
             .clip(shape)
             .background(bgBrush)
             .border(0.9.dp, borderBrush, shape)
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick
-                    )
-                } else {
-                    Modifier
-                }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
             )
+    } else {
+        Modifier
+            .clip(shape)
+            .background(bgBrush)
+            .border(0.9.dp, borderBrush, shape)
+    }
+
+    Column(
+        modifier = modifier
+            .then(interactiveModifier)
             .padding(horizontal = 11.dp, vertical = 10.dp),
         content = content
     )
@@ -116,6 +134,11 @@ fun IosFeatureTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val badgeBrush = remember(badgeColor) {
+        Brush.verticalGradient(
+            listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f))
+        )
+    }
     IosTactileCard(
         modifier = modifier,
         cornerRadius = 14.dp,
@@ -128,13 +151,9 @@ fun IosFeatureTile(
             Box(
                 modifier = Modifier
                     .size(26.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f))
-                        )
-                    )
-                    .border(0.6.dp, Color(0x55FFFFFF), RoundedCornerShape(8.dp)),
+                    .clip(FeatureBadgeShape)
+                    .background(badgeBrush)
+                    .border(0.6.dp, Color(0x55FFFFFF), FeatureBadgeShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -244,7 +263,8 @@ fun IosCapsuleSwitch(
 fun IosProgressBar(
     progress: Float,
     color: Color = WatchPalette.AccentBlue,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trackColor: Color = Color(0xFF242B38)
 ) {
     val clamped = progress.coerceIn(0f, 1f)
     Box(
@@ -252,7 +272,7 @@ fun IosProgressBar(
             .fillMaxWidth()
             .height(4.dp)
             .clip(CircleShape)
-            .background(Color(0xFF242B38))
+            .background(trackColor)
     ) {
         Box(
             modifier = Modifier

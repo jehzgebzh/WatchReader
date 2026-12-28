@@ -18,3 +18,16 @@
 -dontwarn com.google.zxing.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.mozilla.classfile.**
+
+# Keep Rhino interpreter core and sandboxed Legado JS bridge methods under R8
+-keep class com.watchreader.engine.source.LegadoJsBridge { public *; }
+-keep class com.watchreader.engine.source.LegadoSourceJsBinding { public *; }
+-keep class com.watchreader.engine.source.LegadoCookieJsBinding { public *; }
+-keep class org.mozilla.javascript.Context { *; }
+-keep class org.mozilla.javascript.ContextFactory { *; }
+-keep class org.mozilla.javascript.ClassShutter { *; }
+-keep class org.mozilla.javascript.ScriptableObject { *; }
+-keep class org.mozilla.javascript.NativeJSON { *; }
+-keep class org.mozilla.javascript.regexp.** { *; }

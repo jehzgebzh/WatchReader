@@ -22,6 +22,7 @@ import com.watchreader.ui.home.HomeHubScreen
 import com.watchreader.ui.links.CustomLinksScreen
 import com.watchreader.ui.reader.ReaderScreen
 import com.watchreader.ui.search.OnlineSearchScreen
+import com.watchreader.ui.settings.SettingsHelpScreen
 import com.watchreader.ui.sources.SourceManagerScreen
 import com.watchreader.ui.storage.StorageManagerScreen
 import com.watchreader.ui.update.AppUpdateScreen
@@ -42,6 +43,7 @@ private object Routes {
     const val CALIBRATION = "calibration"
     const val DEVICE_ADAPT = "device_adapt"
     const val APP_UPDATE = "app_update"
+    const val SETTINGS_HELP = "settings_help"
 
     fun reader(bookId: Long) = "reader/$bookId"
 }
@@ -83,7 +85,28 @@ fun WatchReaderNavHost(
                 onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
                 onOpenDeviceAdapt = { navController.navigate(Routes.DEVICE_ADAPT) },
                 onOpenBrowserSettings = { navController.navigate(Routes.BROWSER_SETTINGS) },
-                onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) }
+                onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
+                onOpenSettingsHelp = { navController.navigate(Routes.SETTINGS_HELP) }
+            )
+        }
+
+        composable(Routes.SETTINGS_HELP) {
+            SettingsHelpScreen(
+                bookRepository = bookRepository,
+                sourceRepository = sourceRepository,
+                readerPreferences = readerPreferences,
+                onOpenBookshelf = { navController.navigate(Routes.BOOKSHELF) },
+                onOpenOnlineSearch = { navController.navigate(Routes.ONLINE_SEARCH) },
+                onOpenWebBrowser = { navController.navigate(Routes.WEB_BROWSER) },
+                onOpenSources = { navController.navigate(Routes.SOURCES) },
+                onOpenWifiTransfer = { navController.navigate(Routes.WIFI_TRANSFER) },
+                onOpenCustomLinks = { navController.navigate(Routes.CUSTOM_LINKS) },
+                onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
+                onOpenDeviceAdapt = { navController.navigate(Routes.DEVICE_ADAPT) },
+                onOpenBrowserSettings = { navController.navigate(Routes.BROWSER_SETTINGS) },
+                onOpenStorage = { navController.navigate(Routes.STORAGE_MANAGER) },
+                onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
+                onBack = { navController.popBackStack() }
             )
         }
 
