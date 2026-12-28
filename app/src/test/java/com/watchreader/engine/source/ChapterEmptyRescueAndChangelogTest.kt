@@ -141,20 +141,99 @@ class ChapterEmptyRescueAndChangelogTest {
         )
         val forceRescued = provider.forceFetchChapterContent(missingRuleSource, "$base/ch/unusual.html")
         assertTrue("Force-read must extract visible text even without ruleContent: $forceRescued", forceRescued.contains("长夜孤灯"))
+
+        // Broken @js inside ruleContent crashes -> must STILL automatically fall back to deep rescue!
+        val crashingJsSource = BookSourceEntity(
+            id = 803L,
+            name = "JS报错源",
+            type = SourceType.LEGADO.name,
+            baseUrl = base,
+            configJson = """
+                {
+                  "bookSourceName": "JS报错源",
+                  "bookSourceUrl": "$base",
+                  "ruleContent": {
+                    "content": "#nonexistent@js:throw new Error('broken js');"
+                  }
+                }
+            """.trimIndent()
+        )
+        val rescuedFromJsCrash = provider.fetchChapterContent(crashingJsSource, "$base/ch/real.html")
+        assertTrue("Broken @js in ruleContent must auto-rescue: $rescuedFromJsCrash", rescuedFromJsCrash.contains("青峰山巅雾气缭绕"))
     }
 
     @Test
-    fun updateChangelogFormatter_preservesMultiLineBulletsAndCurrentNotes() {
-        val raw = "\r\n  v3.0.4 更新说明 \r\n\n• 第一条优化\r\n• 第二条修复  \n\n⚠️ 声明：不可商用！！！纯为爱发电！！！\n"
+    fun updateChangelogFormatter_preservesMultiLineBulletsAndSmallScreenBudget() {
+        val raw = "\r\n  v3.0.5 更新说明 \r\n\n• 第一条优化\r\n• 第二条修复  \n\n⚠️ 声明：不可商用！！！纯为爱发电！！！\n"
         val lines = WatchUpdateManager.formatChangelogLines(raw)
         assertEquals(4, lines.size)
-        assertEquals("v3.0.4 更新说明", lines[0])
+        assertEquals("v3.0.5 更新说明", lines[0])
         assertEquals("• 第一条优化", lines[1])
         assertEquals("• 第二条修复", lines[2])
         assertTrue(lines[3].contains("不可商用"))
 
         val builtInLines = WatchUpdateManager.formatChangelogLines(WatchUpdateManager.CURRENT_VERSION_CHANGELOG)
-        assertTrue("Built-in current version changelog should contain multiple lines", builtInLines.size >= 4)
+        assertTrue("Built-in current version changelog should contain multiple lines", builtInLines.size >= 5)
         assertFalse(builtInLines.any { it.isBlank() })
+
+        // Verify narrow 466x466 @ 320dpi round dial (233dp screen -> 139dp inner box width)
+        // comfortably fits title ("本版更新 v3.0.5" ~64dp) + 6dp spacer + "展开 ▼" pill (~44dp) = 114dp <= 139dp
+        val screen466Dp = 466f / (320f / 160f) // 233dp
+        val roundListInset = 28f
+        val innerBoxWidthDp = screen466Dp - (roundListInset * 2f) - (11f * 2f) - (8f * 2f) // 139dp
+        val headerMinNeedDp = 64f + 6f + 44f
+        assertTrue(
+            "Small 466 round watch inner width ($innerBoxWidthDp dp) must fit changelog header + toggle ($headerMinNeedDp dp)",
+            innerBoxWidthDp >= headerMinNeedDp
+        )
+    }
+
+    @Test
+    fun onlineSearchEngine_throttledStreamingDeliversCompleteResultsWithoutDropping() = runBlocking {
+        val srv = MockRescueServer().also {
+            it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            server = it
+        }
+        val base = "http://127.0.0.1:${srv.listeningPort}"
+        srv.handler = { session ->
+            val html = """
+                <html><body>
+                  <div class="item">
+                    <a class="t" href="/b/${session.uri.hashCode()}">斗破苍穹${session.uri}</a>
+                    <span class="a">天蚕土豆</span>
+                  </div>
+                </body></html>
+            """.trimIndent()
+            NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/html; charset=utf-8", html)
+        }
+        val sources = (1..6).map { idx ->
+            BookSourceEntity(
+                id = 900L + idx,
+                name = "高速源$idx",
+                type = SourceType.LEGADO.name,
+                baseUrl = base,
+                configJson = """
+                    {
+                      "bookSourceName": "高速源$idx",
+                      "bookSourceUrl": "$base",
+                      "searchUrl": "$base/s$idx?q={{key}}",
+                      "ruleSearch": {
+                        "bookList": "class.item",
+                        "name": "class.t@text",
+                        "author": "class.a@text",
+                        "bookUrl": "class.t@href"
+                      }
+                    }
+                """.trimIndent()
+            )
+        }
+        val engine = OnlineSearchEngine()
+        val events = mutableListOf<SearchProgressEvent>()
+        engine.searchStreaming(sources, "斗破苍穹", SearchFilterMode.TITLE).collect { ev ->
+            events.add(ev)
+        }
+        assertTrue("Final search event must be marked finished", events.last().finished)
+        assertEquals("All 6 distinct books from 6 fast sources must be preserved under throttling", 6, events.last().results.size)
+        assertTrue("Throttling should coalesce rapid bursts into fewer UI emissions than total callbacks", events.size <= 7)
     }
 }

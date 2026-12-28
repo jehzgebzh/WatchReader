@@ -148,7 +148,8 @@ fun WatchReaderNavHost(
     val allowSwipeDismiss = canGoBack && currentRoute !is WatchRoute.WebBrowser
     val density = LocalDensity.current
     val edgeZonePx = with(density) { 36.dp.toPx() }
-    var swipeOffsetX by remember(currentRoute) { mutableFloatStateOf(0f) }
+    // Read exclusively inside graphicsLayer draw phase so back-swipe dragging causes ZERO recompositions!
+    val swipeOffsetXState = remember(currentRoute) { mutableFloatStateOf(0f) }
 
     Box(
         modifier = Modifier
@@ -167,7 +168,7 @@ fun WatchReaderNavHost(
                                 if (over > 0f) {
                                     change.consume()
                                     totalDragX = over
-                                    swipeOffsetX = totalDragX.coerceAtLeast(0f)
+                                    swipeOffsetXState.floatValue = totalDragX.coerceAtLeast(0f)
                                 }
                             }
                             if (drag != null && totalDragX > 0f) {
@@ -176,17 +177,17 @@ fun WatchReaderNavHost(
                                     if (dx != 0f) {
                                         change.consume()
                                         totalDragX = (totalDragX + dx).coerceAtLeast(0f)
-                                        swipeOffsetX = totalDragX
+                                        swipeOffsetXState.floatValue = totalDragX
                                     }
                                 }
                                 val dismissThreshold = (size.width * 0.28f).coerceAtLeast(48f)
                                 val shouldDismiss = completed && totalDragX >= dismissThreshold
-                                swipeOffsetX = 0f
+                                swipeOffsetXState.floatValue = 0f
                                 if (shouldDismiss) {
                                     popBackStack()
                                 }
                             } else {
-                                swipeOffsetX = 0f
+                                swipeOffsetXState.floatValue = 0f
                             }
                         }
                     }
@@ -199,8 +200,9 @@ fun WatchReaderNavHost(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    if (swipeOffsetX > 0.5f) {
-                        translationX = swipeOffsetX
+                    val ox = swipeOffsetXState.floatValue
+                    if (ox > 0.5f) {
+                        translationX = ox
                     }
                 }
         ) {

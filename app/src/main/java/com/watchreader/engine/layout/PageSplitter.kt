@@ -3,14 +3,17 @@ package com.watchreader.engine.layout
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
+import com.watchreader.engine.device.WatchPerfProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
+@Immutable
 data class ReaderPage(
     val pageIndex: Int,
     val startCharOffset: Int,
@@ -18,6 +21,7 @@ data class ReaderPage(
     val text: String
 )
 
+@Immutable
 data class ScrollParagraph(
     val index: Int,
     val startCharOffset: Int,
@@ -41,9 +45,35 @@ object PageSplitter {
     private const val STATIC_LAYOUT_CHUNK_CHARS = 16_000
     private const val MAX_SCROLL_CHUNK_CHARS = 520
 
+    private data class PageCacheKey(
+        val contentHash: Int,
+        val contentLen: Int,
+        val sampleHeadHash: Int,
+        val fontSizePxInt: Int,
+        val lineHeightPxInt: Int,
+        val maxWidthPx: Int,
+        val maxHeightPx: Int
+    )
+
+    private val pageCacheLock = Any()
+    private val pageCache = object : LinkedHashMap<PageCacheKey, List<ReaderPage>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PageCacheKey, List<ReaderPage>>?): Boolean {
+            val maxEntries = if (WatchPerfProfile.current.isLowSpecSmoothMode) 3 else 6
+            return size > maxEntries
+        }
+    }
+
+    fun clearCache(): Int = synchronized(pageCacheLock) {
+        val count = pageCache.size
+        pageCache.clear()
+        count
+    }
+
+    internal fun cacheSizeForTest(): Int = synchronized(pageCacheLock) { pageCache.size }
+
     /**
-     * O(N) background-thread chapter paginator using Android StaticLayout + TextPaint.
-     * Typically completes a full chapter in 10-40ms on smartwatch CPUs with 0ms Main Thread work.
+     * O(N) background-thread chapter paginator using Android StaticLayout + TextPaint,
+     * backed by a bounded LRU cache so revisiting chapters or toggling modes resolves in 0ms.
      */
     suspend fun splitChapterFastAsync(
         content: String,
@@ -55,6 +85,17 @@ object PageSplitter {
         if (content.isEmpty() || maxWidthPx <= 0 || maxHeightPx <= 0) {
             return@withContext listOf(ReaderPage(0, 0, content.length, content))
         }
+
+        val cacheKey = PageCacheKey(
+            contentHash = content.hashCode(),
+            contentLen = content.length,
+            sampleHeadHash = content.take(64).hashCode(),
+            fontSizePxInt = (fontSizePx * 10f).toInt(),
+            lineHeightPxInt = (lineHeightPx * 10f).toInt(),
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = maxHeightPx
+        )
+        synchronized(pageCacheLock) { pageCache[cacheKey] }?.let { return@withContext it }
 
         // Slight width safety margin (96%) prevents any single line from wrapping an extra line in Compose Text
         val safeWidthPx = (maxWidthPx * 0.96f).toInt().coerceAtLeast(32)
@@ -132,11 +173,15 @@ object PageSplitter {
             chunkStart = chunkEnd
         }
 
-        if (pages.isEmpty()) {
+        val finalPages = if (pages.isEmpty()) {
             listOf(ReaderPage(0, 0, content.length, content))
         } else {
             pages
         }
+        synchronized(pageCacheLock) {
+            pageCache[cacheKey] = finalPages
+        }
+        finalPages
     }
 
     private fun isLineBlank(content: String, start: Int, end: Int): Boolean {

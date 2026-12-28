@@ -31,6 +31,9 @@ object LegadoRuleEvaluator {
     private val PUT_BLOCK_REGEX = Regex("""@put:\s*\{([^{}]*)\}""", RegexOption.IGNORE_CASE)
     private val GET_TOKEN_REGEX = Regex("""@get:\s*\{([^{}]+)\}""", RegexOption.IGNORE_CASE)
     private val PURE_GET_REGEX = Regex("""^\s*@get:\s*\{([^{}]+)\}\s*$""", RegexOption.IGNORE_CASE)
+    private val CAPTURE_GROUP_REF_REGEX = Regex("""\$(\d+)""")
+    private val JSON_FILTER_CMP_REGEX = Regex("""@\.([\w-]+)\s*(==|!=|>|<|>=|<=)\s*['"]?([^'"]+)['"]?""")
+    private val JSON_FILTER_KEY_REGEX = Regex("""@\.([\w-]+)""")
 
     /**
      * Replaces `{{ ... }}` blocks while respecting nested `{ ... }` pairs (e.g. `{{@get:{bid}}}`
@@ -201,7 +204,7 @@ object LegadoRuleEvaluator {
         if (staticRule.isEmpty()) return ""
         for (alt in splitAlternatives(staticRule)) {
             val regexSpec = splitRegex(alt)
-            val replaced = Regex("""\$(\d+)""").replace(regexSpec.selectorExpr) { m ->
+            val replaced = CAPTURE_GROUP_REF_REGEX.replace(regexSpec.selectorExpr) { m ->
                 val idx = m.groupValues[1].toIntOrNull() ?: -1
                 groups.getOrNull(idx).orEmpty()
             }.trim()
@@ -1287,7 +1290,7 @@ object LegadoRuleEvaluator {
     private fun matchesJsonFilter(el: JsonElement, cond: String): Boolean {
         if (!el.isJsonObject) return false
         val obj = el.asJsonObject
-        Regex("""@\.([\w-]+)\s*(==|!=|>|<|>=|<=)\s*['"]?([^'"]+)['"]?""").matchEntire(cond)?.let { m ->
+        JSON_FILTER_CMP_REGEX.matchEntire(cond)?.let { m ->
             val field = m.groupValues[1]
             val op = m.groupValues[2]
             val expected = m.groupValues[3].trim()
@@ -1303,7 +1306,7 @@ object LegadoRuleEvaluator {
                 else -> false
             }
         }
-        Regex("""@\.([\w-]+)""").matchEntire(cond)?.let { m ->
+        JSON_FILTER_KEY_REGEX.matchEntire(cond)?.let { m ->
             val actualEl = obj.get(m.groupValues[1]) ?: return false
             return !actualEl.isJsonNull && (!actualEl.isJsonPrimitive || actualEl.asString.isNotBlank())
         }
@@ -1349,7 +1352,7 @@ object LegadoRuleEvaluator {
                 if (spec.replacement.isEmpty()) {
                     match.value.trim()
                 } else {
-                    Regex("""\$(\d+)""").replace(spec.replacement) { gm ->
+                    CAPTURE_GROUP_REF_REGEX.replace(spec.replacement) { gm ->
                         val idx = gm.groupValues[1].toIntOrNull() ?: 0
                         match.groupValues.getOrNull(idx).orEmpty()
                     }.trim()

@@ -302,7 +302,7 @@ object WebBookExtractor {
         // Strategy A: Explicit chapter-title pattern links across main containers
         val regexCandidates = LinkedHashMap<String, String>()
         for (a in doc.select("a[href]")) {
-            val text = a.text().replace(Regex("""\s+"""), " ").trim()
+            val text = MULTI_WHITESPACE_REGEX.replace(a.text(), " ").trim()
             if (text.length < 2 || text.length > 60) continue
             if (isNavNoise(text)) continue
             val href = LegadoRuleEvaluator.resolveUrl(pageUrl, a.attr("href"))
@@ -332,7 +332,7 @@ object WebBookExtractor {
 
             val cluster = LinkedHashMap<String, String>()
             for (a in directOrNestedLinks) {
-                val text = a.text().replace(Regex("""\s+"""), " ").trim()
+                val text = MULTI_WHITESPACE_REGEX.replace(a.text(), " ").trim()
                 if (text.length < 2 || text.length > 50 || isNavNoise(text)) continue
                 val href = LegadoRuleEvaluator.resolveUrl(pageUrl, a.attr("href"))
                 if (!isValidHttpLink(href, normalizedSelf)) continue
@@ -382,6 +382,14 @@ object WebBookExtractor {
         RegexOption.IGNORE_CASE
     )
     private val UNICODE_ESCAPE_REGEX = Regex("""\\u([0-9a-fA-F]{4})""")
+    private val MULTI_WHITESPACE_REGEX = Regex("""\s+""")
+    private val HTML_BR_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+    private val HTML_CLOSE_P_REGEX = Regex("""</p>""", RegexOption.IGNORE_CASE)
+    private val HTML_CLOSE_DIV_REGEX = Regex("""</div>""", RegexOption.IGNORE_CASE)
+    private val HTML_CLOSE_HEADING_REGEX = Regex("""</h[1-6]>""", RegexOption.IGNORE_CASE)
+    private val HTML_CLOSE_LI_REGEX = Regex("""</li>""", RegexOption.IGNORE_CASE)
+    private val TITLE_SEP_REGEX = Regex("""\s*[-_|—·]\s*""")
+    private val UNSAFE_FILE_CHARS_REGEX = Regex("""[<>:"/\\|?*\u0000-\u001F]""")
 
     /**
      * Detects `<meta http-equiv="refresh">` or simple inline JS redirects (`location.href = '...'`)
@@ -551,10 +559,9 @@ object WebBookExtractor {
     }
 
     private fun cleanPossiblyHtmlOrEscapedText(raw: String): String {
-        val withBreaks = raw
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</p>""", RegexOption.IGNORE_CASE), "\n\n")
-            .replace(Regex("""</div>""", RegexOption.IGNORE_CASE), "\n")
+        val withBreaks = HTML_BR_REGEX.replace(raw, "\n")
+            .let { HTML_CLOSE_P_REGEX.replace(it, "\n\n") }
+            .let { HTML_CLOSE_DIV_REGEX.replace(it, "\n") }
         val plain = if (withBreaks.contains('<') && withBreaks.contains('>')) {
             Jsoup.parse(withBreaks).wholeText()
         } else {
@@ -636,12 +643,11 @@ object WebBookExtractor {
     }
 
     private fun elementToCleanParagraphs(el: Element): String {
-        val html = el.html()
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</p>""", RegexOption.IGNORE_CASE), "\n\n")
-            .replace(Regex("""</div>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</h[1-6]>""", RegexOption.IGNORE_CASE), "\n\n")
-            .replace(Regex("""</li>""", RegexOption.IGNORE_CASE), "\n")
+        val html = HTML_BR_REGEX.replace(el.html(), "\n")
+            .let { HTML_CLOSE_P_REGEX.replace(it, "\n\n") }
+            .let { HTML_CLOSE_DIV_REGEX.replace(it, "\n") }
+            .let { HTML_CLOSE_HEADING_REGEX.replace(it, "\n\n") }
+            .let { HTML_CLOSE_LI_REGEX.replace(it, "\n") }
 
         val plain = Jsoup.parse(html).wholeText()
         return plain.replace("\r\n", "\n")
@@ -663,7 +669,7 @@ object WebBookExtractor {
         val rawTitle = doc.title().trim()
         val candidate = when {
             h1.length in 2..36 -> h1
-            rawTitle.isNotBlank() -> rawTitle.split(Regex("""\s*[-_|—·]\s*""")).firstOrNull()?.trim().orEmpty()
+            rawTitle.isNotBlank() -> rawTitle.split(TITLE_SEP_REGEX).firstOrNull()?.trim().orEmpty()
             else -> ""
         }
         return candidate.ifBlank {
@@ -712,7 +718,7 @@ object WebBookExtractor {
     }
 
     private fun ensureChapterHeading(index: Int, rawTitle: String): String {
-        val clean = rawTitle.replace(Regex("""\s+"""), " ").trim()
+        val clean = MULTI_WHITESPACE_REGEX.replace(rawTitle, " ").trim()
         return if (ChapterRegexMatcher.isChapterHeading(clean)) {
             clean
         } else {
@@ -762,7 +768,7 @@ object WebBookExtractor {
     }
 
     private fun buildSafeTxtFile(destDir: File, title: String): File {
-        val safe = title.replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_").trim().take(40)
+        val safe = UNSAFE_FILE_CHARS_REGEX.replace(title, "_").trim().take(40)
             .ifBlank { "web_book_${System.currentTimeMillis()}" }
         return File(destDir, "$safe.txt")
     }

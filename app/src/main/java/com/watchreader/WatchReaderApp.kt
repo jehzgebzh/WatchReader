@@ -9,6 +9,7 @@ import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.device.WatchPerfProfile
+import com.watchreader.engine.layout.PageSplitter
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.update.WatchUpdateManager
@@ -42,8 +43,6 @@ class WatchReaderApp : Application() {
     override fun onCreate() {
         super.onCreate()
         WatchPerfProfile.init(this)
-        SourceCookieStore.init(this)
-        BrowserDownloadHistoryStore.init(this)
         database = AppDatabase.getInstance(this)
         onlineSearchEngine = OnlineSearchEngine()
         sourceRepository = SourceRepository(database)
@@ -54,9 +53,11 @@ class WatchReaderApp : Application() {
             onlineSearchEngine = onlineSearchEngine
         )
         readerPreferences = ReaderPreferences(this)
-        // Background cold-start tasks: zero main-thread Binder IPC or DB stalls on first frame;
-        // on Android 7 / low-RAM watches, yield briefly & drop thread priority so first paint stays instant.
+        // Background cold-start tasks: zero main-thread SharedPreferences/Gson disk I/O or DB stalls on first frame;
+        // stores initialize immediately on IO thread while heavier seed/inspection tasks defer cleanly on low-RAM watches.
         appInitScope.launch {
+            runCatching { SourceCookieStore.init(this@WatchReaderApp) }
+            runCatching { BrowserDownloadHistoryStore.init(this@WatchReaderApp) }
             val perf = WatchPerfProfile.current
             if (perf.coldStartDeferMs > 0L) {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
@@ -82,6 +83,7 @@ class WatchReaderApp : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         ) {
+            PageSplitter.clearCache()
             if (::bookRepository.isInitialized) {
                 runCatching { bookRepository.clearMemoryChapterCache() }
             }
@@ -90,6 +92,7 @@ class WatchReaderApp : Application() {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        PageSplitter.clearCache()
         if (::bookRepository.isInitialized) {
             runCatching { bookRepository.clearMemoryChapterCache() }
         }

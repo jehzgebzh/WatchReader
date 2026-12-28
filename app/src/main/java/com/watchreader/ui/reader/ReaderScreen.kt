@@ -175,15 +175,6 @@ fun ReaderScreen(
         onDispose { view.keepScreenOn = prev }
     }
 
-    // Clock & battery status refreshed gently every 30s
-    var clockAndBattery by remember { mutableStateOf(readClockAndBattery(context)) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            clockAndBattery = readClockAndBattery(context)
-            delay(30_000L)
-        }
-    }
-
     val horizontalPadding = shapeSpec.readerHorizontalBaseDp + settings.extraPaddingDp.dp
     val readerTextColor = remember(settings.textBrightnessLevel) {
         when (settings.textBrightnessLevel) {
@@ -206,6 +197,11 @@ fun ReaderScreen(
         if (!st.isLoading && st.book != null) {
             viewModel.saveProgress(st.currentChapterIndex, currentCharOffsetRef[0])
         }
+    }
+
+    // Guarantee rescued chapters captured from WebBookBrowserScreen reload immediately on return
+    LaunchedEffect(bookId) {
+        viewModel.reloadFromCacheIfRescued()
     }
 
     DisposableEffect(lifecycleOwner, bookId) {
@@ -293,39 +289,48 @@ fun ReaderScreen(
         }
     }
 
-    // Single centralized crown consumer (zero allocations / zero recompositions per tick)
-    LaunchedEffect(lifecycleOwner, scrollListState) {
+    // Centralized crown consumer:
+    // - SCROLL mode uses frame-coalesced deltas (1 layout pass per vsync frame even on 120Hz optical crowns)
+    // - PAGE_TURN mode processes ticks immediately with zero allocation via CrownTurnAccumulator
+    LaunchedEffect(lifecycleOwner, scrollListState, settings.crownMode) {
         var resetBarJob: Job? = null
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { raw ->
-                if (latestOverlay != ReaderOverlay.NONE || latestIsLoading) return@collect
-                val s = latestSettings
-                val directedDelta = s.applyCrownDirection(raw.deltaPixels)
-
-                when (s.crownMode) {
-                    CrownMode.SCROLL -> {
-                        scrollListState.dispatchRawDelta(directedDelta * s.crownScrollSpeed)
+            if (settings.crownMode == CrownMode.SCROLL) {
+                CrownEventBus.collectCoalescedScrollDeltas(
+                    transform = { raw ->
+                        if (latestOverlay != ReaderOverlay.NONE || latestIsLoading) 0f
+                        else {
+                            val s = latestSettings
+                            s.applyCrownDirection(raw.deltaPixels) * s.crownScrollSpeed
+                        }
+                    },
+                    onFrameDelta = { delta ->
+                        scrollListState.dispatchRawDelta(delta)
                     }
-                    CrownMode.PAGE_TURN -> {
-                        val result = crownAccumulator.onRotaryDelta(directedDelta, raw.uptimeMillis)
-                        crownProgressState.floatValue = result.progressRatio
-                        resetBarJob?.cancel()
-                        when (result.action) {
-                            CrownPageAction.NEXT_PAGE -> {
-                                if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                pageCallbacks.onNext()
-                            }
-                            CrownPageAction.PREV_PAGE -> {
-                                if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                pageCallbacks.onPrev()
-                            }
-                            CrownPageAction.NONE -> {
-                                if (abs(result.progressRatio) > 0.01f) {
-                                    resetBarJob = launch {
-                                        delay(680L)
-                                        crownProgressState.floatValue = 0f
-                                        crownAccumulator.reset()
-                                    }
+                )
+            } else {
+                CrownEventBus.events.collect { raw ->
+                    if (latestOverlay != ReaderOverlay.NONE || latestIsLoading) return@collect
+                    val s = latestSettings
+                    val directedDelta = s.applyCrownDirection(raw.deltaPixels)
+                    val result = crownAccumulator.onRotaryDelta(directedDelta, raw.uptimeMillis)
+                    crownProgressState.floatValue = result.progressRatio
+                    resetBarJob?.cancel()
+                    when (result.action) {
+                        CrownPageAction.NEXT_PAGE -> {
+                            if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            pageCallbacks.onNext()
+                        }
+                        CrownPageAction.PREV_PAGE -> {
+                            if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            pageCallbacks.onPrev()
+                        }
+                        CrownPageAction.NONE -> {
+                            if (abs(result.progressRatio) > 0.01f) {
+                                resetBarJob = launch {
+                                    delay(680L)
+                                    crownProgressState.floatValue = 0f
+                                    crownAccumulator.reset()
                                 }
                             }
                         }
@@ -440,13 +445,19 @@ fun ReaderScreen(
             }
 
             else -> {
+                // Only split scroll paragraphs when SCROLL mode is active (0ms overhead in PAGE_TURN mode!)
                 val scrollParagraphs by produceState<List<ScrollParagraph>>(
                     initialValue = emptyList(),
+                    settings.crownMode,
                     uiState.chapterText,
                     uiState.chapterChangeToken
                 ) {
-                    value = withContext(Dispatchers.Default) {
-                        PageSplitter.splitIntoScrollParagraphs(uiState.chapterText)
+                    value = if (settings.crownMode == CrownMode.SCROLL) {
+                        withContext(Dispatchers.Default) {
+                            PageSplitter.splitIntoScrollParagraphs(uiState.chapterText)
+                        }
+                    } else {
+                        emptyList()
                     }
                 }
                 val fontSizePx = with(density) { settings.fontSizeSp.sp.toPx() }
@@ -462,8 +473,7 @@ fun ReaderScreen(
                             bottom = shapeSpec.readerBottomDp
                         )
                 ) {
-                    // Top status bar: chapter title + time & battery
-                    // On 466x466 round dials, contracts horizontally by readerHeaderInsetDp so corners never clip
+                    // Top status bar: chapter title + isolated clock/battery leaf (zero full-screen recompose on tick!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -480,11 +490,8 @@ fun ReaderScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = clockAndBattery,
-                            color = WatchPalette.TextSecondary,
-                            fontSize = 10.sp,
-                            maxLines = 1,
+                        ReaderClockAndBatteryText(
+                            context = context,
                             modifier = Modifier.padding(start = 6.dp)
                         )
                     }
@@ -613,14 +620,14 @@ fun ReaderScreen(
                                 }
                             }
 
+                            // Stable pointerInput keys (zero coroutine teardown/recreation on page flip!)
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .pointerInput(safePageIdx, pages.size, swipeThresholdPx, leftEdgeGuardPx) {
+                                    .pointerInput(swipeThresholdPx, leftEdgeGuardPx) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
-                                            // Leave left edge unconsumed so Wear OS SwipeDismissableNavHost
-                                            // smoothly handles edge-swipe exit back to bookshelf.
+                                            // Leave left edge unconsumed so NavHost smoothly handles edge-swipe exit.
                                             if (down.position.x < leftEdgeGuardPx) {
                                                 return@awaitEachGesture
                                             }
@@ -654,11 +661,11 @@ fun ReaderScreen(
                                             }
                                         }
                                     }
-                                    .pointerInput(settings.tapPageTurnEnabled, safePageIdx, pages.size) {
+                                    .pointerInput(Unit) {
                                         detectTapGestures { offset ->
                                             val ratioX = offset.x / size.width.toFloat().coerceAtLeast(1f)
                                             when {
-                                                !settings.tapPageTurnEnabled -> {
+                                                !latestSettings.tapPageTurnEnabled -> {
                                                     activeOverlay = ReaderOverlay.QUICK_MENU
                                                 }
                                                 ratioX < 0.26f -> pageCallbacks.onPrev()
@@ -681,8 +688,8 @@ fun ReaderScreen(
                                     AnimatedContent(
                                         targetState = currentPage.pageIndex to currentPage.text,
                                         transitionSpec = {
-                                            fadeIn(animationSpec = tween(120)) togetherWith
-                                                fadeOut(animationSpec = tween(90))
+                                            fadeIn(animationSpec = tween(75)) togetherWith
+                                                fadeOut(animationSpec = tween(55))
                                         },
                                         label = "reader_page_fade"
                                     ) { (_, pageText) ->
@@ -758,7 +765,8 @@ fun ReaderScreen(
                             ) {
                                 items(
                                     items = scrollParagraphs,
-                                    key = { it.index }
+                                    key = { it.index },
+                                    contentType = { "scroll_para" }
                                 ) { para ->
                                     Text(
                                         text = para.text,
@@ -1084,6 +1092,27 @@ private fun ScrollListProgressText(
         fontSize = 9.5.sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun ReaderClockAndBatteryText(
+    context: Context,
+    modifier: Modifier = Modifier
+) {
+    var clockAndBattery by remember { mutableStateOf(readClockAndBattery(context)) }
+    LaunchedEffect(context) {
+        while (true) {
+            delay(30_000L)
+            clockAndBattery = readClockAndBattery(context)
+        }
+    }
+    Text(
+        text = clockAndBattery,
+        color = WatchPalette.TextSecondary,
+        fontSize = 10.sp,
+        maxLines = 1,
+        modifier = modifier
     )
 }
 

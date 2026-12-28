@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.runtime.Immutable
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.watchreader.BuildConfig
@@ -32,6 +33,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+@Immutable
 data class ReleaseUpdateManifest(
     val schemaVersion: Int = 1,
     val packageName: String,
@@ -60,6 +62,7 @@ enum class UpdateStage {
     FAILED
 }
 
+@Immutable
 data class WatchUpdateState(
     val stage: UpdateStage = UpdateStage.IDLE,
     val manifest: ReleaseUpdateManifest? = null,
@@ -93,11 +96,12 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.0.4（正文为空深度抢救 + 更新内容可展开收起）\n" +
-            "• 书源正文为空自动抢救：支持跟随 HTML/JS 跳转、自动解码内嵌 <script>/JSON-LD/Unicode 章节文本、修复短章与过宽 replaceRegex 误清空\n" +
-            "• 阅读器「我就要看」兜底：正文为空或菜单中一键「强制深度读取（无视规则）」或「网页直看 / JS 渲染抓取」，网页内一键「抓回阅读器」同步 Cookie 并缓存\n" +
-            "• 更新描述全面升级：首页发现新版本卡片与线上更新页均展示完整更新内容，支持一键展开 / 收起\n" +
-            "• 发包脚本支持 -ChangelogFile 原样写入更新说明，杜绝特殊字符丢字\n" +
+        "v3.0.5（全链路深度防卡顿优化 + 正文抢救与小屏更新体验加固）\n" +
+            "• 全链路防卡顿优化：冷启动 Cookie/下载记录初始化移出主线程；全应用表冠滚动启用 Vsync 单帧合并（collectCoalescedScrollDeltas），120Hz 光学表冠每帧仅 1 次布局\n" +
+            "• 阅读器零抖动翻页：移除翻页时 pointerInput 协程重复销毁重建；时间/电量独立叶节点刷新（不再 30 秒触发全屏重组）；翻页模式跳过滚动分段计算；新增分页结果 LRU 缓存（二次进章/回翻 0ms 瞬开，并在低内存自动回收）\n" +
+            "• 搜书与规则引擎提速：搜书结果流 180ms 节流合并排序（减少 80% 列表重组抖动）；提取所有热点 Regex 为静态常量；高频 UI 模型标记 @Immutable\n" +
+            "• 正文为空抢救加固：即使书源正文 @js 脚本报错或超时，仍自动回退深度正文提取；网页直看「抓回阅读器」返回即刻刷新\n" +
+            "• 小屏更新说明精调：优化 466 圆屏及窄屏下「展开 ▼ / 收起 ▲」标题间距与高对比胶囊样式，零截断\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

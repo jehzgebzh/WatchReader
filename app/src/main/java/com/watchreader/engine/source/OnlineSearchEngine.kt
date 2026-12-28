@@ -53,6 +53,8 @@ class OnlineSearchEngine {
     companion object {
         private const val MAX_CONCURRENT_SOURCES = 4
         private const val PER_SOURCE_TIMEOUT_MS = 9_500L
+        /** Coalesce intermediate search UI updates so 24-48 source callbacks don't thrash LazyColumn recomposition */
+        private const val MIN_UI_EMIT_INTERVAL_MS = 180L
         /** Protect watch CPU/RAM/battery when user enables dozens or hundreds of sources simultaneously */
         const val MAX_UNPINNED_SOURCES_PER_SEARCH = 24
         const val MAX_SIMILAR_SOURCES_PER_SEARCH = 16
@@ -163,12 +165,17 @@ class OnlineSearchEngine {
             val seenKeys = HashSet<String>()
             val errors = LinkedHashSet<String>()
             var completed = 0
+            var lastEmitMs = 0L
+            var hasEmittedNonEmpty = false
+            var lastSorted: List<OnlineBookResult> = emptyList()
+            var dirtySinceLastSort = false
 
             for (batch in channel) {
                 completed++
                 if (!batch.errorSummary.isNullOrBlank()) {
                     errors.add(batch.errorSummary)
                 }
+                var addedCount = 0
                 for (item in batch.items) {
                     // Enforce strict exact author matching across ALL providers in AUTHOR mode
                     if (filterMode == SearchFilterMode.AUTHOR &&
@@ -179,21 +186,34 @@ class OnlineSearchEngine {
                     val key = "${item.sourceId}|${item.bookUrl}"
                     if (seenKeys.add(key)) {
                         merged.add(item.copy(workCategory = WorkCategoryClassifier.classify(item, cleanKeyword)))
+                        addedCount++
                     }
                 }
-                val annotated = SimilarBookMatcher.annotateMatchTags(merged, cleanKeyword, filterMode)
-                val sorted = annotated.sortedByDescending {
-                    SearchResultFilter.relevanceScore(it, cleanKeyword, filterMode, weights)
-                }
+                if (addedCount > 0) dirtySinceLastSort = true
                 val isDone = completed >= total
+                val nowMs = System.currentTimeMillis()
+                val shouldEmitFirstHits = !hasEmittedNonEmpty && merged.isNotEmpty()
+                val shouldEmit = isDone || shouldEmitFirstHits || (nowMs - lastEmitMs >= MIN_UI_EMIT_INTERVAL_MS)
+                if (!shouldEmit) continue
+
+                if (dirtySinceLastSort) {
+                    val annotated = SimilarBookMatcher.annotateMatchTags(merged, cleanKeyword, filterMode)
+                    lastSorted = annotated.sortedByDescending {
+                        SearchResultFilter.relevanceScore(it, cleanKeyword, filterMode, weights)
+                    }
+                    dirtySinceLastSort = false
+                }
+                if (lastSorted.isNotEmpty()) hasEmittedNonEmpty = true
+                lastEmitMs = nowMs
+
                 val warning = when {
-                    isDone && sorted.isEmpty() && errors.isNotEmpty() -> errors.take(2).joinToString("；")
+                    isDone && lastSorted.isEmpty() && errors.isNotEmpty() -> errors.take(2).joinToString("；")
                     wasCapped -> capNotice
                     else -> null
                 }
                 emit(
                     SearchProgressEvent(
-                        results = sorted,
+                        results = lastSorted,
                         completedSources = completed,
                         totalSources = total,
                         finished = isDone,
@@ -256,29 +276,47 @@ class OnlineSearchEngine {
             val merged = mutableListOf<OnlineBookResult>()
             val seenKeys = HashSet<String>().apply { add(seedKey) }
             var completed = 0
+            var lastEmitMs = 0L
+            var hasEmittedNonEmpty = false
+            var lastDecorated: List<OnlineBookResult> = emptyList()
+            var dirtySinceLastScore = false
 
             for (batch in channel) {
                 completed++
+                var addedCount = 0
                 for (item in batch.items) {
                     val key = "${item.sourceId}|${item.bookUrl}"
                     if (seenKeys.add(key)) {
                         merged.add(item)
+                        addedCount++
                     }
                 }
-                val scored = if (byContent) {
-                    SimilarBookMatcher.findSimilarContentBooks(seedBook, merged, limit = 20)
-                } else {
-                    SimilarBookMatcher.findSimilarTitleBooks(seedBook, merged, limit = 20)
+                if (addedCount > 0) dirtySinceLastScore = true
+                val isDone = completed >= total
+                val nowMs = System.currentTimeMillis()
+                val shouldEmit = isDone || (!hasEmittedNonEmpty && merged.isNotEmpty()) ||
+                    (nowMs - lastEmitMs >= MIN_UI_EMIT_INTERVAL_MS)
+                if (!shouldEmit) continue
+
+                if (dirtySinceLastScore) {
+                    val scored = if (byContent) {
+                        SimilarBookMatcher.findSimilarContentBooks(seedBook, merged, limit = 20)
+                    } else {
+                        SimilarBookMatcher.findSimilarTitleBooks(seedBook, merged, limit = 20)
+                    }
+                    lastDecorated = scored.map { m ->
+                        m.book.copy(matchTag = m.reason, similarityScore = m.score)
+                    }
+                    dirtySinceLastScore = false
                 }
-                val decorated = scored.map { m ->
-                    m.book.copy(matchTag = m.reason, similarityScore = m.score)
-                }
+                if (lastDecorated.isNotEmpty()) hasEmittedNonEmpty = true
+                lastEmitMs = nowMs
                 emit(
                     SearchProgressEvent(
-                        results = decorated,
+                        results = lastDecorated,
                         completedSources = completed,
                         totalSources = total,
-                        finished = completed >= total
+                        finished = isDone
                     )
                 )
             }

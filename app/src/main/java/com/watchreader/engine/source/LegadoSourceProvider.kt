@@ -617,53 +617,59 @@ class LegadoSourceProvider : OnlineBookProvider {
                 chapterUrl = resp.finalUrl
             )
             val split = LegadoRuleEvaluator.splitRuleAndJs(contentRuleRaw)
-            val preBody = LegadoRuleEvaluator.applyPreJs(resp.bodyText, split, contentJsCtx, cookieJar)
+            val preBody = runCatching {
+                LegadoRuleEvaluator.applyPreJs(resp.bodyText, split, contentJsCtx, cookieJar)
+            }.getOrDefault(resp.bodyText)
 
             val jsonRoot = LegadoRuleEvaluator.tryParseJson(preBody)
             var extracted = ""
             var nextRaw = ""
             if (contentRuleRaw.isNotBlank()) {
-                if (LegadoRuleEvaluator.isAllInOneRegexRule(contentRuleRaw)) {
-                    val matches = LegadoRuleEvaluator.selectRegexMatches(preBody, contentRuleRaw)
-                    extracted = matches.mapNotNull { g ->
-                        (g.getOrNull(1) ?: g.firstOrNull())?.trim()?.takeIf { it.isNotEmpty() }
-                    }.joinToString("\n\n")
-                } else if (jsonRoot != null) {
-                    extracted = if (split.coreRule.isNotBlank()) {
-                        LegadoRuleEvaluator.evalJsonString(jsonRoot, split.coreRule, resp.finalUrl, sharedVars)
-                    } else {
-                        preBody
-                    }
-                    nextRaw = if (nextContentRule.isNotBlank()) {
-                        evalJsonFieldWithJs(jsonRoot, nextContentRule, contentJsCtx, cookieJar)
-                    } else {
-                        ""
-                    }
-                } else {
-                    val doc = Jsoup.parse(preBody, resp.finalUrl)
-                    val ruleUsesScript = split.coreRule.contains("script", ignoreCase = true)
-                    if (!ruleUsesScript) {
-                        doc.select("script, style").remove()
-                    }
-                    extracted = if (split.coreRule.isNotBlank()) {
-                        val ruleToRun = when {
-                            LegadoRuleEvaluator.isXPathExpression(split.coreRule) -> split.coreRule
-                            split.coreRule.contains("@") -> split.coreRule
-                            else -> "${split.coreRule}@html"
+                runCatching {
+                    if (LegadoRuleEvaluator.isAllInOneRegexRule(contentRuleRaw)) {
+                        val matches = LegadoRuleEvaluator.selectRegexMatches(preBody, contentRuleRaw)
+                        extracted = matches.mapNotNull { g ->
+                            (g.getOrNull(1) ?: g.firstOrNull())?.trim()?.takeIf { it.isNotEmpty() }
+                        }.joinToString("\n\n")
+                    } else if (jsonRoot != null) {
+                        extracted = if (split.coreRule.isNotBlank()) {
+                            LegadoRuleEvaluator.evalJsonString(jsonRoot, split.coreRule, resp.finalUrl, sharedVars)
+                        } else {
+                            preBody
                         }
-                        LegadoRuleEvaluator.evalHtmlString(doc, ruleToRun, resp.finalUrl, sharedVars)
+                        nextRaw = if (nextContentRule.isNotBlank()) {
+                            evalJsonFieldWithJs(jsonRoot, nextContentRule, contentJsCtx, cookieJar)
+                        } else {
+                            ""
+                        }
                     } else {
-                        ""
-                    }
-                    nextRaw = if (nextContentRule.isNotBlank()) {
-                        evalHtmlFieldWithJs(doc, nextContentRule, contentJsCtx, cookieJar)
-                    } else {
-                        ""
+                        val doc = Jsoup.parse(preBody, resp.finalUrl)
+                        val ruleUsesScript = split.coreRule.contains("script", ignoreCase = true)
+                        if (!ruleUsesScript) {
+                            doc.select("script, style").remove()
+                        }
+                        extracted = if (split.coreRule.isNotBlank()) {
+                            val ruleToRun = when {
+                                LegadoRuleEvaluator.isXPathExpression(split.coreRule) -> split.coreRule
+                                split.coreRule.contains("@") -> split.coreRule
+                                else -> "${split.coreRule}@html"
+                            }
+                            LegadoRuleEvaluator.evalHtmlString(doc, ruleToRun, resp.finalUrl, sharedVars)
+                        } else {
+                            ""
+                        }
+                        nextRaw = if (nextContentRule.isNotBlank()) {
+                            evalHtmlFieldWithJs(doc, nextContentRule, contentJsCtx, cookieJar)
+                        } else {
+                            ""
+                        }
                     }
                 }
             }
 
-            var postProcessed = LegadoRuleEvaluator.applyPostJs(extracted, split, contentJsCtx, cookieJar)
+            var postProcessed = runCatching {
+                LegadoRuleEvaluator.applyPostJs(extracted, split, contentJsCtx, cookieJar)
+            }.getOrDefault(extracted)
             // Automatic deep multi-tier rescue if rule is missing, empty, or returned tiny garbage due to template change
             if (postProcessed.trim().length < 6 && jsonRoot == null) {
                 val fallback = runCatching {
@@ -1056,11 +1062,16 @@ class LegadoSourceProvider : OnlineBookProvider {
     }
 
     private fun htmlFragmentToParagraphs(html: String): String {
-        val withNewlines = html
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</p>""", RegexOption.IGNORE_CASE), "\n\n")
-            .replace(Regex("""</div>""", RegexOption.IGNORE_CASE), "\n")
+        val withNewlines = BR_TAG_REGEX.replace(html, "\n")
+            .let { CLOSE_P_TAG_REGEX.replace(it, "\n\n") }
+            .let { CLOSE_DIV_TAG_REGEX.replace(it, "\n") }
         return Jsoup.parse(withNewlines).wholeText()
+    }
+
+    companion object {
+        private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+        private val CLOSE_P_TAG_REGEX = Regex("""</p>""", RegexOption.IGNORE_CASE)
+        private val CLOSE_DIV_TAG_REGEX = Regex("""</div>""", RegexOption.IGNORE_CASE)
     }
 
     private fun cleanChapterText(raw: String): String {

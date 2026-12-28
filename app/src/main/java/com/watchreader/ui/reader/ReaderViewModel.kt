@@ -12,11 +12,13 @@ import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SearchFilterMode
 import com.watchreader.engine.source.SourceType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ChapterLanding {
     START,
@@ -256,12 +258,15 @@ class ReaderViewModel(
         val book = state.book ?: return
         if (!book.isOnlineBook || state.isLoading) return
         val idx = state.currentChapterIndex
-        if (!bookRepository.isOnlineChapterCached(book.id, idx)) return
-        if (state.errorMessage != null || state.chapterText.isBlank()) {
-            goToChapter(idx, ChapterLanding.START)
-        } else {
-            viewModelScope.launch {
-                val chapter = state.chapters.getOrNull(idx)
+        viewModelScope.launch {
+            val hasCache = withContext(Dispatchers.IO) {
+                bookRepository.isOnlineChapterCached(book.id, idx)
+            }
+            if (!hasCache) return@launch
+            if (_uiState.value.errorMessage != null || _uiState.value.chapterText.isBlank()) {
+                goToChapter(idx, ChapterLanding.START)
+            } else {
+                val chapter = _uiState.value.chapters.getOrNull(idx)
                     ?: bookRepository.getChapterAtIndex(book.id, idx)
                     ?: return@launch
                 runCatching { bookRepository.readChapterContent(book, chapter) }
@@ -273,7 +278,8 @@ class ReaderViewModel(
                                     targetCharOffset = 0,
                                     landing = ChapterLanding.START,
                                     chapterChangeToken = it.chapterChangeToken + 1,
-                                    errorMessage = null
+                                    errorMessage = null,
+                                    actionNotice = "已从网页抓取并更新本章正文"
                                 )
                             }
                         }

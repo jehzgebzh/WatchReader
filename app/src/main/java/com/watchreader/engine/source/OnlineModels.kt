@@ -136,6 +136,7 @@ object WorkCategoryClassifier {
     }
 }
 
+@Immutable
 data class OnlineBookResult(
     val sourceId: Long,
     val sourceName: String,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -110,12 +111,15 @@ fun AppUpdateScreen(
 
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { event ->
-                if (!showConfigOverlay) {
-                    val directed = latestSettings.applyCrownDirection(event.deltaPixels)
-                    listState.dispatchRawDelta(directed * latestSettings.crownScrollSpeed)
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { event ->
+                    if (showConfigOverlay) 0f
+                    else latestSettings.applyCrownDirection(event.deltaPixels) * latestSettings.crownScrollSpeed
+                },
+                onFrameDelta = { delta ->
+                    listState.dispatchRawDelta(delta)
                 }
-            }
+            )
         }
     }
 
@@ -177,7 +181,7 @@ fun AppUpdateScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     ExpandableChangelogBox(
-                        title = "本版更新内容 (v${BuildConfig.VERSION_NAME})",
+                        title = "本版更新 v${BuildConfig.VERSION_NAME}",
                         changelog = WatchUpdateManager.CURRENT_VERSION_CHANGELOG,
                         defaultExpanded = false
                     )
@@ -263,7 +267,7 @@ fun AppUpdateScreen(
                             Spacer(modifier = Modifier.height(5.dp))
                             ExpandableChangelogBox(
                                 title = if (updateState.stage == UpdateStage.UP_TO_DATE) {
-                                    "线上最新更新说明 (v${remote.versionName})"
+                                    "最新说明 v${remote.versionName}"
                                 } else {
                                     "v${remote.versionName} 更新内容"
                                 },
@@ -567,17 +571,20 @@ fun ExpandableChangelogBox(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
-                    .background(WatchPalette.SurfaceElevated)
+                    .background(WatchPalette.AccentBlue.copy(alpha = 0.18f))
+                    .border(0.6.dp, WatchPalette.AccentBlue.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = if (expanded) "收起 ▲" else "展开 ▼",
                     color = WatchPalette.AccentBlue,
                     fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }

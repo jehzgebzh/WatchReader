@@ -1,8 +1,15 @@
 package com.watchreader.engine.crown
 
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 
 data class CrownRawEvent(
     /** Normalized, velocity-damped scroll delta in pixels */
@@ -34,11 +41,50 @@ data class HardwareKeyEvent(
  */
 object CrownEventBus {
 
-    private val _events = MutableSharedFlow<CrownRawEvent>(extraBufferCapacity = 64)
+    private val _events = MutableSharedFlow<CrownRawEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val events: SharedFlow<CrownRawEvent> = _events.asSharedFlow()
 
-    private val _hardwareKeys = MutableSharedFlow<HardwareKeyEvent>(extraBufferCapacity = 16)
+    private val _hardwareKeys = MutableSharedFlow<HardwareKeyEvent>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val hardwareKeys: SharedFlow<HardwareKeyEvent> = _hardwareKeys.asSharedFlow()
+
+    /**
+     * Frame-coalesced crown scroll collector:
+     * High-frequency optical crowns (60-120 Hz) can fire multiple events per 16ms vsync frame.
+     * Accumulating all deltas within a frame and dispatching ONCE on the next vsync preserves
+     * 100% of total rotation distance while eliminating multi-layout-pass frame drops.
+     */
+    suspend fun collectCoalescedScrollDeltas(
+        transform: (CrownRawEvent) -> Float,
+        onFrameDelta: (Float) -> Unit
+    ): Nothing = coroutineScope {
+        val pendingDelta = AtomicReference(0f)
+        val flushScheduled = AtomicBoolean(false)
+        events.collect { raw ->
+            val d = transform(raw)
+            if (abs(d) > 0.0001f) {
+                while (true) {
+                    val prev = pendingDelta.get()
+                    if (pendingDelta.compareAndSet(prev, prev + d)) break
+                }
+                if (flushScheduled.compareAndSet(false, true)) {
+                    launch {
+                        withFrameNanos { }
+                        flushScheduled.set(false)
+                        val batch = pendingDelta.getAndSet(0f)
+                        if (abs(batch) > 0.0001f) {
+                            onFrameDelta(batch)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * Set to true only while ReaderScreen or CrownCalibrationScreen is actively resumed,

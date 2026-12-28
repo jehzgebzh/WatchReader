@@ -137,12 +137,15 @@ fun BookshelfScreen(
 
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { event ->
-                if (latestPendingManage == null) {
-                    val directed = latestSettings.applyCrownDirection(event.deltaPixels)
-                    listState.dispatchRawDelta(directed * latestSettings.crownScrollSpeed)
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { event ->
+                    if (latestPendingManage != null) 0f
+                    else latestSettings.applyCrownDirection(event.deltaPixels) * latestSettings.crownScrollSpeed
+                },
+                onFrameDelta = { delta ->
+                    listState.dispatchRawDelta(delta)
                 }
-            }
+            )
         }
     }
 

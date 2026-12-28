@@ -128,11 +128,15 @@ fun SourceManagerScreen(
 
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            CrownEventBus.events.collect { raw ->
-                val s = latestSettings
-                val directed = s.applyCrownDirection(raw.deltaPixels)
-                listState.dispatchRawDelta(directed * s.crownScrollSpeed.coerceIn(4f, 24f))
-            }
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { raw ->
+                    val s = latestSettings
+                    s.applyCrownDirection(raw.deltaPixels) * s.crownScrollSpeed.coerceIn(4f, 24f)
+                },
+                onFrameDelta = { delta ->
+                    listState.dispatchRawDelta(delta)
+                }
+            )
         }
     }
 
