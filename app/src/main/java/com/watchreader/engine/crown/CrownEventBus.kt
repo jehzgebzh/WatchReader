@@ -93,6 +93,33 @@ object CrownEventBus {
     @Volatile
     var hardwareKeyConsumerActive: Boolean = false
 
+    /**
+     * Pure frame-window coalescer for high-frequency optical crowns (unit-testable on JVM):
+     * Groups raw deltas arriving within each [frameWindowMs] vsync window (default 16ms) into a
+     * single combined delta so LazyColumn/ScrollState performs at most 1 layout pass per frame.
+     */
+    fun coalesceDeltasByFrameWindow(
+        events: List<CrownRawEvent>,
+        frameWindowMs: Long = 16L,
+        transform: (CrownRawEvent) -> Float = { it.deltaPixels }
+    ): List<Float> {
+        if (events.isEmpty()) return emptyList()
+        val window = frameWindowMs.coerceAtLeast(1L)
+        val out = ArrayList<Float>(events.size / 2 + 1)
+        var bucketStart = events.first().uptimeMillis
+        var acc = 0f
+        for (ev in events) {
+            if (ev.uptimeMillis - bucketStart >= window) {
+                if (abs(acc) > 0.0001f) out.add(acc)
+                bucketStart = ev.uptimeMillis
+                acc = 0f
+            }
+            acc += transform(ev)
+        }
+        if (abs(acc) > 0.0001f) out.add(acc)
+        return out
+    }
+
     fun emitFromActivity(
         deltaPixels: Float,
         rawAxisValue: Float,

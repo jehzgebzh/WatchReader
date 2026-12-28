@@ -31,6 +31,18 @@ object WatchPerfProfile {
     )
         private set
 
+    internal fun overrideForTest(spec: PerfTierSpec) {
+        current = spec
+    }
+
+    internal fun resetForTest() {
+        current = resolveProfile(
+            sdkInt = Build.VERSION.SDK_INT,
+            isLowRamDevice = false,
+            totalMemMb = 2048L
+        )
+    }
+
     fun init(context: Context) {
         val am = runCatching {
             context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager

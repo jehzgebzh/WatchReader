@@ -20,10 +20,32 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
+
+data class RescuedChapterEvent(
+    val bookId: Long,
+    val chapterIndex: Int,
+    val content: String
+)
+
+/**
+ * Lightweight in-process reactive event bus so saving a chapter captured from WebBookBrowserScreen
+ * immediately refreshes an active ReaderViewModel on the back stack with zero flicker or double-load.
+ */
+object ChapterRescueBus {
+    private val _events = MutableSharedFlow<RescuedChapterEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<RescuedChapterEvent> = _events.asSharedFlow()
+
+    fun publish(bookId: Long, chapterIndex: Int, content: String) {
+        _events.tryEmit(RescuedChapterEvent(bookId, chapterIndex, content))
+    }
+}
 
 data class ReSplitBookResult(
     val totalChapters: Int,
@@ -468,6 +490,7 @@ class BookRepository(
             tmpFile.renameTo(targetFile)
         }
         chapterTextCache.put(cacheKey(bookId, chapterIndex), clean)
+        ChapterRescueBus.publish(bookId, chapterIndex, clean)
     }
 
     /**

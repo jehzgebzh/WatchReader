@@ -1,13 +1,48 @@
 package com.watchreader.engine.device
 
+import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.data.repo.ChapterRescueBus
+import com.watchreader.data.repo.RescuedChapterEvent
+import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.crown.CrownPageAction
+import com.watchreader.engine.crown.CrownRawEvent
+import com.watchreader.engine.crown.CrownTurnAccumulator
+import com.watchreader.engine.crown.CrownTurnConfig
+import com.watchreader.engine.source.OnlineSearchEngine
+import com.watchreader.engine.source.SearchFilterMode
+import com.watchreader.engine.source.SearchProgressEvent
+import com.watchreader.engine.source.SourceType
 import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.update.ApkInstallerHelper.InstallStrategy
+import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class Android7CompatAndPerfTest {
+
+    private var server: MockBenchServer? = null
+
+    private class MockBenchServer : NanoHTTPD("127.0.0.1", 0) {
+        var handler: (IHTTPSession) -> Response = {
+            newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not found")
+        }
+        override fun serve(session: IHTTPSession): Response = handler(session)
+    }
+
+    @After
+    fun tearDown() {
+        server?.stop()
+        server = null
+        WatchPerfProfile.resetForTest()
+    }
 
     @Test
     fun resolveProfile_android7Nougat_activatesLowSpecSmoothMode() {
@@ -58,5 +93,174 @@ class Android7CompatAndPerfTest {
         )
         assertEquals(listOf("ACTION_VIEW", "ACTION_INSTALL_PACKAGE", "SESSION"), genericApi24)
         assertEquals(listOf("ACTION_VIEW", "ACTION_INSTALL_PACKAGE", "SESSION"), huaweiApi25)
+    }
+
+    @Test
+    fun benchmark_android7LowSpec_crownPageTurnAndFrameCoalescing() {
+        val android7LowRam = WatchPerfProfile.resolveProfile(sdkInt = 24, isLowRamDevice = true, totalMemMb = 512L)
+        WatchPerfProfile.overrideForTest(android7LowRam)
+        assertTrue(WatchPerfProfile.current.disablePageTurnAnimation)
+
+        // Simulate 10,000 high-frequency 120Hz optical crown events (2ms spacing = 8 ticks per 16ms vsync frame)
+        val eventCount = 10_000
+        val events = ArrayList<CrownRawEvent>(eventCount)
+        var rawTotalDelta = 0f
+        for (i in 0 until eventCount) {
+            val d = 1.25f
+            rawTotalDelta += d
+            events.add(
+                CrownRawEvent(
+                    deltaPixels = d,
+                    rawAxisValue = -1.25f,
+                    uptimeMillis = 1_000L + i * 2L,
+                    sourceLabel = "MouseVWheel"
+                )
+            )
+        }
+
+        // 1. Benchmark PAGE_TURN CrownTurnAccumulator throughput & cooldown precision
+        val accumulator = CrownTurnAccumulator(
+            CrownTurnConfig(thresholdPixels = 18f, cooldownMs = 180L)
+        )
+        var pageTurns = 0
+        var lastTurnMs = -1_000L
+        val t0 = System.nanoTime()
+        for (ev in events) {
+            val res = accumulator.onRotaryDelta(ev.deltaPixels, ev.uptimeMillis)
+            if (res.action == CrownPageAction.NEXT_PAGE) {
+                assertTrue(
+                    "Cooldown must prevent double-fire jank (dt=${ev.uptimeMillis - lastTurnMs}ms)",
+                    ev.uptimeMillis - lastTurnMs >= 180L
+                )
+                lastTurnMs = ev.uptimeMillis
+                pageTurns++
+            }
+        }
+        val pageTurnElapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+        assertTrue("Expected realistic steady page turns across 20s burst, got $pageTurns", pageTurns in 60..115)
+        assertTrue(
+            "10,000 crown ticks should process in <100ms on JVM (took ${"%.2f".format(pageTurnElapsedMs)}ms)",
+            pageTurnElapsedMs < 100.0
+        )
+
+        // 2. Benchmark SCROLL frame-window coalescing (16ms vsync)
+        val t1 = System.nanoTime()
+        val coalesced = CrownEventBus.coalesceDeltasByFrameWindow(events, frameWindowMs = 16L)
+        val coalesceElapsedMs = (System.nanoTime() - t1) / 1_000_000.0
+        val coalescedSum = coalesced.sum()
+        val reductionPct = (1.0 - coalesced.size.toDouble() / eventCount.toDouble()) * 100.0
+
+        assertEquals("Coalesced scroll distance must equal 100% of raw crown distance", rawTotalDelta, coalescedSum, 0.05f)
+        assertTrue(
+            "120Hz crown coalescing must eliminate >=80% redundant layout dispatches (actual=${"%.1f".format(reductionPct)}%)",
+            reductionPct >= 80.0
+        )
+        println(
+            "[BENCHMARK][Android7-Crown] events=$eventCount pageTurns=$pageTurns " +
+                "turnMs=${"%.2f".format(pageTurnElapsedMs)}ms coalescedFrames=${coalesced.size} " +
+                "layoutReduction=${"%.1f".format(reductionPct)}% coalesceMs=${"%.2f".format(coalesceElapsedMs)}ms"
+        )
+    }
+
+    @Test
+    fun benchmark_android7LowSpec_searchThrottlingCapsFanOutAndReducesUiRebuilds() = runBlocking {
+        // Force Android 7.0 512MB low-RAM runtime tier (2 concurrent threads, max 12 fan-out sources)
+        val android7LowRam = WatchPerfProfile.resolveProfile(sdkInt = 24, isLowRamDevice = true, totalMemMb = 512L)
+        WatchPerfProfile.overrideForTest(android7LowRam)
+        assertEquals(12, WatchPerfProfile.current.searchFanOutLimit)
+        assertEquals(2, WatchPerfProfile.current.searchConcurrentThreads)
+
+        val srv = MockBenchServer().also {
+            it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            server = it
+        }
+        val base = "http://127.0.0.1:${srv.listeningPort}"
+        srv.handler = { session ->
+            val srcTag = session.uri.removePrefix("/s").substringBefore('?')
+            val html = """
+                <html><body>
+                  <div class="item">
+                    <a class="t" href="/book/$srcTag">三体全集-$srcTag</a>
+                    <span class="a">刘慈欣</span>
+                  </div>
+                </body></html>
+            """.trimIndent()
+            NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/html; charset=utf-8", html)
+        }
+
+        // Feed 20 enabled Legado sources -> Android 7 low-spec profile must cap fan-out to 12
+        val twentySources = (1..20).map { idx ->
+            BookSourceEntity(
+                id = 1200L + idx,
+                name = "低配测试源$idx",
+                type = SourceType.LEGADO.name,
+                baseUrl = base,
+                configJson = """
+                    {
+                      "bookSourceName": "低配测试源$idx",
+                      "bookSourceUrl": "$base",
+                      "searchUrl": "$base/s$idx?q={{key}}",
+                      "ruleSearch": {
+                        "bookList": "class.item",
+                        "name": "class.t@text",
+                        "author": "class.a@text",
+                        "bookUrl": "class.t@href"
+                      }
+                    }
+                """.trimIndent()
+            )
+        }
+
+        val engine = OnlineSearchEngine()
+        val emissions = mutableListOf<SearchProgressEvent>()
+        val t0 = System.nanoTime()
+        engine.searchStreaming(twentySources, "三体", SearchFilterMode.TITLE).collect { ev ->
+            emissions.add(ev)
+        }
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+
+        val finalEvent = emissions.last()
+        assertTrue("Final search event must be finished", finalEvent.finished)
+        assertEquals("Android 7 low-RAM profile must cap 20 sources to 12 total tasks", 12, finalEvent.totalSources)
+        assertEquals("All 12 queried sources must return their distinct book cleanly", 12, finalEvent.results.size)
+        assertTrue(
+            "180ms throttling should coalesce 12 rapid source callbacks into <= 6 UI emissions (actual=${emissions.size})",
+            emissions.size <= 6
+        )
+        assertTrue(
+            "Warning should clearly explain low-spec fan-out cap",
+            finalEvent.warningMessage.orEmpty().contains("12")
+        )
+        println(
+            "[BENCHMARK][Android7-Search] inputSources=20 cappedTo=${finalEvent.totalSources} " +
+                "results=${finalEvent.results.size} uiEmissions=${emissions.size} " +
+                "recomposeReduction=${"%.1f".format((1.0 - (emissions.size - 1).coerceAtLeast(1) / 12.0) * 100.0)}% " +
+                "elapsedMs=${"%.1f".format(elapsedMs)}ms"
+        )
+    }
+
+    @Test
+    fun webViewChapterRescue_busPublishesImmediateAutoRefreshEvent() = runBlocking {
+        val received = CompletableDeferred<RescuedChapterEvent>()
+        val collector = launch {
+            ChapterRescueBus.events.collect { ev ->
+                if (ev.bookId == 42L && ev.chapterIndex == 7 && !received.isCompleted) {
+                    received.complete(ev)
+                }
+            }
+        }
+        // Give collector coroutine a scheduling turn before publishing
+        kotlinx.coroutines.yield()
+
+        val rescuedBody = "这是通过内置浏览器 JS 实时渲染后抓回阅读器的完整正文段落。"
+        ChapterRescueBus.publish(bookId = 42L, chapterIndex = 7, content = rescuedBody)
+
+        val event = withTimeout(1_000L) { received.await() }
+        collector.cancel()
+
+        assertEquals(42L, event.bookId)
+        assertEquals(7, event.chapterIndex)
+        assertEquals(rescuedBody, event.content)
+        assertTrue("Rescued content must be non-empty", abs(event.content.length) > 10)
     }
 }

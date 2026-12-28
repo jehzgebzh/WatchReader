@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.db.ChapterEntity
 import com.watchreader.data.repo.BookRepository
+import com.watchreader.data.repo.ChapterRescueBus
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.source.OnlineBookResult
@@ -54,9 +55,43 @@ class ReaderViewModel(
 
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+    private val isCheckingRescuedCache = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         loadBook()
+        observeRescuedChapterEvents()
+    }
+
+    private fun observeRescuedChapterEvents() {
+        viewModelScope.launch {
+            ChapterRescueBus.events.collect { ev ->
+                if (ev.bookId != bookId) return@collect
+                val cur = _uiState.value
+                if (ev.chapterIndex != cur.currentChapterIndex) return@collect
+                applyRescuedChapterContent(ev.chapterIndex, ev.content)
+            }
+        }
+    }
+
+    internal fun applyRescuedChapterContent(chapterIndex: Int, content: String) {
+        val clean = content.trim()
+        if (clean.isEmpty()) return
+        val cur = _uiState.value
+        if (cur.currentChapterIndex != chapterIndex) return
+        if (cur.errorMessage == null && cur.chapterText == clean) return
+        bookRepository.saveProgressFireAndForget(bookId, chapterIndex, 0)
+        _uiState.update {
+            it.copy(
+                chapterText = clean,
+                targetCharOffset = 0,
+                landing = ChapterLanding.START,
+                chapterChangeToken = it.chapterChangeToken + 1,
+                isLoading = false,
+                isForceLoading = false,
+                errorMessage = null,
+                actionNotice = "已从网页抓取并自动刷新本章正文"
+            )
+        }
     }
 
     /**
@@ -257,33 +292,25 @@ class ReaderViewModel(
         val state = _uiState.value
         val book = state.book ?: return
         if (!book.isOnlineBook || state.isLoading) return
+        if (!isCheckingRescuedCache.compareAndSet(false, true)) return
         val idx = state.currentChapterIndex
         viewModelScope.launch {
-            val hasCache = withContext(Dispatchers.IO) {
-                bookRepository.isOnlineChapterCached(book.id, idx)
-            }
-            if (!hasCache) return@launch
-            if (_uiState.value.errorMessage != null || _uiState.value.chapterText.isBlank()) {
-                goToChapter(idx, ChapterLanding.START)
-            } else {
+            try {
+                val hasCache = withContext(Dispatchers.IO) {
+                    bookRepository.isOnlineChapterCached(book.id, idx)
+                }
+                if (!hasCache) return@launch
                 val chapter = _uiState.value.chapters.getOrNull(idx)
                     ?: bookRepository.getChapterAtIndex(book.id, idx)
                     ?: return@launch
                 runCatching { bookRepository.readChapterContent(book, chapter) }
                     .onSuccess { fresh ->
-                        if (fresh.isNotBlank() && fresh != _uiState.value.chapterText) {
-                            _uiState.update {
-                                it.copy(
-                                    chapterText = fresh,
-                                    targetCharOffset = 0,
-                                    landing = ChapterLanding.START,
-                                    chapterChangeToken = it.chapterChangeToken + 1,
-                                    errorMessage = null,
-                                    actionNotice = "已从网页抓取并更新本章正文"
-                                )
-                            }
+                        if (fresh.isNotBlank()) {
+                            applyRescuedChapterContent(idx, fresh)
                         }
                     }
+            } finally {
+                isCheckingRescuedCache.set(false)
             }
         }
     }
