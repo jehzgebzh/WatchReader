@@ -96,18 +96,20 @@ fun HomeHubScreen(
     val context = LocalContext.current
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
     val enabledSourceCount by sourceRepository.observeEnabledSourceCount().collectAsStateWithLifecycle(initialValue = 0)
-    val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    val persistedSettings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val settings = persistedSettings ?: ReaderSettings()
     val webViewStatus by WebViewHealthManager.statusFlow.collectAsStateWithLifecycle()
     val webViewInstallProgress by WebViewHealthManager.installProgressFlow.collectAsStateWithLifecycle()
     val updateState by WatchUpdateManager.stateFlow.collectAsStateWithLifecycle()
     val latestSettings by rememberUpdatedState(settings)
 
-    // Silent autonomous background update check on startup when manifest URL is configured
+    // Silent autonomous background update check ONLY after DataStore has emitted persisted settings
     var startupUpdateChecked by remember { mutableStateOf(false) }
-    LaunchedEffect(settings.autoCheckUpdates, settings.updateManifestUrl) {
-        if (!startupUpdateChecked && settings.autoCheckUpdates && settings.updateManifestUrl.isNotBlank()) {
+    LaunchedEffect(persistedSettings) {
+        val loaded = persistedSettings ?: return@LaunchedEffect
+        if (!startupUpdateChecked && loaded.autoCheckUpdates && loaded.updateManifestUrl.isNotBlank()) {
             startupUpdateChecked = true
-            WatchUpdateManager.checkForUpdate(context, settings.updateManifestUrl, silent = true)
+            WatchUpdateManager.checkForUpdate(context, loaded.updateManifestUrl, silent = true)
         }
     }
 
@@ -121,16 +123,21 @@ fun HomeHubScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showFirstLaunchCard by remember { mutableStateOf(false) }
+    var initialPresetAppliedInSession by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        bookRepository.ensureSampleBookInstalled()
-        sourceRepository.ensureDefaultPublicOpdsSeeded()
-    }
-
-    // Automatic first-launch device & screen-shape detection + preset apply
-    LaunchedEffect(settings.firstLaunchDetected, detected) {
-        if (!settings.firstLaunchDetected) {
-            readerPreferences.applyInitialDevicePreset(detected.matchedPreset, applyCrownDefaultsIfUnset = true)
+    // Automatic first-launch device & screen-shape detection:
+    // Strictly waits for persistedSettings != null so dummy initialValue NEVER triggers a false popup!
+    LaunchedEffect(persistedSettings, detected) {
+        val loaded = persistedSettings ?: return@LaunchedEffect
+        if (loaded.firstLaunchDetected) {
+            showFirstLaunchCard = false
+        } else if (!initialPresetAppliedInSession) {
+            initialPresetAppliedInSession = true
+            readerPreferences.applyInitialDevicePreset(
+                preset = detected.matchedPreset,
+                applyCrownDefaultsIfUnset = true,
+                markConfirmed = false
+            )
             showFirstLaunchCard = true
         }
     }
@@ -203,13 +210,9 @@ fun HomeHubScreen(
                 }
             }
 
-            // First-launch auto-detection confirmation banner
-            item(key = "first_launch_detect") {
-                AnimatedVisibility(
-                    visible = showFirstLaunchCard,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
+            // First-launch auto-detection confirmation banner (only emitted while unconfirmed; 0dp & never returns after confirm)
+            if (showFirstLaunchCard) {
+                item(key = "first_launch_detect", contentType = "banner") {
                     IosTactileCard(
                         accentGlow = WatchPalette.AccentGreen,
                         modifier = Modifier.fillMaxWidth()
@@ -233,13 +236,17 @@ fun HomeHubScreen(
                                 text = "确认使用当前适配",
                                 accent = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { showFirstLaunchCard = false }
+                                onClick = {
+                                    showFirstLaunchCard = false
+                                    scope.launch { readerPreferences.markFirstLaunchConfirmed() }
+                                }
                             )
                             CompactActionPill(
                                 text = "切换品牌/方圆预设",
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     showFirstLaunchCard = false
+                                    scope.launch { readerPreferences.markFirstLaunchConfirmed() }
                                     onOpenDeviceAdapt()
                                 }
                             )
@@ -416,127 +423,139 @@ fun HomeHubScreen(
                 }
             }
 
-            // Group 1: 发现与找书（全宽向下平铺，字体清晰完整）
-            item(key = "section_discover") {
+            // Group 1: 发现与找书（每张卡片独立 LazyColumn item，保证 60fps 懒回收不卡顿）
+            item(key = "section_discover", contentType = "section_header") {
                 IosSectionHeader(title = "发现与找书", trailing = "$enabledSourceCount 源已启用")
             }
-            item(key = "grid_discover") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IosFeatureTile(
-                        badge = "搜",
-                        title = "线上搜书",
-                        subtitle = "多源聚合检索 · 一键存书架",
-                        badgeColor = WatchPalette.AccentBlue,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenOnlineSearch
-                    )
-                    IosFeatureTile(
-                        badge = "网",
-                        title = "搜书浏览器",
-                        subtitle = "全屏抓文 · 快捷跳转 · 历史记录",
-                        badgeColor = WatchPalette.AccentPurple,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenWebBrowser
-                    )
-                    IosFeatureTile(
-                        badge = "源",
-                        title = "书源与网站中心",
-                        subtitle = "导入网站 / 下载站 / Legado / OPDS",
-                        badgeColor = WatchPalette.AccentGreen,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenSources
-                    )
-                    IosFeatureTile(
-                        badge = "书",
-                        title = "书籍",
-                        subtitle = "手机扫码或复制书籍链接 · 纯展示",
-                        badgeColor = WatchPalette.AccentAmber,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenBooksLink
-                    )
-                }
+            item(key = "tile_online_search", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "搜",
+                    title = "线上搜书",
+                    subtitle = "多源聚合检索 · 一键存书架",
+                    badgeColor = WatchPalette.AccentBlue,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenOnlineSearch
+                )
+            }
+            item(key = "tile_web_browser", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "网",
+                    title = "搜书浏览器",
+                    subtitle = "全屏抓文 · 快捷跳转 · 历史记录",
+                    badgeColor = WatchPalette.AccentPurple,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenWebBrowser
+                )
+            }
+            item(key = "tile_sources", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "源",
+                    title = "书源与网站中心",
+                    subtitle = "导入压缩包 / 网站 / Legado / 登录",
+                    badgeColor = WatchPalette.AccentGreen,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenSources
+                )
+            }
+            item(key = "tile_books_link", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "书",
+                    title = "书籍",
+                    subtitle = "手机扫码或复制书籍链接 · 纯展示",
+                    badgeColor = WatchPalette.AccentAmber,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenBooksLink
+                )
             }
 
-            // Group 2: 导入与工具（全宽向下平铺）
-            item(key = "section_tools") {
+            // Group 2: 导入与工具
+            item(key = "section_tools", contentType = "section_header") {
                 IosSectionHeader(title = "导入与工具")
             }
-            item(key = "grid_tools") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IosFeatureTile(
-                        badge = "传",
-                        title = "Wi-Fi 无线助手",
-                        subtitle = "扫码传书 · PDF 转书 · 导备忘录",
-                        badgeColor = WatchPalette.AccentBlue,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenWifiTransfer
-                    )
-                    IosFeatureTile(
-                        badge = "档",
-                        title = "本地文件浏览",
-                        subtitle = "扫描文件夹 · 逐本询问入架",
-                        badgeColor = WatchPalette.AccentAmber,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenLocalFiles
-                    )
-                    IosFeatureTile(
-                        badge = "链",
-                        title = "链接备忘",
-                        subtitle = "纯展示不跳转 · 一键复制转发",
-                        badgeColor = WatchPalette.AccentGreen,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenCustomLinks
-                    )
-                    IosFeatureTile(
-                        badge = "清",
-                        title = "存储与缓存清理",
-                        subtitle = "释放手表在线章节与缓存空间",
-                        badgeColor = Color(0xFF64748B),
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenStorage
-                    )
-                }
+            item(key = "tile_wifi", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "传",
+                    title = "Wi-Fi 无线助手",
+                    subtitle = "扫码传书 · PDF 转书 · 导备忘录",
+                    badgeColor = WatchPalette.AccentBlue,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenWifiTransfer
+                )
+            }
+            item(key = "tile_local_files", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "档",
+                    title = "本地文件浏览",
+                    subtitle = "扫描文件夹 · 逐本询问入架",
+                    badgeColor = WatchPalette.AccentAmber,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenLocalFiles
+                )
+            }
+            item(key = "tile_custom_links", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "链",
+                    title = "链接备忘",
+                    subtitle = "纯展示不跳转 · 一键复制转发",
+                    badgeColor = WatchPalette.AccentGreen,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenCustomLinks
+                )
+            }
+            item(key = "tile_storage", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "清",
+                    title = "存储与缓存清理",
+                    subtitle = "释放手表在线章节与缓存空间",
+                    badgeColor = Color(0xFF64748B),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenStorage
+                )
             }
 
-            // Group 3: 设备与偏好（全宽向下平铺）
-            item(key = "section_prefs") {
+            // Group 3: 设备与偏好
+            item(key = "section_prefs", contentType = "section_header") {
                 IosSectionHeader(title = "设备与偏好", trailing = shapeSpec.activePreset.displayName.take(8))
             }
-            item(key = "grid_prefs") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IosFeatureTile(
-                        badge = "冠",
-                        title = "表冠灵敏度校准",
-                        subtitle = "调节翻页角度与滚动灵敏度",
-                        badgeColor = WatchPalette.AccentBlue,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenCalibration
-                    )
-                    IosFeatureTile(
-                        badge = "表",
-                        title = "设备与屏幕适配",
-                        subtitle = "品牌预设 · 圆屏/方屏切换",
-                        badgeColor = WatchPalette.AccentGreen,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenDeviceAdapt
-                    )
-                    IosFeatureTile(
-                        badge = "设",
-                        title = "浏览器与镜像设置",
-                        subtitle = "菜单位置 · 主页 · WebView 镜像",
-                        badgeColor = WatchPalette.AccentPurple,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenBrowserSettings
-                    )
-                    IosFeatureTile(
-                        badge = "更",
-                        title = "线上自主更新",
-                        subtitle = if (updateState.stage == UpdateStage.UPDATE_AVAILABLE) "发现新版本，点此升级" else "检测并自主校验安装更新",
-                        badgeColor = WatchPalette.AccentBlue,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenAppUpdate
-                    )
-                }
+            item(key = "tile_calibration", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "冠",
+                    title = "表冠灵敏度校准",
+                    subtitle = "调节翻页角度与滚动灵敏度",
+                    badgeColor = WatchPalette.AccentBlue,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenCalibration
+                )
+            }
+            item(key = "tile_device_adapt", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "表",
+                    title = "设备与屏幕适配",
+                    subtitle = "品牌预设 · 圆屏/方屏切换",
+                    badgeColor = WatchPalette.AccentGreen,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenDeviceAdapt
+                )
+            }
+            item(key = "tile_browser_settings", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "设",
+                    title = "浏览器与镜像设置",
+                    subtitle = "菜单位置 · 主页 · WebView 镜像",
+                    badgeColor = WatchPalette.AccentPurple,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenBrowserSettings
+                )
+            }
+            item(key = "tile_app_update", contentType = "feature_tile") {
+                IosFeatureTile(
+                    badge = "更",
+                    title = "线上自主更新",
+                    subtitle = if (updateState.stage == UpdateStage.UPDATE_AVAILABLE) "发现新版本，点此升级" else "检测并自主校验安装更新",
+                    badgeColor = WatchPalette.AccentBlue,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenAppUpdate
+                )
             }
 
             // Bottom author credit (#10: Green author name at the very bottom of Home screen)

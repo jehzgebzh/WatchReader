@@ -503,14 +503,6 @@ fun CompactActionPill(
     danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "pill_scale"
-    )
-
     val bgBrush = when {
         danger -> WatchPalette.DangerPillBrush
         accent -> WatchPalette.AccentPillBrush
@@ -523,18 +515,10 @@ fun CompactActionPill(
 
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(SharedPillShape)
             .background(bgBrush)
             .border(0.8.dp, WatchPalette.BevelBorderBrush, SharedPillShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {

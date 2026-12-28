@@ -86,37 +86,15 @@ fun IosTactileCard(
         }
     }
 
-    val interactiveModifier = if (onClick != null) {
-        val interactionSource = remember { MutableInteractionSource() }
-        val isPressed by interactionSource.collectIsPressedAsState()
-        val scale by animateFloatAsState(
-            targetValue = if (isPressed) 0.97f else 1f,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "ios_card_scale"
-        )
-        Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(bgBrush)
-            .border(0.9.dp, borderBrush, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-    } else {
-        Modifier
-            .clip(shape)
-            .background(bgBrush)
-            .border(0.9.dp, borderBrush, shape)
-    }
+    val baseModifier = Modifier
+        .clip(shape)
+        .background(bgBrush)
+        .border(0.9.dp, borderBrush, shape)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
     Column(
         modifier = modifier
-            .then(interactiveModifier)
+            .then(baseModifier)
             .padding(horizontal = 11.dp, vertical = 10.dp),
         content = content
     )

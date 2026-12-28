@@ -18,6 +18,7 @@ import com.watchreader.engine.device.ScreenShapeOverride
 import com.watchreader.engine.device.WatchBrandPreset
 import com.watchreader.engine.memo.ParsedMemoDraft
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -143,7 +144,7 @@ class ReaderPreferences(private val context: Context) {
 
     val customLinkMemosFlow: Flow<List<CustomLinkMemo>> = context.readerDataStore.data.map { prefs ->
         decodeLinkMemos(prefs[Keys.CUSTOM_LINK_MEMOS])
-    }
+    }.distinctUntilChanged()
 
     val settingsFlow: Flow<ReaderSettings> = context.readerDataStore.data.map { prefs ->
         val modeName = prefs[Keys.CROWN_MODE] ?: CrownMode.PAGE_TURN.name
@@ -179,7 +180,7 @@ class ReaderPreferences(private val context: Context) {
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             webviewDownloadUrl = prefs[Keys.WEBVIEW_DOWNLOAD_URL]?.trim().orEmpty()
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun updateFontSize(sizeSp: Float) {
         context.readerDataStore.edit { it[Keys.FONT_SIZE_SP] = sizeSp.coerceIn(12f, 24f) }
@@ -229,10 +230,18 @@ class ReaderPreferences(private val context: Context) {
         context.readerDataStore.edit { it[Keys.ACTIVE_SEARCH_SOURCE_ID] = sourceId.coerceAtLeast(0L) }
     }
 
-    suspend fun applyInitialDevicePreset(preset: WatchBrandPreset, applyCrownDefaultsIfUnset: Boolean = true) {
+    suspend fun applyInitialDevicePreset(
+        preset: WatchBrandPreset,
+        applyCrownDefaultsIfUnset: Boolean = true,
+        markConfirmed: Boolean = false
+    ) {
         context.readerDataStore.edit { prefs ->
-            prefs[Keys.FIRST_LAUNCH_DETECTED] = true
-            prefs[Keys.DEVICE_PRESET_ID] = preset.id
+            if (markConfirmed) {
+                prefs[Keys.FIRST_LAUNCH_DETECTED] = true
+            }
+            if (prefs[Keys.DEVICE_PRESET_ID] == null) {
+                prefs[Keys.DEVICE_PRESET_ID] = preset.id
+            }
             if (applyCrownDefaultsIfUnset && prefs[Keys.CROWN_PAGE_THRESHOLD] == null) {
                 prefs[Keys.CROWN_PAGE_THRESHOLD] = preset.recommendedCrownThreshold
             }
@@ -259,8 +268,17 @@ class ReaderPreferences(private val context: Context) {
         }
     }
 
+    suspend fun markFirstLaunchConfirmed() {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.FIRST_LAUNCH_DETECTED] = true
+        }
+    }
+
     suspend fun updateScreenShapeOverride(override: ScreenShapeOverride) {
-        context.readerDataStore.edit { it[Keys.SCREEN_SHAPE_OVERRIDE] = override.id }
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.FIRST_LAUNCH_DETECTED] = true
+            prefs[Keys.SCREEN_SHAPE_OVERRIDE] = override.id
+        }
     }
 
     suspend fun updateBrowserMenuLayout(

@@ -102,7 +102,10 @@ class BookRepository(
         browserHistoryDao.clearAll()
     }
 
+    private val sampleBookVerifiedInSession = java.util.concurrent.atomic.AtomicBoolean(false)
+
     suspend fun ensureSampleBookInstalled() = withContext(Dispatchers.IO) {
+        if (sampleBookVerifiedInSession.get()) return@withContext
         val sampleFile = File(internalBooksDir, "腕阅上手指南.txt")
         if (!sampleFile.exists()) {
             context.assets.open("sample/welcome.txt").use { input ->
@@ -114,6 +117,7 @@ class BookRepository(
         if (bookDao.getBookByFilePath(sampleFile.absolutePath) == null) {
             importLocalFile(sampleFile)
         }
+        sampleBookVerifiedInSession.set(true)
     }
 
     suspend fun scanAndImportLocalBooks(): Int = withContext(Dispatchers.IO) {

@@ -64,6 +64,9 @@ import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.launch
 
+private val SOURCE_TYPE_BADGES: Map<String, String> =
+    SourceType.entries.associate { it.name to it.badge }
+
 private enum class SourceListFilter(val label: String) {
     ALL("全部书源"),
     ENABLED("仅已启用"),
@@ -807,7 +810,7 @@ private fun SourceItemCard(
     onToggle: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val typeLabel = runCatching { SourceType.valueOf(source.type).badge }.getOrDefault(source.type)
+    val typeLabel = SOURCE_TYPE_BADGES[source.type] ?: source.type
     Column(
         modifier = Modifier
             .fillMaxWidth()
