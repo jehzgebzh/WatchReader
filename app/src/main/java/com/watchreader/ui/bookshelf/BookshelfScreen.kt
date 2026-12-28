@@ -296,18 +296,23 @@ fun BookshelfScreen(
                     }
                 }
             } else {
-                items(items = filteredBooks, key = { it.id }) { book ->
+                items(
+                    items = filteredBooks,
+                    key = { it.id },
+                    contentType = { "book_card" }
+                ) { book ->
                     BookItemCard(
                         book = book,
                         onClick = { onOpenBook(book.id) },
-                        onLongClick = { pendingManageBook = book }
+                        onLongClick = { pendingManageBook = book },
+                        onManageClick = { pendingManageBook = book }
                     )
                 }
             }
 
             item(key = "shelf_tip") {
                 Text(
-                    text = "提示：长按任意书籍可智能重新分章或移出书架",
+                    text = "提示：点击书籍内「管理/重分章」或长按书籍可再次分章与移出书架",
                     color = WatchPalette.TextSecondary,
                     fontSize = 10.sp
                 )
@@ -340,22 +345,22 @@ fun BookshelfScreen(
                         fontSize = 10.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    if (!targetBook.isOnlineBook) {
-                        CompactActionPill(
-                            text = "智能重新分章（修复乱序目录）",
-                            accent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                scope.launch {
-                                    runCatching { bookRepository.reSplitLocalBook(targetBook.id) }
-                                        .onSuccess { c -> statusBanner = "《${targetBook.title}》重分章完成（共 $c 章）" }
-                                        .onFailure { e -> statusBanner = "重分章失败：${e.message}" }
-                                    pendingManageBook = null
-                                }
+                    CompactActionPill(
+                        text = if (targetBook.isOnlineBook) "再次分章 / 刷新目录（保留进度）" else "智能再次分章节（保留原书与进度）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                runCatching { bookRepository.reSplitBookChapters(targetBook.id) }
+                                    .onSuccess { res ->
+                                        statusBanner = "《${targetBook.title}》再次分章完成：共 ${res.totalChapters} 章（已定位第 ${res.preservedChapterIndex + 1} 章）"
+                                    }
+                                    .onFailure { e -> statusBanner = "再次分章失败：${e.message}" }
+                                pendingManageBook = null
                             }
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                    }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         CompactActionPill(
                             text = "仅移出书架（保留文件）",
@@ -396,35 +401,23 @@ fun BookshelfScreen(
     }
 }
 
+private val BookCardShape = RoundedCornerShape(14.dp)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookItemCard(
     book: BookEntity,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onManageClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "book_card_scale"
-    )
-    val shape = RoundedCornerShape(14.dp)
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
+            .clip(BookCardShape)
             .background(WatchPalette.CardSurfaceBrush)
-            .border(0.8.dp, WatchPalette.BevelBorderBrush, shape)
+            .border(0.8.dp, WatchPalette.BevelBorderBrush, BookCardShape)
             .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -486,6 +479,12 @@ private fun BookItemCard(
         IosProgressBar(
             progress = book.progressPercent / 100f,
             color = if (book.isOnlineBook) WatchPalette.AccentGreen else WatchPalette.AccentBlue
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        CompactActionPill(
+            text = "再次分章 / 管理",
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onManageClick
         )
     }
 }

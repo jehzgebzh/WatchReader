@@ -85,12 +85,17 @@ class OnlineBookSourceEngineTest {
         val provider = OpdsProvider()
 
         val byAuthor = provider.parseOpdsFeedEntries(
-            xml, "https://catalog.example.org/opds", source, "Austen", SearchFilterMode.AUTHOR
+            xml, "https://catalog.example.org/opds", source, "Jane Austen", SearchFilterMode.AUTHOR
         )
         assertEquals(1, byAuthor.size)
         assertEquals("Pride and Prejudice", byAuthor[0].title)
         assertEquals("EPUB", byAuthor[0].downloadFormat)
         assertEquals("https://catalog.example.org/ebooks/1342.epub", byAuthor[0].downloadUrl)
+
+        val byPartialAuthor = provider.parseOpdsFeedEntries(
+            xml, "https://catalog.example.org/opds", source, "Austen", SearchFilterMode.AUTHOR
+        )
+        assertEquals(0, byPartialAuthor.size)
 
         val byTitle = provider.parseOpdsFeedEntries(
             xml, "https://catalog.example.org/opds", source, "Moby", SearchFilterMode.TITLE

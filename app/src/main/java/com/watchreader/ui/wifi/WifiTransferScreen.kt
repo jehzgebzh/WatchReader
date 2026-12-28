@@ -76,6 +76,7 @@ import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -174,7 +175,8 @@ private class AndroidWifiTransferDelegate(
             sourceRepository.ensureDefaultPublicOpdsSeeded()
             sourceRepository.recordSearch(keyword, mode)
             val enabled = sourceRepository.getEnabledSources()
-            onlineSearchEngine.searchAllBlocking(enabled, keyword, mode)
+            val weights = readerPreferences.settingsFlow.first().bookSelectionWeights
+            onlineSearchEngine.searchAllBlocking(enabled, keyword, mode, weights)
         }
 
     override fun pushOnlineBookSync(book: OnlineBookResult): BookEntity = runBlocking(Dispatchers.IO) {

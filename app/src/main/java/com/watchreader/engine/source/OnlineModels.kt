@@ -1,5 +1,6 @@
 package com.watchreader.engine.source
 
+import androidx.compose.runtime.Immutable
 import com.watchreader.data.db.BookSourceEntity
 
 enum class SourceType(val displayName: String, val badge: String) {
@@ -53,6 +54,88 @@ enum class SearchFilterMode(val label: String) {
     SIMILAR_CONTENT("相似内容")
 }
 
+enum class WorkCategory(val label: String) {
+    ORIGINAL("原著"),
+    SPIN_OFF("外传"),
+    FANFIC("同人")
+}
+
+/**
+ * User-configurable online book selection weights across Original / Spin-off / Fanfic works.
+ * Normalized ratios actively drive search result ranking in [SearchResultFilter.relevanceScore].
+ */
+@Immutable
+data class BookSelectionWeights(
+    val original: Int = DEFAULT_ORIGINAL,
+    val spinOff: Int = DEFAULT_SPIN_OFF,
+    val fanfic: Int = DEFAULT_FANFIC
+) {
+    companion object {
+        const val DEFAULT_ORIGINAL = 60
+        const val DEFAULT_SPIN_OFF = 25
+        const val DEFAULT_FANFIC = 15
+        val DEFAULT = BookSelectionWeights()
+    }
+
+    val safeOriginal: Int get() = original.coerceIn(0, 100)
+    val safeSpinOff: Int get() = spinOff.coerceIn(0, 100)
+    val safeFanfic: Int get() = fanfic.coerceIn(0, 100)
+    val totalWeight: Int get() = safeOriginal + safeSpinOff + safeFanfic
+
+    fun rawWeight(category: WorkCategory): Int = when (category) {
+        WorkCategory.ORIGINAL -> safeOriginal
+        WorkCategory.SPIN_OFF -> safeSpinOff
+        WorkCategory.FANFIC -> safeFanfic
+    }
+
+    fun normalizedRatio(category: WorkCategory): Float {
+        val sum = totalWeight
+        if (sum <= 0) return 1f / 3f
+        return rawWeight(category).toFloat() / sum.toFloat()
+    }
+
+    fun percent(category: WorkCategory): Int = (normalizedRatio(category) * 100f).toInt()
+
+    fun summaryLabel(): String = "原${percent(WorkCategory.ORIGINAL)}%/外${percent(WorkCategory.SPIN_OFF)}%/同${percent(WorkCategory.FANFIC)}%"
+}
+
+/**
+ * Classifies an online search result into Original / Spin-off / Fanfic using title & intro signals.
+ */
+object WorkCategoryClassifier {
+
+    private val FANFIC_REGEX = Regex(
+        """同人|二创|衍生同人|综漫|诸天|无限流|穿越之|重生之|系统|签到|开局|反派|配角|攻略|盘点|剧透|直播间|魔改|从.{1,10}开始|在.{1,10}当|斗罗之|火影之|海贼之|霍格沃茨之|柯南之|漫威之|西游之|三国之.{0,8}(?:系统|签到|开局|重生|穿越)|fanfic|doujin""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SPIN_OFF_REGEX = Regex(
+        """外传|番外|前传|后传|别传|续传|续集|续篇|新传|秘传|逸史|补遗|补编|旁传|特别篇|衍生篇|序传|side\s*story|gaiden|spin[-\s]?off""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun classify(item: OnlineBookResult, keyword: String = ""): WorkCategory {
+        return classify(item.title, item.intro, keyword)
+    }
+
+    fun classify(title: String, intro: String = "", keyword: String = ""): WorkCategory {
+        val cleanTitle = title.trim()
+        val combined = "$cleanTitle ${intro.take(140)}"
+        val kw = keyword.trim()
+        // If the query itself explicitly asks for a known classic title (e.g. exact match), treat exact title as Original
+        if (kw.isNotBlank() && cleanTitle.equals(kw, ignoreCase = true) && !FANFIC_REGEX.containsMatchIn(cleanTitle)) {
+            return WorkCategory.ORIGINAL
+        }
+        return when {
+            FANFIC_REGEX.containsMatchIn(cleanTitle) -> WorkCategory.FANFIC
+            SPIN_OFF_REGEX.containsMatchIn(cleanTitle) -> WorkCategory.SPIN_OFF
+            FANFIC_REGEX.containsMatchIn(combined) -> WorkCategory.FANFIC
+            SPIN_OFF_REGEX.containsMatchIn(combined) -> WorkCategory.SPIN_OFF
+            else -> WorkCategory.ORIGINAL
+        }
+    }
+}
+
 data class OnlineBookResult(
     val sourceId: Long,
     val sourceName: String,
@@ -70,7 +153,8 @@ data class OnlineBookResult(
     val opdsEntryUrl: String = "",
     /** Optional badge explaining why this book matched (e.g. "相似书名 86%" / "内容相似 · 历史演义") */
     val matchTag: String = "",
-    val similarityScore: Float = 0f
+    val similarityScore: Float = 0f,
+    val workCategory: WorkCategory = WorkCategory.ORIGINAL
 ) {
     val isDirectDownload: Boolean
         get() = (downloadUrl.isNotBlank() &&
@@ -139,6 +223,48 @@ interface OnlineBookProvider {
 
 object SearchResultFilter {
 
+    private val AUTHOR_PREFIX_REGEX = Regex("""^(?:作者|著|原著|编著|撰|编|文|by)\s*[:：]?\s*""", RegexOption.IGNORE_CASE)
+    private val AUTHOR_BRACKET_META_REGEX = Regex("""[\(\[（【][^)\]）】]{1,12}[\)\]）】]""")
+    private val AUTHOR_ROLE_SUFFIX_REGEX = Regex("""\s*(?:原著|编著|著|撰|编|译|校注|整理|作品)$""")
+    private val AUTHOR_MULTI_SPLIT_REGEX = Regex("""[/、,，;&＆|]+""")
+    private val UNKNOWN_AUTHORS = setOf("", "未知", "未知作者", "佚名", "无名氏", "unknown", "自定义网站")
+
+    /**
+     * Normalizes a single author segment by removing decorative role labels (e.g. "作者：金庸 著", "[明]罗贯中")
+     * without loosening substring matching.
+     */
+    internal fun normalizeSingleAuthorName(raw: String): String {
+        var s = raw.trim()
+            .replace('\u3000', ' ')
+            .replace(Regex("""\s+"""), " ")
+        s = AUTHOR_PREFIX_REGEX.replace(s, "").trim()
+        s = AUTHOR_BRACKET_META_REGEX.replace(s, "").trim()
+        s = AUTHOR_ROLE_SUFFIX_REGEX.replace(s, "").trim()
+        return s.lowercase()
+    }
+
+    /**
+     * Strict exact author matching:
+     * Splits multi-author fields (e.g. "罗贯中 / 施耐庵") and requires an exact normalized match
+     * against at least one author name. Never allows substring/contains/fuzzy matches so searching
+     * "金庸" will NEVER include "金庸新" or "小金庸".
+     */
+    fun matchesAuthorExact(candidateAuthor: String, queryAuthor: String): Boolean {
+        val target = normalizeSingleAuthorName(queryAuthor)
+        if (target.isEmpty()) return false
+        val rawCand = candidateAuthor.trim()
+        if (rawCand.isEmpty()) return false
+
+        val wholeNorm = normalizeSingleAuthorName(rawCand)
+        if (wholeNorm in UNKNOWN_AUTHORS) return false
+        if (wholeNorm == target) return true
+
+        val parts = AUTHOR_MULTI_SPLIT_REGEX.split(rawCand)
+            .map { normalizeSingleAuthorName(it) }
+            .filter { it.isNotEmpty() && it !in UNKNOWN_AUTHORS }
+        return parts.any { it == target }
+    }
+
     fun matchesFilter(
         title: String,
         author: String,
@@ -148,6 +274,10 @@ object SearchResultFilter {
     ): Boolean {
         val kw = keyword.trim().lowercase()
         if (kw.isEmpty()) return true
+        // Author search MUST ALWAYS enforce strict exact author matching, even when server-filtered!
+        if (mode == SearchFilterMode.AUTHOR) {
+            return matchesAuthorExact(author, keyword)
+        }
         // When the upstream server already searched by keyword and user chose ALL,
         // keep server results so cross-script (简/繁) or subtitle matches are never dropped.
         if (serverFiltered && (mode == SearchFilterMode.ALL || mode == SearchFilterMode.SIMILAR_CONTENT)) return true
@@ -158,7 +288,7 @@ object SearchResultFilter {
         return when (mode) {
             SearchFilterMode.TITLE -> tokens.all { t.contains(it) } || t.contains(kw) ||
                 SimilarBookMatcher.titleSimilarity(title, keyword) >= 0.32f
-            SearchFilterMode.AUTHOR -> tokens.all { a.contains(it) } || a.contains(kw)
+            SearchFilterMode.AUTHOR -> matchesAuthorExact(author, keyword)
             SearchFilterMode.ALL, SearchFilterMode.SIMILAR_CONTENT ->
                 tokens.all { t.contains(it) || a.contains(it) } || t.contains(kw) || a.contains(kw) ||
                     SimilarBookMatcher.titleSimilarity(title, keyword) >= 0.30f
@@ -168,7 +298,8 @@ object SearchResultFilter {
     fun relevanceScore(
         item: OnlineBookResult,
         keyword: String,
-        mode: SearchFilterMode
+        mode: SearchFilterMode,
+        weights: BookSelectionWeights = BookSelectionWeights.DEFAULT
     ): Int {
         val kw = keyword.trim().lowercase()
         val t = item.title.trim().lowercase()
@@ -183,9 +314,8 @@ object SearchResultFilter {
                 score += (titleSim * 65f).toInt()
             }
             SearchFilterMode.AUTHOR -> {
-                if (a == kw) score += 120
-                else if (a.startsWith(kw)) score += 75
-                else if (a.contains(kw)) score += 45
+                if (matchesAuthorExact(item.author, keyword)) score += 140
+                if (t == kw) score += 20
             }
             SearchFilterMode.SIMILAR_CONTENT -> {
                 val (contentSim, _) = SimilarBookMatcher.queryContentSimilarity(keyword, item)
@@ -193,13 +323,24 @@ object SearchResultFilter {
                 score += (titleSim * 35f).toInt()
             }
             SearchFilterMode.ALL -> {
-                if (t == kw || a == kw) score += 120
+                if (t == kw || matchesAuthorExact(item.author, keyword)) score += 120
                 else if (t.startsWith(kw) || a.startsWith(kw)) score += 70
                 else if (t.contains(kw) || a.contains(kw)) score += 40
                 score += (titleSim * 50f).toInt()
             }
         }
         if (item.isDirectDownload) score += 8
+
+        // Apply user-configured Original / Spin-off / Fanfic selection weight
+        val category = WorkCategoryClassifier.classify(item, keyword)
+        val rawW = weights.rawWeight(category)
+        if (weights.totalWeight > 0) {
+            score += if (rawW == 0) {
+                -80
+            } else {
+                (weights.normalizedRatio(category) * 200f).toInt()
+            }
+        }
         return score
     }
 }

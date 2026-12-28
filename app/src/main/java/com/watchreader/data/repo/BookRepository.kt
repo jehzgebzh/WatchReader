@@ -23,6 +23,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
 
+data class ReSplitBookResult(
+    val totalChapters: Int,
+    val preservedChapterIndex: Int
+)
+
 class BookRepository(
     private val context: Context,
     private val database: AppDatabase,
@@ -319,7 +324,12 @@ class BookRepository(
             throw IllegalStateException("未能从该书源获取到章节目录")
         }
 
-        val targets = chapters.take(maxChapters.coerceIn(1, 150))
+        val limit = if (maxChapters <= 0) {
+            com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS
+        } else {
+            maxChapters.coerceIn(1, com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS)
+        }
+        val targets = chapters.take(limit)
         val downloaded = mutableListOf<Pair<String, String>>()
         var paywallNote: String? = null
         for ((idx, ch) in targets.withIndex()) {
@@ -544,34 +554,123 @@ class BookRepository(
     }
 
     /**
-     * Re-indexes a local TXT/EPUB book using the v2 smart autonomous chapter splitter.
+     * Re-splits an existing book's chapter index safely (works for local/downloaded TXT & EPUB
+     * as well as online books):
+     * - Never modifies or deletes original book file content.
+     * - Validates non-empty chapter extraction before atomically replacing chapters in Room,
+     *   guaranteeing idempotency and preventing duplicate/corrupted chapters or data loss.
+     * - Preserves reading progress by byte offset (TXT), matching title, or proportional ratio.
      */
-    suspend fun reSplitLocalBook(bookId: Long): Int = withContext(Dispatchers.IO) {
+    suspend fun reSplitBookChapters(bookId: Long): ReSplitBookResult = withContext(Dispatchers.IO) {
         val book = bookDao.getBookById(bookId) ?: throw IllegalStateException("书籍不存在")
-        if (book.isOnlineBook) return@withContext book.totalChapters
-        val file = File(book.filePath)
-        if (!file.exists()) throw IllegalStateException("本地书籍文件不存在")
-        val parser = parsers.firstOrNull { it.canHandle(file) }
-            ?: throw IllegalStateException("不支持的本地文件格式")
-        val meta = parser.parseMetadata(file)
-        chapterDao.replaceChaptersForBook(
-            bookId,
-            meta.chapters.map { ch ->
+        val oldChapters = chapterDao.getChaptersForBook(bookId)
+        val oldIndex = book.currentChapterIndex.coerceAtLeast(0)
+
+        val newEntities: List<ChapterEntity> = if (!book.isOnlineBook) {
+            val file = File(book.filePath)
+            if (!file.exists()) throw IllegalStateException("本地书籍文件不存在，无法再次分章")
+            val parser = parsers.firstOrNull { it.canHandle(file) }
+                ?: throw IllegalStateException("不支持的本地文件格式")
+            val meta = parser.parseMetadata(file)
+            if (meta.chapters.isEmpty()) {
+                throw IllegalStateException("重新分章结果为空，已保留原有章节结构以防数据丢失")
+            }
+            meta.chapters.mapIndexed { idx, ch ->
                 ChapterEntity(
                     bookId = bookId,
-                    chapterIndex = ch.chapterIndex,
-                    title = ch.title,
+                    chapterIndex = idx,
+                    title = ch.title.trim().ifBlank { "第${idx + 1}章" },
                     startOffset = ch.startOffset,
                     endOffset = ch.endOffset,
                     href = ch.href
                 )
             }
+        } else {
+            val source = sourceRepository.getSourceById(book.sourceId)
+                ?: throw IllegalStateException("对应在线书源已删除，请先换源后再重分章")
+            val remote = onlineSearchEngine.fetchToc(source, book.bookUrl, book.tocUrl)
+            val deduped = LinkedHashMap<String, com.watchreader.engine.source.OnlineChapterItem>()
+            for (ch in remote) {
+                val key = ch.url.trim().ifBlank { ch.title.trim() }
+                if (key.isNotEmpty() && !deduped.containsKey(key)) {
+                    deduped[key] = ch
+                }
+            }
+            if (deduped.isEmpty()) {
+                throw IllegalStateException("未获取到有效在线章节，已保留原有目录")
+            }
+            deduped.values.mapIndexed { idx, ch ->
+                ChapterEntity(
+                    bookId = bookId,
+                    chapterIndex = idx,
+                    title = ch.title.trim().ifBlank { "第${idx + 1}章" },
+                    href = ch.url
+                )
+            }
+        }
+
+        val preservedIndex = resolvePreservedChapterIndex(
+            oldChapters = oldChapters,
+            oldChapterIndex = oldIndex,
+            newChapters = newEntities
         )
-        bookDao.updateTotalChapters(bookId, meta.chapters.size)
-        val clampedIdx = book.currentChapterIndex.coerceIn(0, (meta.chapters.size - 1).coerceAtLeast(0))
-        bookDao.updateReadingProgress(bookId, clampedIdx, 0)
+
+        chapterDao.replaceChaptersForBook(bookId, newEntities)
+        bookDao.updateTotalChapters(bookId, newEntities.size)
+        bookDao.updateReadingProgress(bookId, preservedIndex, 0)
         invalidateBookCache(bookId)
-        meta.chapters.size
+        ReSplitBookResult(
+            totalChapters = newEntities.size,
+            preservedChapterIndex = preservedIndex
+        )
+    }
+
+    suspend fun reSplitLocalBook(bookId: Long): Int = reSplitBookChapters(bookId).totalChapters
+
+    companion object {
+        /**
+         * Maps the user's previous reading chapter index onto a newly re-split chapter list:
+         * 1. Byte-offset containment (for local TXT books where startOffset/endOffset are real byte positions).
+         * 2. Normalized chapter title match (for EPUB / online books).
+         * 3. Proportional progress fallback (clamped safely to valid bounds).
+         */
+        fun resolvePreservedChapterIndex(
+            oldChapters: List<ChapterEntity>,
+            oldChapterIndex: Int,
+            newChapters: List<ChapterEntity>
+        ): Int {
+            if (newChapters.isEmpty()) return 0
+            val newLast = newChapters.lastIndex
+            if (oldChapters.isEmpty()) return oldChapterIndex.coerceIn(0, newLast)
+
+            val oldCh = oldChapters.getOrNull(oldChapterIndex.coerceIn(0, oldChapters.lastIndex))
+                ?: return oldChapterIndex.coerceIn(0, newLast)
+
+            // 1. Byte offset mapping for TXT books
+            val hasByteOffsets = oldCh.endOffset > oldCh.startOffset &&
+                newChapters.any { it.endOffset > it.startOffset }
+            if (hasByteOffsets) {
+                val anchorOffset = oldCh.startOffset
+                val byOffset = newChapters.indexOfFirst { anchorOffset in it.startOffset until it.endOffset }
+                if (byOffset >= 0) return byOffset
+                val nearest = newChapters.indexOfLast { it.startOffset <= anchorOffset }
+                if (nearest >= 0) return nearest
+            }
+
+            // 2. Normalized title match
+            val oldNormTitle = oldCh.title.trim().replace(Regex("""\s+"""), "")
+            if (oldNormTitle.isNotEmpty()) {
+                val byTitle = newChapters.indexOfFirst {
+                    it.title.trim().replace(Regex("""\s+"""), "").equals(oldNormTitle, ignoreCase = true)
+                }
+                if (byTitle >= 0) return byTitle
+            }
+
+            // 3. Proportional progress mapping
+            val oldLast = oldChapters.lastIndex.coerceAtLeast(1)
+            val ratio = (oldChapterIndex.coerceIn(0, oldChapters.lastIndex).toFloat() / oldLast.toFloat())
+            return kotlin.math.round(ratio * newLast.toFloat()).toInt().coerceIn(0, newLast)
+        }
     }
 
     suspend fun deleteBook(book: BookEntity, deleteSourceFile: Boolean = false) =

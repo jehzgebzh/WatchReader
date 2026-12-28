@@ -240,7 +240,7 @@ fun ReaderTocOverlay(
                 overflow = TextOverflow.Ellipsis
             )
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (isLocalBook && onReSplitChapters != null) {
+                if (onReSplitChapters != null) {
                     CompactActionPill(text = "重分章", accent = true, onClick = onReSplitChapters)
                 }
                 CompactActionPill(text = "返回", onClick = onDismiss)

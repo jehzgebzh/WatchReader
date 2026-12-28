@@ -115,6 +115,7 @@ private enum class BrowserOverlay {
     ADDRESS,
     HISTORY,
     DOWNLOADS,
+    PROACTIVE_DOWNLOAD,
     CALIBRATOR
 }
 
@@ -154,6 +155,7 @@ fun WebBookBrowserScreen(
 
     var activeOverlay by remember { mutableStateOf(BrowserOverlay.NONE) }
     var addressInput by remember { mutableStateOf("") }
+    var proactiveDownloadUrl by remember { mutableStateOf("") }
 
     var isExtracting by remember { mutableStateOf(false) }
     var analysisResult by remember { mutableStateOf<WebPageAnalysis?>(null) }
@@ -472,6 +474,18 @@ fun WebBookBrowserScreen(
                         WebBookExtractor.saveSinglePageAsTxt(analysis, booksDir)
                     }
                     val imported = bookRepository.importLocalFile(file)
+                    BrowserDownloadHistoryStore.upsert(
+                        BrowserDownloadRecord(
+                            fileName = file.name,
+                            url = pageUrl,
+                            localPath = file.absolutePath,
+                            extension = "txt",
+                            sizeBytes = file.length(),
+                            status = BrowserDownloadStatus.SUCCESS,
+                            importedBookId = imported.id,
+                            note = "网页正文抓取入架（${imported.totalChapters}章）"
+                        )
+                    )
                     savedBookId = imported.id
                     savedBanner = "已存为离线书《${imported.title}》（${imported.totalChapters}章）"
                 } else {
@@ -505,6 +519,18 @@ fun WebBookBrowserScreen(
                     onProgress = { p -> downloadProgress = p }
                 )
                 val imported = bookRepository.importLocalFile(dl.file)
+                BrowserDownloadHistoryStore.upsert(
+                    BrowserDownloadRecord(
+                        fileName = dl.file.name,
+                        url = analysis.pageUrl,
+                        localPath = dl.file.absolutePath,
+                        extension = "txt",
+                        sizeBytes = dl.file.length(),
+                        status = BrowserDownloadStatus.SUCCESS,
+                        importedBookId = imported.id,
+                        note = "批量分章抓取入架（${dl.savedChapters}章）"
+                    )
+                )
                 savedBookId = imported.id
                 savedBanner = "已打包下载《${imported.title}》（${dl.savedChapters}章，自动分章完成）"
                 analysisResult = null
@@ -882,6 +908,15 @@ fun WebBookBrowserScreen(
                         onClick = { activeOverlay = BrowserOverlay.HISTORY }
                     )
                     CompactActionPill(
+                        text = "主动下载当前页 / 指定链接",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            proactiveDownloadUrl = webViewRef.value?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                            activeOverlay = BrowserOverlay.PROACTIVE_DOWNLOAD
+                        }
+                    )
+                    CompactActionPill(
                         text = "下载记录 (${downloads.size} 条)",
                         accent = downloads.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth(),
@@ -1055,6 +1090,129 @@ fun WebBookBrowserScreen(
             }
         }
 
+        // Proactive Download Sheet (v2.4.0 #1): trigger download on current page or any target resource URL
+        if (activeOverlay == BrowserOverlay.PROACTIVE_DOWNLOAD) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(WatchPalette.PureBlack.copy(alpha = 0.96f))
+                    .padding(
+                        horizontal = shapeSpec.listHorizontalDp,
+                        vertical = shapeSpec.listVerticalEdgeDp
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "主动下载资源",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactActionPill(text = "返回", onClick = { activeOverlay = BrowserOverlay.MENU })
+                    }
+                    Text(
+                        text = "可直接下载当前页或任意目标链接（支持 TXT/EPUB/ZIP/JSON/PDF/APK 等任意格式），并写入下载记录。",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                    val activePageUrl = webViewRef.value?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                    CompactActionPill(
+                        text = "主动下载当前页面资源",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (activePageUrl.startsWith("http://", true) || activePageUrl.startsWith("https://", true)) {
+                                activeOverlay = BrowserOverlay.NONE
+                                val baseDecision = BrowserDownloadPolicy.evaluateDownload(activePageUrl)
+                                val finalDecision = if (baseDecision.extension.isBlank()) {
+                                    val cleanTitle = currentTitle
+                                        .replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_")
+                                        .trim()
+                                        .take(40)
+                                        .ifBlank { "page_${System.currentTimeMillis()}" }
+                                    baseDecision.copy(extension = "html", suggestedFileName = "$cleanTitle.html")
+                                } else {
+                                    baseDecision
+                                }
+                                downloadBrowserFile(activePageUrl, finalDecision, activePageUrl)
+                            } else {
+                                showToast("当前页面地址不支持直接下载", danger = true)
+                            }
+                        }
+                    )
+                    Text(
+                        text = "或输入/粘贴目标资源直链",
+                        color = WatchPalette.AccentBlue,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WatchPalette.SurfaceDark)
+                            .border(0.8.dp, WatchPalette.BevelBorderBrush, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 8.dp)
+                    ) {
+                        if (proactiveDownloadUrl.isEmpty()) {
+                            Text(
+                                text = "https://...（TXT/EPUB/ZIP/JSON 等）",
+                                color = WatchPalette.TextSecondary.copy(alpha = 0.65f),
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = proactiveDownloadUrl,
+                            onValueChange = { proactiveDownloadUrl = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 11.5.sp),
+                            cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    CompactActionPill(
+                        text = "立即下载此目标链接",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val raw = proactiveDownloadUrl.trim()
+                            val target = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+                                raw
+                            } else if (raw.contains('.')) {
+                                "https://$raw"
+                            } else {
+                                ""
+                            }
+                            if (target.isBlank()) {
+                                showToast("请输入有效的 http/https 下载链接", danger = true)
+                            } else {
+                                activeOverlay = BrowserOverlay.NONE
+                                val dec = BrowserDownloadPolicy.evaluateDownload(target)
+                                downloadBrowserFile(target, dec, activePageUrl)
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "查看下载记录 (${downloads.size} 条)",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { activeOverlay = BrowserOverlay.DOWNLOADS }
+                    )
+                }
+            }
+        }
+
         // Persistent Download History Overlay (v2.3.3)
         if (activeOverlay == BrowserOverlay.DOWNLOADS) {
             Box(
@@ -1167,6 +1325,20 @@ fun WebBookBrowserScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    if (rec.localPath.isNotBlank()) {
+                                        val shortPath = remember(rec.localPath) {
+                                            val normalized = rec.localPath.replace('\\', '/')
+                                            val parts = normalized.split('/').filter { it.isNotBlank() }
+                                            if (parts.size >= 2) "${parts[parts.size - 2]}/${parts.last()}" else normalized
+                                        }
+                                        Text(
+                                            text = "路径：$shortPath",
+                                            color = WatchPalette.TextSecondary.copy(alpha = 0.8f),
+                                            fontSize = 9.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         if (rec.importedBookId != null) {
@@ -1176,7 +1348,7 @@ fun WebBookBrowserScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 onClick = { onOpenBook(rec.importedBookId) }
                                             )
-                                        } else if (rec.status == BrowserDownloadStatus.SUCCESS && fileExists && localFile != null) {
+                                        } else if (rec.status == BrowserDownloadStatus.SUCCESS && fileExists) {
                                             if (extLower == "txt" || extLower == "epub") {
                                                 CompactActionPill(
                                                     text = "导入书架并分章",

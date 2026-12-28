@@ -79,7 +79,8 @@ class OnlineSearchEngine {
     fun searchStreaming(
         sources: List<BookSourceEntity>,
         keyword: String,
-        filterMode: SearchFilterMode
+        filterMode: SearchFilterMode,
+        weights: BookSelectionWeights = BookSelectionWeights.DEFAULT
     ): Flow<SearchProgressEvent> = flow {
         val cleanKeyword = keyword.trim()
         if (cleanKeyword.isEmpty() || sources.isEmpty()) {
@@ -165,14 +166,20 @@ class OnlineSearchEngine {
                     errors.add(batch.errorSummary)
                 }
                 for (item in batch.items) {
+                    // Enforce strict exact author matching across ALL providers in AUTHOR mode
+                    if (filterMode == SearchFilterMode.AUTHOR &&
+                        !SearchResultFilter.matchesAuthorExact(item.author, cleanKeyword)
+                    ) {
+                        continue
+                    }
                     val key = "${item.sourceId}|${item.bookUrl}"
                     if (seenKeys.add(key)) {
-                        merged.add(item)
+                        merged.add(item.copy(workCategory = WorkCategoryClassifier.classify(item, cleanKeyword)))
                     }
                 }
                 val annotated = SimilarBookMatcher.annotateMatchTags(merged, cleanKeyword, filterMode)
                 val sorted = annotated.sortedByDescending {
-                    SearchResultFilter.relevanceScore(it, cleanKeyword, filterMode)
+                    SearchResultFilter.relevanceScore(it, cleanKeyword, filterMode, weights)
                 }
                 val isDone = completed >= total
                 val warning = when {
@@ -298,10 +305,11 @@ class OnlineSearchEngine {
     suspend fun searchAllBlocking(
         sources: List<BookSourceEntity>,
         keyword: String,
-        filterMode: SearchFilterMode
+        filterMode: SearchFilterMode,
+        weights: BookSelectionWeights = BookSelectionWeights.DEFAULT
     ): List<OnlineBookResult> = withContext(Dispatchers.IO) {
         var latest = emptyList<OnlineBookResult>()
-        searchStreaming(sources, keyword, filterMode).collect { ev ->
+        searchStreaming(sources, keyword, filterMode, weights).collect { ev ->
             latest = ev.results
         }
         latest

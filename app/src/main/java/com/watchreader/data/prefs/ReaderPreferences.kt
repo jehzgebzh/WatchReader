@@ -17,6 +17,7 @@ import com.watchreader.engine.crown.CrownMode
 import com.watchreader.engine.device.ScreenShapeOverride
 import com.watchreader.engine.device.WatchBrandPreset
 import com.watchreader.engine.memo.ParsedMemoDraft
+import com.watchreader.engine.source.BookSelectionWeights
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -67,9 +68,22 @@ data class ReaderSettings(
     val browserHomepage: String = "https://cn.bing.com/",
     val updateManifestUrl: String = ReaderPreferences.DEFAULT_UPDATE_MANIFEST_URL,
     val autoCheckUpdates: Boolean = true,
-    val webviewDownloadUrl: String = ""
+    val webviewDownloadUrl: String = "",
+    // v2.4.0 online search weights (Original / Spin-off / Fanfic) & custom download chapter count
+    val bookWeightOriginal: Int = BookSelectionWeights.DEFAULT_ORIGINAL,
+    val bookWeightSpinOff: Int = BookSelectionWeights.DEFAULT_SPIN_OFF,
+    val bookWeightFanfic: Int = BookSelectionWeights.DEFAULT_FANFIC,
+    /** 0 = 全本 (capped at MAX_ONLINE_DOWNLOAD_CHAPTERS); positive integer = custom chapter count */
+    val onlineDownloadChapterCount: Int = ReaderPreferences.DEFAULT_ONLINE_DOWNLOAD_CHAPTERS
 ) {
     fun applyCrownDirection(delta: Float): Float = if (invertCrownDirection) -delta else delta
+
+    val bookSelectionWeights: BookSelectionWeights
+        get() = BookSelectionWeights(
+            original = bookWeightOriginal,
+            spinOff = bookWeightSpinOff,
+            fanfic = bookWeightFanfic
+        )
 }
 
 class ReaderPreferences(private val context: Context) {
@@ -81,8 +95,26 @@ class ReaderPreferences(private val context: Context) {
         const val MAX_CROWN_SPEED = 40f
         const val MIN_BROWSER_MENU_SIZE = 32f
         const val MAX_BROWSER_MENU_SIZE = 58f
+        const val DEFAULT_ONLINE_DOWNLOAD_CHAPTERS = 30
+        const val MAX_ONLINE_DOWNLOAD_CHAPTERS = 2000
         const val DEFAULT_UPDATE_MANIFEST_URL =
             "https://github.com/jehzgebzh/WatchReader/releases/latest/download/latest.json"
+
+        /**
+         * Parses user input for custom online download chapter count with strict boundary handling:
+         * - "0" / "全本" / "全部" / "all" -> 0 (full book)
+         * - 1..MAX_ONLINE_DOWNLOAD_CHAPTERS -> exact count
+         * - > MAX_ONLINE_DOWNLOAD_CHAPTERS -> clamped to MAX_ONLINE_DOWNLOAD_CHAPTERS
+         * - blank / negative / non-numeric -> returns null (caller falls back safely & shows hint)
+         */
+        fun parseOnlineDownloadChapterCount(rawInput: String): Int? {
+            val clean = rawInput.trim().lowercase()
+            if (clean.isEmpty()) return null
+            if (clean == "0" || clean == "全本" || clean == "全部" || clean == "all") return 0
+            val numeric = clean.removeSuffix("章").trim().toIntOrNull() ?: return null
+            if (numeric < 0) return null
+            return numeric.coerceAtMost(MAX_ONLINE_DOWNLOAD_CHAPTERS)
+        }
 
         /**
          * Pure migration helper for upgrading from legacy builds (e.g. v2.1.0 where
@@ -130,6 +162,10 @@ class ReaderPreferences(private val context: Context) {
         val UPDATE_SOURCE_MIGRATED_V1 = booleanPreferencesKey("update_source_migrated_v1")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates_v1")
         val WEBVIEW_DOWNLOAD_URL = stringPreferencesKey("webview_download_url_v1")
+        val BOOK_WEIGHT_ORIGINAL = intPreferencesKey("book_weight_original_v1")
+        val BOOK_WEIGHT_SPIN_OFF = intPreferencesKey("book_weight_spin_off_v1")
+        val BOOK_WEIGHT_FANFIC = intPreferencesKey("book_weight_fanfic_v1")
+        val ONLINE_DOWNLOAD_CHAPTER_COUNT = intPreferencesKey("online_download_chapter_count_v1")
     }
 
     private val gson = Gson()
@@ -178,7 +214,12 @@ class ReaderPreferences(private val context: Context) {
             updateManifestUrl = prefs[Keys.UPDATE_MANIFEST_URL]?.trim()?.takeIf { it.isNotBlank() }
                 ?: DEFAULT_UPDATE_MANIFEST_URL,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
-            webviewDownloadUrl = prefs[Keys.WEBVIEW_DOWNLOAD_URL]?.trim().orEmpty()
+            webviewDownloadUrl = prefs[Keys.WEBVIEW_DOWNLOAD_URL]?.trim().orEmpty(),
+            bookWeightOriginal = (prefs[Keys.BOOK_WEIGHT_ORIGINAL] ?: BookSelectionWeights.DEFAULT_ORIGINAL).coerceIn(0, 100),
+            bookWeightSpinOff = (prefs[Keys.BOOK_WEIGHT_SPIN_OFF] ?: BookSelectionWeights.DEFAULT_SPIN_OFF).coerceIn(0, 100),
+            bookWeightFanfic = (prefs[Keys.BOOK_WEIGHT_FANFIC] ?: BookSelectionWeights.DEFAULT_FANFIC).coerceIn(0, 100),
+            onlineDownloadChapterCount = (prefs[Keys.ONLINE_DOWNLOAD_CHAPTER_COUNT] ?: DEFAULT_ONLINE_DOWNLOAD_CHAPTERS)
+                .coerceIn(0, MAX_ONLINE_DOWNLOAD_CHAPTERS)
         )
     }.distinctUntilChanged()
 
@@ -423,6 +464,20 @@ class ReaderPreferences(private val context: Context) {
             val current = decodeLinkMemos(prefs[Keys.CUSTOM_LINK_MEMOS])
             val updated = current.filterNot { it.id == id }
             prefs[Keys.CUSTOM_LINK_MEMOS] = gson.toJson(updated)
+        }
+    }
+
+    suspend fun updateBookSelectionWeights(original: Int, spinOff: Int, fanfic: Int) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.BOOK_WEIGHT_ORIGINAL] = original.coerceIn(0, 100)
+            prefs[Keys.BOOK_WEIGHT_SPIN_OFF] = spinOff.coerceIn(0, 100)
+            prefs[Keys.BOOK_WEIGHT_FANFIC] = fanfic.coerceIn(0, 100)
+        }
+    }
+
+    suspend fun updateOnlineDownloadChapterCount(count: Int) {
+        context.readerDataStore.edit { prefs ->
+            prefs[Keys.ONLINE_DOWNLOAD_CHAPTER_COUNT] = count.coerceIn(0, MAX_ONLINE_DOWNLOAD_CHAPTERS)
         }
     }
 }

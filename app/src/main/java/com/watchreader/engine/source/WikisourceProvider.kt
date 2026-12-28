@@ -83,11 +83,7 @@ class WikisourceProvider : OnlineBookProvider {
                 lastChapter = "简体公版 · 分章阅读"
             )
             val passFilter = when (filterMode) {
-                SearchFilterMode.AUTHOR -> {
-                    author.contains(keyword, ignoreCase = true) ||
-                        cleanSnippet.contains(keyword, ignoreCase = true) ||
-                        rootTitle.contains(keyword, ignoreCase = true)
-                }
+                SearchFilterMode.AUTHOR -> SearchResultFilter.matchesAuthorExact(author, keyword)
                 else -> true
             }
             if (passFilter) {

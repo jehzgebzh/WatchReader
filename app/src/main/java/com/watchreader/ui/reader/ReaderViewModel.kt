@@ -215,16 +215,17 @@ class ReaderViewModel(
 
     fun reSplitLocalChapters() {
         val book = _uiState.value.book ?: return
-        if (book.isOnlineBook) return
         viewModelScope.launch {
-            _uiState.update { it.copy(actionNotice = "正在智能重新分章...") }
-            runCatching { bookRepository.reSplitLocalBook(book.id) }
-                .onSuccess { count ->
-                    _uiState.update { it.copy(actionNotice = "智能分章完成（共 $count 章）") }
+            _uiState.update { it.copy(actionNotice = "正在智能再次分章...") }
+            runCatching { bookRepository.reSplitBookChapters(book.id) }
+                .onSuccess { res ->
+                    _uiState.update {
+                        it.copy(actionNotice = "再次分章完成（共 ${res.totalChapters} 章，已定位第 ${res.preservedChapterIndex + 1} 章）")
+                    }
                     loadBook()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(actionNotice = "分章失败：${err.message ?: "文件异常"}") }
+                    _uiState.update { it.copy(actionNotice = "再次分章失败：${err.message ?: "文件异常"}") }
                 }
         }
     }

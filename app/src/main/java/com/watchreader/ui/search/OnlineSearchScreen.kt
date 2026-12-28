@@ -62,11 +62,14 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.source.BookSelectionWeights
 import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SearchFilterMode
+import com.watchreader.engine.source.SearchResultFilter
 import com.watchreader.engine.source.SimilarBookMatcher
 import com.watchreader.engine.source.SourceType
+import com.watchreader.engine.source.WorkCategory
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
@@ -119,6 +122,7 @@ fun OnlineSearchScreen(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var selectedBook by remember { mutableStateOf<OnlineBookResult?>(null) }
     var showSourcePicker by remember { mutableStateOf(false) }
+    var showSearchPrefs by remember { mutableStateOf(false) }
     var isAddingBook by remember { mutableStateOf(false) }
     var downloadStatusText by remember { mutableStateOf<String?>(null) }
     var addError by remember { mutableStateOf<String?>(null) }
@@ -220,7 +224,12 @@ fun OnlineSearchScreen(
                 return@launch
             }
 
-            onlineSearchEngine.searchStreaming(targetSources, clean, mode).collect { event ->
+            onlineSearchEngine.searchStreaming(
+                sources = targetSources,
+                keyword = clean,
+                filterMode = mode,
+                weights = latestSettings.bookSelectionWeights
+            ).collect { event ->
                 results = event.results
                 completedSources = event.completedSources
                 totalSources = event.totalSources
@@ -228,7 +237,9 @@ fun OnlineSearchScreen(
                 if (event.warningMessage != null) {
                     statusBanner = event.warningMessage
                 } else if (event.finished && event.results.isEmpty()) {
-                    statusBanner = if (targetId > 0L) {
+                    statusBanner = if (mode == SearchFilterMode.AUTHOR) {
+                        "未找到作者精确匹配「$clean」的作品（已过滤非同名作者）"
+                    } else if (targetId > 0L) {
                         "当前单源未找到「$clean」，可点上方「切换」换其他书源或切回全部聚合"
                     } else {
                         "未找到匹配「$clean」的书籍，可换关键词或通过 Wi-Fi 导入更多 Legado 书源"
@@ -256,7 +267,7 @@ fun OnlineSearchScreen(
     LaunchedEffect(listState, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             CrownEventBus.events.collect { raw ->
-                if (selectedBook == null && !showSourcePicker) {
+                if (selectedBook == null && !showSourcePicker && !showSearchPrefs) {
                     val s = latestSettings
                     val directed = s.applyCrownDirection(raw.deltaPixels)
                     listState.dispatchRawDelta(directed * s.crownScrollSpeed.coerceIn(4f, 24f))
@@ -384,7 +395,11 @@ fun OnlineSearchScreen(
                     // Full-width stacked search mode selector & action buttons
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         CompactActionPill(
-                            text = "匹配模式：${filterMode.label}（点此切换）",
+                            text = if (filterMode == SearchFilterMode.AUTHOR) {
+                                "匹配模式：作者精确匹配（点此切换）"
+                            } else {
+                                "匹配模式：${filterMode.label}（点此切换）"
+                            },
                             accent = filterMode != SearchFilterMode.ALL,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -393,6 +408,16 @@ fun OnlineSearchScreen(
                                 filterMode = next
                                 if (keyword.isNotBlank()) executeSearch(keyword, next)
                             }
+                        )
+                        val dlCountLabel = if (settings.onlineDownloadChapterCount == 0) {
+                            "全本"
+                        } else {
+                            "${settings.onlineDownloadChapterCount}章"
+                        }
+                        CompactActionPill(
+                            text = "选书权重(${settings.bookSelectionWeights.summaryLabel()}) · 下载$dlCountLabel",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { showSearchPrefs = true }
                         )
                         CompactActionPill(
                             text = if (isSearching) "搜索中..." else "立即搜索",
@@ -525,7 +550,7 @@ fun OnlineSearchScreen(
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${item.author} · ${item.sourceName}",
+                            text = "[${item.workCategory.label}] ${item.author} · ${item.sourceName}",
                             color = WatchPalette.AccentBlue,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -769,19 +794,22 @@ fun OnlineSearchScreen(
                         }
                     )
                     if (!detail.isDirectDownload) {
+                        val configuredCount = settings.onlineDownloadChapterCount
+                        val customLabel = if (configuredCount == 0) "全本" else "前 $configuredCount 章"
                         CompactActionPill(
-                            text = "离线下载前 30 章",
+                            text = "离线下载（$customLabel）",
+                            accent = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 if (isAddingBook) return@CompactActionPill
                                 isAddingBook = true
                                 addError = null
-                                downloadStatusText = "准备下载..."
+                                downloadStatusText = "准备下载（$customLabel）..."
                                 scope.launch {
                                     runCatching {
                                         bookRepository.downloadOnlineBookOffline(
                                             result = detail,
-                                            maxChapters = 30
+                                            maxChapters = configuredCount
                                         ) { done, total, chTitle ->
                                             downloadStatusText = "下载中 ($done/$total)：$chTitle"
                                         }
@@ -798,34 +826,41 @@ fun OnlineSearchScreen(
                                 }
                             }
                         )
-                        CompactActionPill(
-                            text = "离线下载全本（最多150章）",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                if (isAddingBook) return@CompactActionPill
-                                isAddingBook = true
-                                addError = null
-                                downloadStatusText = "准备下载全本..."
-                                scope.launch {
-                                    runCatching {
-                                        bookRepository.downloadOnlineBookOffline(
-                                            result = detail,
-                                            maxChapters = 150
-                                        ) { done, total, chTitle ->
-                                            downloadStatusText = "下载中 ($done/$total)：$chTitle"
+                        if (configuredCount != 0) {
+                            CompactActionPill(
+                                text = "离线下载全本",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    if (isAddingBook) return@CompactActionPill
+                                    isAddingBook = true
+                                    addError = null
+                                    downloadStatusText = "准备下载全本..."
+                                    scope.launch {
+                                        runCatching {
+                                            bookRepository.downloadOnlineBookOffline(
+                                                result = detail,
+                                                maxChapters = 0
+                                            ) { done, total, chTitle ->
+                                                downloadStatusText = "下载中 ($done/$total)：$chTitle"
+                                            }
+                                        }.onSuccess { book ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            selectedBook = null
+                                            onOpenBook(book.id)
+                                        }.onFailure { err ->
+                                            isAddingBook = false
+                                            downloadStatusText = null
+                                            addError = err.message ?: "全本下载失败"
                                         }
-                                    }.onSuccess { book ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        selectedBook = null
-                                        onOpenBook(book.id)
-                                    }.onFailure { err ->
-                                        isAddingBook = false
-                                        downloadStatusText = null
-                                        addError = err.message ?: "全本下载失败"
                                     }
                                 }
-                            }
+                            )
+                        }
+                        CompactActionPill(
+                            text = "自定义下载章数 / 选书权重",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { showSearchPrefs = true }
                         )
                     }
 
@@ -937,6 +972,257 @@ fun OnlineSearchScreen(
                     }
                 }
             }
+        }
+        if (showSearchPrefs) {
+            OnlineSearchPrefsOverlay(
+                initialWeights = settings.bookSelectionWeights,
+                initialDownloadChapters = settings.onlineDownloadChapterCount,
+                shapeSpec = shapeSpec,
+                onSave = { newWeights, newChapterCount ->
+                    scope.launch {
+                        readerPreferences.updateBookSelectionWeights(
+                            original = newWeights.safeOriginal,
+                            spinOff = newWeights.safeSpinOff,
+                            fanfic = newWeights.safeFanfic
+                        )
+                        readerPreferences.updateOnlineDownloadChapterCount(newChapterCount)
+                        // Immediately re-sort currently displayed search results with new weights
+                        if (results.isNotEmpty() && keyword.isNotBlank()) {
+                            results = results.sortedByDescending {
+                                SearchResultFilter.relevanceScore(it, keyword, filterMode, newWeights)
+                            }
+                        }
+                        val cntDesc = if (newChapterCount == 0) "全本" else "${newChapterCount}章"
+                        statusBanner = "已保存：权重 ${newWeights.summaryLabel()} · 下载 $cntDesc"
+                        showSearchPrefs = false
+                    }
+                },
+                onDismiss = { showSearchPrefs = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnlineSearchPrefsOverlay(
+    initialWeights: BookSelectionWeights,
+    initialDownloadChapters: Int,
+    shapeSpec: com.watchreader.ui.theme.ScreenShapeSpec,
+    onSave: (BookSelectionWeights, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var orig by remember { mutableIntStateOf(initialWeights.safeOriginal) }
+    var spin by remember { mutableIntStateOf(initialWeights.safeSpinOff) }
+    var fan by remember { mutableIntStateOf(initialWeights.safeFanfic) }
+    var chapterInput by remember {
+        mutableStateOf(if (initialDownloadChapters == 0) "0" else initialDownloadChapters.toString())
+    }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val previewWeights = BookSelectionWeights(orig, spin, fan)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WatchPalette.PureBlack.copy(alpha = 0.97f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = shapeSpec.listHorizontalDp,
+                    end = shapeSpec.listHorizontalDp,
+                    top = shapeSpec.listVerticalEdgeDp,
+                    bottom = shapeSpec.listVerticalEdgeDp + 20.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "选书权重与下载章数",
+                    color = WatchPalette.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactActionPill(text = "关闭", onClick = onDismiss)
+            }
+
+            Text(
+                text = "当前占比：${previewWeights.summaryLabel()}（实时参与搜索排序）",
+                color = WatchPalette.AccentGreen,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            WeightStepperCard(
+                label = "原著权重",
+                value = orig,
+                percent = previewWeights.percent(WorkCategory.ORIGINAL),
+                onChange = { orig = it.coerceIn(0, 100) }
+            )
+            WeightStepperCard(
+                label = "外传权重",
+                value = spin,
+                percent = previewWeights.percent(WorkCategory.SPIN_OFF),
+                onChange = { spin = it.coerceIn(0, 100) }
+            )
+            WeightStepperCard(
+                label = "同人权重",
+                value = fan,
+                percent = previewWeights.percent(WorkCategory.FANFIC),
+                onChange = { fan = it.coerceIn(0, 100) }
+            )
+
+            Text(text = "快捷权重方案", color = WatchPalette.TextSecondary, fontSize = 10.5.sp)
+            CompactActionPill(
+                text = "原著优先 (70 / 20 / 10)",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { orig = 70; spin = 20; fan = 10 }
+            )
+            CompactActionPill(
+                text = "外传优先 (20 / 70 / 10)",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { orig = 20; spin = 70; fan = 10 }
+            )
+            CompactActionPill(
+                text = "同人优先 (10 / 15 / 75)",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { orig = 10; spin = 15; fan = 75 }
+            )
+            CompactActionPill(
+                text = "三类均衡 (34 / 33 / 33)",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { orig = 34; spin = 33; fan = 33 }
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "自定义在线下载章数（0 = 全本，上限 ${ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS} 章）",
+                color = WatchPalette.AccentBlue,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WatchPalette.SurfaceDark)
+                    .border(0.8.dp, WatchPalette.BevelBorderBrush, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 9.dp, vertical = 8.dp)
+            ) {
+                if (chapterInput.isEmpty()) {
+                    Text(
+                        text = "输入正整数或 0(全本)",
+                        color = WatchPalette.TextSecondary.copy(alpha = 0.65f),
+                        fontSize = 11.sp
+                    )
+                }
+                BasicTextField(
+                    value = chapterInput,
+                    onValueChange = {
+                        chapterInput = it
+                        validationError = null
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                CompactActionPill(
+                    text = "设为 20 章",
+                    accent = chapterInput == "20",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { chapterInput = "20"; validationError = null }
+                )
+                CompactActionPill(
+                    text = "设为 50 章",
+                    accent = chapterInput == "50",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { chapterInput = "50"; validationError = null }
+                )
+                CompactActionPill(
+                    text = "设为 100 章",
+                    accent = chapterInput == "100",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { chapterInput = "100"; validationError = null }
+                )
+                CompactActionPill(
+                    text = "设为全本 (0)",
+                    accent = chapterInput == "0" || chapterInput == "全本",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { chapterInput = "0"; validationError = null }
+                )
+            }
+
+            if (validationError != null) {
+                Text(
+                    text = validationError.orEmpty(),
+                    color = WatchPalette.DangerRed,
+                    fontSize = 11.sp
+                )
+            }
+
+            CompactActionPill(
+                text = "保存权重与下载设置",
+                accent = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val parsed = ReaderPreferences.parseOnlineDownloadChapterCount(chapterInput)
+                    if (parsed == null) {
+                        validationError = "请输入 0（全本）或 1~${ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS} 的整数"
+                    } else {
+                        onSave(previewWeights, parsed)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WeightStepperCard(
+    label: String,
+    value: Int,
+    percent: Int,
+    onChange: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(WatchPalette.SurfaceDark)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = "$label：$value（占 $percent%）",
+            color = WatchPalette.TextPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CompactActionPill(
+                text = "-10",
+                modifier = Modifier.weight(1f),
+                onClick = { onChange(value - 10) }
+            )
+            CompactActionPill(
+                text = "+10",
+                accent = true,
+                modifier = Modifier.weight(1f),
+                onClick = { onChange(value + 10) }
+            )
         }
     }
 }
