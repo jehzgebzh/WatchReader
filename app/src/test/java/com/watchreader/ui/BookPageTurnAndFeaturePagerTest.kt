@@ -1,9 +1,14 @@
 package com.watchreader.ui
 
+import com.watchreader.engine.device.RoundMarginMode
+import com.watchreader.engine.device.ScreenShapeOverride
+import com.watchreader.engine.device.WatchBrandPreset
+import com.watchreader.engine.device.WatchDeviceDetector
 import com.watchreader.ui.home.HomeCrownPagerStepper
 import com.watchreader.ui.home.HomeHorizontalPage
 import com.watchreader.ui.reader.BookPageTurnDirection
 import com.watchreader.ui.reader.BookPageTurnPhysics
+import com.watchreader.ui.theme.RoundScreenGeometry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -146,5 +151,65 @@ class BookPageTurnAndFeaturePagerTest {
         assertEquals(HomeCrownPagerStepper.MIN_STEP_THRESHOLD_PX, HomeCrownPagerStepper.resolveStepThreshold(10f), 0.01f)
         assertEquals(HomeCrownPagerStepper.MAX_STEP_THRESHOLD_PX, HomeCrownPagerStepper.resolveStepThreshold(3000f), 0.01f)
         assertEquals(42f, HomeCrownPagerStepper.resolveStepThreshold(60f), 0.01f)
+    }
+
+    @Test
+    fun roundWatchHomeHorizontalSafeArea_fitsStrictlyInsideAllMainstreamRoundDials() {
+        val roundDials = listOf(
+            360 to 180,   // Huawei Watch 2 / TicWatch E (Android 7)
+            390 to 195,   // Classic compact round
+            416 to 208,   // Mid-size round
+            454 to 227,   // Huawei Watch 3/4 / OPPO Watch X
+            466 to 233,   // Huawei/Xiaomi/Samsung/Pixel 466x466
+            480 to 240    // Large Ultra round
+        )
+
+        for ((px, dp) in roundDials) {
+            val detected = WatchDeviceDetector.detectRaw(
+                manufacturer = "HUAWEI",
+                brand = "HUAWEI",
+                model = "WATCH-$px",
+                device = "watch_$px",
+                systemIsRound = true,
+                widthDp = dp,
+                heightDp = dp,
+                densityDpi = 320,
+                widthPx = px,
+                heightPx = px
+            )
+            for (marginMode in RoundMarginMode.entries) {
+                val spec = RoundScreenGeometry.buildSpec(
+                    detected = detected,
+                    presetId = WatchBrandPreset.AUTO.id,
+                    shapeOverrideId = ScreenShapeOverride.AUTO.id,
+                    roundMarginModeId = marginMode.id
+                )
+                assertTrue("Expected isRound=true for $px", spec.isRound)
+                // Top header bar sits strictly inside the top circular chord
+                val headerInside = RoundScreenGeometry.isRectInsideCircle(
+                    diameterDp = dp.toFloat(),
+                    horizontalInsetDp = spec.homeHeaderHorizontalInsetDp.value,
+                    topInsetDp = spec.homeHeaderTopDp.value + 3f,
+                    bottomInsetDp = spec.homeHeaderTopDp.value + 3f
+                )
+                assertTrue("Home header must not clip on ${px}px (${marginMode.id})", headerInside)
+
+                // Content viewport (reading card + 4 function rows) sits strictly inside the watch circle
+                val contentTop = spec.homeHeaderTopDp.value + 18f
+                val contentInside = RoundScreenGeometry.isRectInsideCircle(
+                    diameterDp = dp.toFloat(),
+                    horizontalInsetDp = spec.homeContentHorizontalDp.value,
+                    topInsetDp = contentTop,
+                    bottomInsetDp = spec.homeContentBottomDp.value
+                )
+                assertTrue(
+                    "Home content box (${spec.homeContentHorizontalDp}, top=$contentTop, bottom=${spec.homeContentBottomDp}) must not clip on ${px}px (${marginMode.id})",
+                    contentInside
+                )
+                // Ensure usable center card width stays generous (>= 116dp even on 360px small watches)
+                val usableWidth = dp - spec.homeContentHorizontalDp.value * 2f
+                assertTrue("Usable width $usableWidth too narrow on ${px}px", usableWidth >= 116f)
+            }
+        }
     }
 }

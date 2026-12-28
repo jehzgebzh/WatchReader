@@ -44,6 +44,11 @@ data class ScreenShapeSpec(
     val modalHorizontalDp: Dp = listHorizontalDp + 4.dp,
     /** Safe vertical padding for centered modal dialogs on round dials */
     val modalVerticalDp: Dp = listVerticalEdgeDp,
+    /** Exact safe area for the 5-page horizontal Home Hub (strictly inside circular chord on round dials) */
+    val homeHeaderTopDp: Dp = readerTopDp,
+    val homeHeaderHorizontalInsetDp: Dp = listHorizontalDp + listHeaderInsetDp,
+    val homeContentHorizontalDp: Dp = modalHorizontalDp,
+    val homeContentBottomDp: Dp = if (isRound) 32.dp else 22.dp,
     /** Left-edge swipe-to-exit guard zone (slightly wider on round curved glass edges) */
     val leftSwipeEdgeGuardDp: Dp = if (isRound) 30.dp else 26.dp,
     val activePreset: WatchBrandPreset = WatchBrandPreset.AUTO,
@@ -141,6 +146,10 @@ object RoundScreenGeometry {
                 listHeaderInsetDp = 0.dp,
                 modalHorizontalDp = (listH + 2f).dp,
                 modalVerticalDp = (listV + 2f).dp,
+                homeHeaderTopDp = 8.dp,
+                homeHeaderHorizontalInsetDp = listH.dp,
+                homeContentHorizontalDp = listH.dp,
+                homeContentBottomDp = 22.dp,
                 leftSwipeEdgeGuardDp = 26.dp,
                 activePreset = effectivePreset,
                 detectedDevice = detected
@@ -203,6 +212,27 @@ object RoundScreenGeometry {
         val modalH = maxOf(inscribedSquareInset, listH + 2f)
         val modalV = maxOf(inscribedSquareInset, listV - 6f)
 
+        // 5-page horizontal Home Hub circular-chord safe area:
+        // - Header sits at statusBarPoleOffset from top bezel, contracted strictly inside its chord.
+        // - Content area starts below the ~18dp header+gap and stops above the curved bottom dot arc.
+        // - Every corner of the content viewport satisfies isRectInsideCircle == true for 360px..480px dials!
+        val homeHeaderTop = statusBarPoleOffset
+        val homeHeaderH = chordHorizontalInsetDp(
+            diameterDp = minDim,
+            verticalOffsetDp = homeHeaderTop + 3f,
+            safetyMarginDp = 3f
+        )
+        val homeContentTopAnchor = homeHeaderTop + 18f
+        val homeContentBottom = (minDim * 0.145f + marginMode.listVDeltaDp * 0.4f).coerceIn(25f, 36f)
+        val homeSafePoleOffset = minOf(homeContentTopAnchor, homeContentBottom)
+        val homeContentH = (
+            chordHorizontalInsetDp(
+                diameterDp = minDim,
+                verticalOffsetDp = homeSafePoleOffset,
+                safetyMarginDp = 2.5f
+            ) + marginMode.listHDeltaDp * 0.5f
+        ).coerceIn(24f, minDim * 0.23f)
+
         return ScreenShapeSpec(
             isRound = true,
             screenWidthDp = detected.widthDp,
@@ -221,6 +251,10 @@ object RoundScreenGeometry {
             listHeaderInsetDp = listHeaderExtra.dp,
             modalHorizontalDp = modalH.dp,
             modalVerticalDp = modalV.dp,
+            homeHeaderTopDp = homeHeaderTop.dp,
+            homeHeaderHorizontalInsetDp = homeHeaderH.dp,
+            homeContentHorizontalDp = homeContentH.dp,
+            homeContentBottomDp = homeContentBottom.dp,
             leftSwipeEdgeGuardDp = if (is466) 32.dp else 30.dp,
             activePreset = effectivePreset,
             detectedDevice = detected

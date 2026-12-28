@@ -45,7 +45,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -92,6 +94,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
@@ -409,15 +412,14 @@ fun HomeHubScreen(
             }
         }
 
-        // Draw-phase-only bottom horizontal book-page dot indicator (0 recompositions!)
+        // Draw-phase-only bottom page indicator:
+        // - Round dials: curved along the exact circular bottom bezel arc (zero clipping on 360px..480px!)
+        // - Square watches: crisp centered horizontal pill bar at the bottom
         HorizontalPageDotIndicator(
             pagerState = pagerState,
             pageCount = HOME_PAGES.size,
-            bottomInsetDp = if (shapeSpec.isRound) 11f else 6f,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp)
-                .align(Alignment.BottomCenter)
+            isRound = shapeSpec.isRound,
+            modifier = Modifier.fillMaxSize()
         )
 
         // First-launch one-time device adaptation overlay (never returns once confirmed)
@@ -533,49 +535,59 @@ private fun HorizontalHomePageScaffold(
         Modifier.background(auraBrush)
     }
 
-    val hPad = shapeSpec.listHorizontalDp
-    val topPad = if (shapeSpec.isRound) (shapeSpec.readerTopDp + 1.dp) else 8.dp
-    val bottomPad = if (shapeSpec.isRound) 24.dp else 20.dp
+    val isCompactRound = shapeSpec.isRound && shapeSpec.screenWidthDp <= 200
+    val headerTopPad = shapeSpec.homeHeaderTopDp
+    val headerHPad = shapeSpec.homeHeaderHorizontalInsetDp
+    val contentHPad = shapeSpec.homeContentHorizontalDp
+    val contentBottomPad = shapeSpec.homeContentBottomDp
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .then(bgModifier)
-            .padding(start = hPad, end = hPad, top = topPad, bottom = bottomPad),
+            .padding(top = headerTopPad, bottom = contentBottomPad),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Compact circular-safe top bar showing current horizontal page title + page counter
+        // Circular-chord-safe top bar showing current horizontal page title + page counter
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = shapeSpec.readerHeaderInsetDp),
+                .padding(horizontal = headerHPad),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             val headerText = if (page.isReadingHome) {
-                "腕阅 v${BuildConfig.VERSION_NAME} · ${shapeSpec.badgeText}"
+                if (isCompactRound) {
+                    "腕阅 · ${shapeSpec.badgeText}"
+                } else {
+                    "腕阅 v${BuildConfig.VERSION_NAME} · ${shapeSpec.badgeText}"
+                }
             } else {
-                "${page.title} · 功能 $pageIndex/${(totalPages - 1).coerceAtLeast(1)}"
+                "${page.title} · $pageIndex/${(totalPages - 1).coerceAtLeast(1)}"
             }
             Text(
                 text = headerText,
                 color = if (page.isReadingHome) WatchPalette.AccentBlue else page.accentColor,
-                fontSize = 10.sp,
+                fontSize = if (isCompactRound) 9.5.sp else 10.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(if (isCompactRound) 4.dp else 5.dp))
 
-        // Main content area: Page 0 is standalone Reading Home; Pages 1..4 are 4 domain function pages
+        // Main content area strictly inside circular chord safe-area box
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = contentHPad)
+        ) {
         when (page) {
             HomeHorizontalPage.READING_HOME -> {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     StandaloneReadingHomePage(
@@ -583,6 +595,7 @@ private fun HorizontalHomePageScaffold(
                         totalBookCount = totalBookCount,
                         localCount = localCount,
                         onlineCount = onlineCount,
+                        isCompactRound = isCompactRound,
                         updateState = updateState,
                         cacheQueueSnapshot = cacheQueueSnapshot,
                         webViewStatus = webViewStatus,
@@ -599,13 +612,14 @@ private fun HorizontalHomePageScaffold(
             }
 
             HomeHorizontalPage.DISCOVER_SOURCES -> {
-                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                FunctionGroupScrollColumn(isRound = shapeSpec.isRound, isCompactRound = isCompactRound) {
                     CompactHomeFeatureRow(
                         badge = "搜",
                         title = "线上搜书",
                         subtitle = "$enabledSourceCount 源聚合 · 作者精确 · 权重排序",
                         badgeColor = WatchPalette.AccentBlue,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenOnlineSearch
                     )
                     CompactHomeFeatureRow(
@@ -614,6 +628,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "全屏抓文 · 解除下载限制 · 历史记录",
                         badgeColor = WatchPalette.AccentPurple,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenWebBrowser
                     )
                     CompactHomeFeatureRow(
@@ -622,6 +637,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "压缩包 / JSON / Legado / 网站登录",
                         badgeColor = WatchPalette.AccentGreen,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenSources
                     )
                     CompactHomeFeatureRow(
@@ -630,6 +646,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "手机扫码或复制书籍链接 · 更多源",
                         badgeColor = WatchPalette.AccentAmber,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenBooksLink
                     )
                 }
@@ -647,7 +664,7 @@ private fun HorizontalHomePageScaffold(
                         "断点队列 · 自动预读后 ${settings.autoPreloadChapterCount} 章"
                     else -> "整本后台队列 · 断点续传 · 预读设置"
                 }
-                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                FunctionGroupScrollColumn(isRound = shapeSpec.isRound, isCompactRound = isCompactRound) {
                     CompactHomeFeatureRow(
                         badge = "队",
                         title = "在线缓存队列",
@@ -658,6 +675,7 @@ private fun HorizontalHomePageScaffold(
                             WatchPalette.AccentGreen
                         },
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         progressFraction = cacheQueueSnapshot.runningTask?.progressFraction,
                         onClick = onOpenCacheQueue
                     )
@@ -667,6 +685,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "扫码传书 · PDF 转书 · 导备忘录",
                         badgeColor = WatchPalette.AccentBlue,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenWifiTransfer
                     )
                     CompactHomeFeatureRow(
@@ -675,6 +694,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "扫描目录 · TXT / EPUB / 压缩包入架",
                         badgeColor = WatchPalette.AccentAmber,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenLocalFiles
                     )
                     CompactHomeFeatureRow(
@@ -683,19 +703,21 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "纯展示不跳转 · 一键复制转发",
                         badgeColor = WatchPalette.AccentGreen,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenCustomLinks
                     )
                 }
             }
 
             HomeHorizontalPage.CROWN_DEVICE -> {
-                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                FunctionGroupScrollColumn(isRound = shapeSpec.isRound, isCompactRound = isCompactRound) {
                     CompactHomeFeatureRow(
                         badge = "冠",
                         title = "表冠灵敏度校准",
                         subtitle = "翻页阈值 ${settings.crownPageThreshold.toInt()} · 滚速 ${settings.crownScrollSpeed.toInt()}${if (settings.invertCrownDirection) " · 反转" else ""}",
                         badgeColor = WatchPalette.AccentBlue,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenCalibration
                     )
                     CompactHomeFeatureRow(
@@ -704,6 +726,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "${shapeSpec.activePreset.displayName} · ${WatchPerfProfile.current.tierLabel}",
                         badgeColor = WatchPalette.AccentGreen,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenDeviceAdapt
                     )
                     CompactHomeFeatureRow(
@@ -712,6 +735,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "释放手表在线章节与下载缓存空间",
                         badgeColor = Color(0xFF64748B),
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenStorage
                     )
                 }
@@ -731,13 +755,14 @@ private fun HorizontalHomePageScaffold(
                 }
                 val remote = updateState.manifest
                 val hasNew = updateState.stage == UpdateStage.UPDATE_AVAILABLE && remote != null
-                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                FunctionGroupScrollColumn(isRound = shapeSpec.isRound, isCompactRound = isCompactRound) {
                     CompactHomeFeatureRow(
                         badge = "W",
                         title = "WebView 独立下载",
                         subtitle = wvSubtitle,
                         badgeColor = if (webViewStatus.isReady) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenWebViewDownload
                     )
                     CompactHomeFeatureRow(
@@ -746,6 +771,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = "菜单球 · ${if (settings.browserDefaultDesktop) "桌面模式" else "移动模式"} · 主页镜像",
                         badgeColor = WatchPalette.AccentPurple,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenBrowserSettings
                     )
                     CompactHomeFeatureRow(
@@ -754,6 +780,7 @@ private fun HorizontalHomePageScaffold(
                         subtitle = if (hasNew) "点此自主校验并在线安装更新" else "当前 v${BuildConfig.VERSION_NAME} · 检查线上更新",
                         badgeColor = WatchPalette.AccentBlue,
                         lowSpec = lowSpec,
+                        compact = isCompactRound,
                         onClick = onOpenAppUpdate
                     )
                     if (hasNew && remote!!.changelog.isNotBlank()) {
@@ -791,6 +818,7 @@ private fun HorizontalHomePageScaffold(
                 }
             }
         }
+        }
     }
 }
 
@@ -805,6 +833,7 @@ private fun StandaloneReadingHomePage(
     totalBookCount: Int,
     localCount: Int,
     onlineCount: Int,
+    isCompactRound: Boolean,
     updateState: WatchUpdateState,
     cacheQueueSnapshot: OnlineCacheQueueSnapshot,
     webViewStatus: WebViewHealthStatus,
@@ -882,9 +911,9 @@ private fun StandaloneReadingHomePage(
                 Text(
                     text = recentBook.title,
                     color = WatchPalette.TextPrimary,
-                    fontSize = 14.5.sp,
+                    fontSize = if (isCompactRound) 13.sp else 14.5.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 2,
+                    maxLines = if (isCompactRound) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
                 )
@@ -991,17 +1020,19 @@ private fun StandaloneReadingHomePage(
 
 @Composable
 private fun FunctionGroupScrollColumn(
+    isRound: Boolean,
+    isCompactRound: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Column(
         modifier = modifier
-            .fillMaxWidth()
+            .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompactRound) 4.5.dp else 5.5.dp)
     ) {
         content()
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(if (isRound) 12.dp else 4.dp))
     }
 }
 
@@ -1012,12 +1043,14 @@ private fun CompactHomeFeatureRow(
     subtitle: String,
     badgeColor: Color,
     lowSpec: Boolean,
+    compact: Boolean = false,
     progressFraction: Float? = null,
     onClick: () -> Unit
 ) {
+    val badgeSize = if (compact) 21.dp else 23.dp
     val badgeMod = if (lowSpec) {
         Modifier
-            .size(24.dp)
+            .size(badgeSize)
             .clip(MiniBadgeShape)
             .background(badgeColor)
     } else {
@@ -1025,7 +1058,7 @@ private fun CompactHomeFeatureRow(
             Brush.verticalGradient(listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f)))
         }
         Modifier
-            .size(24.dp)
+            .size(badgeSize)
             .clip(MiniBadgeShape)
             .background(brush)
             .border(0.6.dp, Color(0x55FFFFFF), MiniBadgeShape)
@@ -1038,7 +1071,7 @@ private fun CompactHomeFeatureRow(
             .background(WatchPalette.CardSurfaceFlat)
             .border(0.75.dp, WatchPalette.BevelBorderFlat, CompactRowShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .padding(horizontal = if (compact) 7.dp else 9.dp, vertical = if (compact) 5.5.dp else 6.5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1048,16 +1081,16 @@ private fun CompactHomeFeatureRow(
                 Text(
                     text = badge,
                     color = Color.White,
-                    fontSize = 11.sp,
+                    fontSize = if (compact) 10.sp else 11.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(if (compact) 6.dp else 7.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     color = WatchPalette.TextPrimary,
-                    fontSize = 12.sp,
+                    fontSize = if (compact) 11.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1066,7 +1099,7 @@ private fun CompactHomeFeatureRow(
                     Text(
                         text = subtitle,
                         color = WatchPalette.TextSecondary,
-                        fontSize = 9.5.sp,
+                        fontSize = if (compact) 8.8.sp else 9.2.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1075,12 +1108,12 @@ private fun CompactHomeFeatureRow(
             Text(
                 text = "›",
                 color = WatchPalette.TextSecondary,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(start = 4.dp)
+                fontSize = if (compact) 12.sp else 13.5.sp,
+                modifier = Modifier.padding(start = 3.dp)
             )
         }
         if (progressFraction != null) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(3.5.dp))
             IosProgressBar(progress = progressFraction, color = badgeColor)
         }
     }
@@ -1114,56 +1147,101 @@ private fun HomeAlertPill(
 }
 
 /**
- * Draw-phase-only horizontal page dot indicator (0 recompositions during horizontal page flips).
- * Smoothly expands the active pill as the user swipes or rotates the crown across the 5 pages.
+ * Draw-phase-only bottom page indicator (0 recompositions during horizontal page flips):
+ * - Round dials: curves the 5 page indicators cleanly along the bottom circular bezel arc,
+ *   rendering the active page as a glowing curved arc pill so even 360px dials have zero clipping.
+ * - Square watches: renders a centered horizontal expanding pill bar along the bottom edge.
  */
 @Composable
 private fun HorizontalPageDotIndicator(
     pagerState: PagerState,
     pageCount: Int,
-    bottomInsetDp: Float,
+    isRound: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val inactiveColor = Color(0x40FFFFFF)
+    val inactiveColor = Color(0x45FFFFFF)
     val activeColor = WatchPalette.AccentBlue
 
     Canvas(modifier = modifier) {
         if (pageCount <= 1) return@Canvas
-        val dotSize = 4.5.dp.toPx()
-        val activePillW = 13.dp.toPx()
-        val spacing = 5.dp.toPx()
         val exactPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
             .coerceIn(0f, (pageCount - 1).toFloat())
 
-        // Compute total width dynamically so the pill cluster stays perfectly centered
-        var totalW = 0f
-        val widths = FloatArray(pageCount) { idx ->
-            val proximity = (1f - abs(exactPage - idx)).coerceIn(0f, 1f)
-            val w = dotSize + (activePillW - dotSize) * proximity
-            totalW += w
-            w
-        }
-        totalW += spacing * (pageCount - 1)
+        if (isRound) {
+            val dotRadius = 2.2.dp.toPx()
+            val strokePx = 3.8.dp.toPx()
+            val bezelInset = 9.dp.toPx()
+            val diameter = minOf(size.width, size.height) - bezelInset * 2f
+            val r = diameter / 2f
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val arcTopLeft = Offset(cx - r, cy - r)
+            val arcSize = Size(diameter, diameter)
 
-        var x = (size.width - totalW) / 2f
-        val cy = (size.height - bottomInsetDp.dp.toPx()).coerceIn(dotSize, size.height - dotSize / 2f)
-        val radius = CornerRadius(dotSize / 2f, dotSize / 2f)
+            // Symmetric bottom bezel arc centered at 90° (clockwise: left is >90°, right is <90°)
+            val stepDeg = 8.2f
+            val spanDeg = stepDeg * (pageCount - 1)
+            val leftStartDeg = 90f + spanDeg / 2f
 
-        for (i in 0 until pageCount) {
-            val w = widths[i]
-            val proximity = (1f - abs(exactPage - i)).coerceIn(0f, 1f)
-            val color = if (proximity > 0.35f) {
-                activeColor.copy(alpha = 0.45f + 0.55f * proximity)
-            } else {
-                inactiveColor
+            // Draw inactive dots along the circular arc
+            for (i in 0 until pageCount) {
+                val deg = leftStartDeg - i * stepDeg
+                val rad = deg * (PI / 180.0)
+                val px = cx + (r * cos(rad)).toFloat()
+                val py = cy + (r * sin(rad)).toFloat()
+                drawCircle(
+                    color = inactiveColor,
+                    radius = dotRadius,
+                    center = Offset(px, py)
+                )
             }
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, cy - dotSize / 2f),
-                size = Size(w, dotSize),
-                cornerRadius = radius
+
+            // Draw glowing curved active pill moving continuously along the bottom bezel arc
+            val activeCenterDeg = leftStartDeg - exactPage * stepDeg
+            val activeSweepDeg = 7.2f
+            drawArc(
+                color = activeColor,
+                startAngle = activeCenterDeg - activeSweepDeg / 2f,
+                sweepAngle = activeSweepDeg,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
             )
-            x += w + spacing
+        } else {
+            val dotSize = 4.5.dp.toPx()
+            val activePillW = 13.dp.toPx()
+            val spacing = 5.dp.toPx()
+
+            var totalW = 0f
+            val widths = FloatArray(pageCount) { idx ->
+                val proximity = (1f - abs(exactPage - idx)).coerceIn(0f, 1f)
+                val w = dotSize + (activePillW - dotSize) * proximity
+                totalW += w
+                w
+            }
+            totalW += spacing * (pageCount - 1)
+
+            var x = (size.width - totalW) / 2f
+            val cy = (size.height - 9.dp.toPx()).coerceIn(dotSize, size.height - dotSize / 2f)
+            val radius = CornerRadius(dotSize / 2f, dotSize / 2f)
+
+            for (i in 0 until pageCount) {
+                val w = widths[i]
+                val proximity = (1f - abs(exactPage - i)).coerceIn(0f, 1f)
+                val color = if (proximity > 0.35f) {
+                    activeColor.copy(alpha = 0.45f + 0.55f * proximity)
+                } else {
+                    inactiveColor
+                }
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(x, cy - dotSize / 2f),
+                    size = Size(w, dotSize),
+                    cornerRadius = radius
+                )
+                x += w + spacing
+            }
         }
     }
 }
