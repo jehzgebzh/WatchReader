@@ -778,157 +778,113 @@ fun WebBookBrowserScreen(
                         )
                     }
 
-                    // Quick-jump shortcuts: Fanqie & Qimao (shortcuts only, NOT overriding start page)
+                    // Full-width vertically stacked browser menu (100% readable labels)
                     Text(
                         text = "快捷跳转",
                         color = WatchPalette.AccentAmber,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
+                    val onFanqie = currentUrl.contains("fanqienovel.com", ignoreCase = true)
+                    val onQimao = currentUrl.contains("qimao.com", ignoreCase = true)
+                    CompactActionPill(
+                        text = if (onFanqie) "番茄小说（当前页）" else "快捷跳转：番茄小说",
+                        accent = onFanqie,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        val onFanqie = currentUrl.contains("fanqienovel.com", ignoreCase = true)
-                        val onQimao = currentUrl.contains("qimao.com", ignoreCase = true)
-                        CompactActionPill(
-                            text = if (onFanqie) "番茄小说 ●" else "番茄小说",
-                            accent = onFanqie,
-                            modifier = Modifier.weight(1f),
-                            onClick = { navigateTo(FANQIE_HOME_URL) }
-                        )
-                        CompactActionPill(
-                            text = if (onQimao) "七猫小说 ●" else "七猫小说",
-                            accent = onQimao,
-                            modifier = Modifier.weight(1f),
-                            onClick = { navigateTo(QIMAO_HOME_URL) }
-                        )
-                    }
+                        onClick = { navigateTo(FANQIE_HOME_URL) }
+                    )
+                    CompactActionPill(
+                        text = if (onQimao) "七猫小说（当前页）" else "快捷跳转：七猫小说",
+                        accent = onQimao,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { navigateTo(QIMAO_HOME_URL) }
+                    )
 
-                    Row(
+                    CompactActionPill(
+                        text = "搜书 / 输入网址",
+                        accent = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "搜书/输网址",
-                            accent = true,
-                            modifier = Modifier.weight(1.2f),
-                            onClick = {
-                                addressInput = currentUrl
-                                activeOverlay = BrowserOverlay.ADDRESS
+                        onClick = {
+                            addressInput = currentUrl
+                            activeOverlay = BrowserOverlay.ADDRESS
+                        }
+                    )
+                    CompactActionPill(
+                        text = "浏览历史 (${history.size} 条)",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { activeOverlay = BrowserOverlay.HISTORY }
+                    )
+                    CompactActionPill(
+                        text = "抓取当前页正文保存",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { analyzeCurrentPage(saveSingleImmediately = true) }
+                    )
+                    CompactActionPill(
+                        text = "识别章节目录批量下载",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { analyzeCurrentPage(saveSingleImmediately = false) }
+                    )
+                    CompactActionPill(
+                        text = if (canGoBack) "← 返回上一页" else "返回上一页",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            webViewRef.value?.takeIf { it.canGoBack() }?.goBack()
+                            activeOverlay = BrowserOverlay.NONE
+                        }
+                    )
+                    CompactActionPill(
+                        text = "刷新当前网页",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            webViewRef.value?.reload()
+                            activeOverlay = BrowserOverlay.NONE
+                        }
+                    )
+                    CompactActionPill(
+                        text = "网页缩小 －",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { webViewRef.value?.zoomOut() }
+                    )
+                    CompactActionPill(
+                        text = "网页放大 ＋",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { webViewRef.value?.zoomIn() }
+                    )
+                    CompactActionPill(
+                        text = if (isDesktopMode) "切换为手机版网页" else "切换为电脑版网页",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            isDesktopMode = !isDesktopMode
+                            webViewRef.value?.let { wv ->
+                                wv.settings.userAgentString =
+                                    if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                                wv.setInitialScale(if (isDesktopMode) 42 else 0)
+                                wv.reload()
                             }
-                        )
-                        CompactActionPill(
-                            text = "历史 (${history.size})",
-                            modifier = Modifier.weight(0.9f),
-                            onClick = { activeOverlay = BrowserOverlay.HISTORY }
-                        )
-                    }
-
-                    Row(
+                            activeOverlay = BrowserOverlay.NONE
+                        }
+                    )
+                    CompactActionPill(
+                        text = "浏览器与镜像设置",
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "抓正文保存",
-                            accent = true,
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = { analyzeCurrentPage(saveSingleImmediately = true) }
-                        )
-                        CompactActionPill(
-                            text = "目录下载",
-                            accent = true,
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = { analyzeCurrentPage(saveSingleImmediately = false) }
-                        )
-                    }
-
-                    Row(
+                        onClick = {
+                            activeOverlay = BrowserOverlay.NONE
+                            onOpenBrowserSettings()
+                        }
+                    )
+                    CompactActionPill(
+                        text = "校准悬浮菜单按键",
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = if (canGoBack) "← 后退" else "后退",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                webViewRef.value?.takeIf { it.canGoBack() }?.goBack()
-                                activeOverlay = BrowserOverlay.NONE
-                            }
-                        )
-                        CompactActionPill(
-                            text = "刷新",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                webViewRef.value?.reload()
-                                activeOverlay = BrowserOverlay.NONE
-                            }
-                        )
-                    }
-
-                    Row(
+                        onClick = { activeOverlay = BrowserOverlay.CALIBRATOR }
+                    )
+                    CompactActionPill(
+                        text = "退出搜书浏览器",
+                        danger = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "缩小 －",
-                            modifier = Modifier.weight(1f),
-                            onClick = { webViewRef.value?.zoomOut() }
-                        )
-                        CompactActionPill(
-                            text = "放大 ＋",
-                            modifier = Modifier.weight(1f),
-                            onClick = { webViewRef.value?.zoomIn() }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = if (isDesktopMode) "切手机版" else "切电脑版",
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                isDesktopMode = !isDesktopMode
-                                webViewRef.value?.let { wv ->
-                                    wv.settings.userAgentString =
-                                        if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
-                                    wv.setInitialScale(if (isDesktopMode) 42 else 0)
-                                    wv.reload()
-                                }
-                                activeOverlay = BrowserOverlay.NONE
-                            }
-                        )
-                        CompactActionPill(
-                            text = "菜单设置",
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                activeOverlay = BrowserOverlay.NONE
-                                onOpenBrowserSettings()
-                            }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "校准按键",
-                            modifier = Modifier.weight(1f),
-                            onClick = { activeOverlay = BrowserOverlay.CALIBRATOR }
-                        )
-                        CompactActionPill(
-                            text = "退出浏览器",
-                            danger = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = onBack
-                        )
-                    }
+                        onClick = onBack
+                    )
                 }
             }
         }
@@ -1101,25 +1057,20 @@ fun WebBookBrowserScreen(
                         fontWeight = FontWeight.Medium
                     )
                     if (analysis.detectedChapters.isNotEmpty()) {
-                        Row(
+                        CompactActionPill(
+                            text = "下载前 20 章并分章",
+                            accent = true,
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            CompactActionPill(
-                                text = "下载前20章",
-                                accent = true,
-                                modifier = Modifier.weight(1f),
-                                onClick = { startChapterDownload(analysis, 20) }
-                            )
-                            CompactActionPill(
-                                text = "下载前50章",
-                                modifier = Modifier.weight(1f),
-                                onClick = { startChapterDownload(analysis, 50) }
-                            )
-                        }
+                            onClick = { startChapterDownload(analysis, 20) }
+                        )
+                        CompactActionPill(
+                            text = "下载前 50 章并分章",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { startChapterDownload(analysis, 50) }
+                        )
                         if (analysis.detectedChapters.size > 50) {
                             CompactActionPill(
-                                text = "下载前120章",
+                                text = "下载前 120 章并分章",
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { startChapterDownload(analysis, 120) }
                             )
@@ -1190,23 +1141,20 @@ fun WebBookBrowserScreen(
                         lineHeight = 16.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         CompactActionPill(
-                            text = "继续浏览",
-                            modifier = Modifier.weight(1f),
-                            onClick = { savedBookId = null }
-                        )
-                        CompactActionPill(
-                            text = "立即阅读",
+                            text = "立即打开阅读",
                             accent = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 savedBookId = null
                                 onOpenBook(readyBookId)
                             }
+                        )
+                        CompactActionPill(
+                            text = "继续浏览网页",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { savedBookId = null }
                         )
                     }
                 }
@@ -1286,48 +1234,35 @@ private fun BrowserAddressOverlay(
                     onNavigate(text)
                 }
             )
-            Text(text = "快捷跳转", color = WatchPalette.AccentAmber, fontSize = 10.sp)
-            Row(
+            Text(text = "快捷跳转", color = WatchPalette.AccentAmber, fontSize = 11.sp)
+            CompactActionPill(
+                text = "番茄小说官网",
+                accent = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                CompactActionPill(
-                    text = "番茄小说",
-                    accent = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(FANQIE_HOME_URL) }
-                )
-                CompactActionPill(
-                    text = "七猫小说",
-                    accent = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(QIMAO_HOME_URL) }
-                )
-            }
-            Text(text = "其他快捷书站", color = WatchPalette.TextSecondary, fontSize = 10.sp)
-            Row(
+                onClick = { onNavigate(FANQIE_HOME_URL) }
+            )
+            CompactActionPill(
+                text = "七猫小说官网",
+                accent = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                CompactActionPill(
-                    text = "必应",
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(0.85f),
-                    onClick = { onNavigate("https://cn.bing.com/") }
-                )
-                CompactActionPill(
-                    text = "汉典古籍",
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(1.3f),
-                    onClick = { onNavigate("https://gj.zdic.net/") }
-                )
-                CompactActionPill(
-                    text = "纵横",
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(0.85f),
-                    onClick = { onNavigate("https://www.zongheng.com/") }
-                )
-            }
+                onClick = { onNavigate(QIMAO_HOME_URL) }
+            )
+            Text(text = "其他快捷书站", color = WatchPalette.TextSecondary, fontSize = 11.sp)
+            CompactActionPill(
+                text = "必应搜书",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onNavigate("https://cn.bing.com/") }
+            )
+            CompactActionPill(
+                text = "汉典古籍",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onNavigate("https://gj.zdic.net/") }
+            )
+            CompactActionPill(
+                text = "纵横中文网",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onNavigate("https://www.zongheng.com/") }
+            )
         }
     }
 }

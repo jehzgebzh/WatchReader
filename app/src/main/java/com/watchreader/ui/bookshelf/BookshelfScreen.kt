@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -221,26 +222,21 @@ fun BookshelfScreen(
                 }
             }
 
-            // Filter & Sort capsules
+            // Filter, Sort & Quick Actions stacked full-width vertically so every label is 100% readable
             item(key = "shelf_filters") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ShelfFilter.entries.forEach { f ->
-                        val active = filter == f
-                        CompactActionPill(
-                            text = f.label,
-                            accent = active,
-                            horizontalPadding = 3.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = { filter = f }
-                        )
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     CompactActionPill(
-                        text = if (sortMode == ShelfSort.RECENT) "最近" else "A-Z",
-                        horizontalPadding = 3.dp,
+                        text = "分类筛选：${filter.label}（点此切换）",
+                        accent = filter != ShelfFilter.ALL,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val entries = ShelfFilter.entries
+                            filter = entries[(entries.indexOf(filter) + 1) % entries.size]
+                        }
+                    )
+                    CompactActionPill(
+                        text = "排序方式：${if (sortMode == ShelfSort.RECENT) "最近阅读" else "按书名 A-Z"}（点此切换）",
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             sortMode = if (sortMode == ShelfSort.RECENT) ShelfSort.TITLE else ShelfSort.RECENT
                         }
@@ -248,16 +244,11 @@ fun BookshelfScreen(
                 }
             }
 
-            // Quick import row
             item(key = "shelf_quick_actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     CompactActionPill(
-                        text = "扫导入",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        text = "扫描导入本地书籍",
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             scope.launch {
                                 val count = bookRepository.scanAndImportLocalBooks()
@@ -266,16 +257,14 @@ fun BookshelfScreen(
                         }
                     )
                     CompactActionPill(
-                        text = "找本地",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        text = "浏览本地文件夹",
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = onOpenLocalFiles
                     )
                     CompactActionPill(
-                        text = "找在线",
+                        text = "去线上搜书",
                         accent = true,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = onOpenOnlineSearch
                     )
                 }
@@ -367,14 +356,11 @@ fun BookshelfScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         CompactActionPill(
-                            text = "移出书架",
+                            text = "仅移出书架（保留文件）",
                             danger = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 scope.launch {
                                     bookRepository.deleteBook(targetBook, deleteSourceFile = false)
@@ -385,9 +371,9 @@ fun BookshelfScreen(
                         )
                         if (!targetBook.isOnlineBook) {
                             CompactActionPill(
-                                text = "连文件删",
+                                text = "删除书籍及本地源文件",
                                 danger = true,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     scope.launch {
                                         bookRepository.deleteBook(targetBook, deleteSourceFile = true)
@@ -515,7 +501,6 @@ fun CompactActionPill(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
     danger: Boolean = false,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 6.dp,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -550,15 +535,16 @@ fun CompactActionPill(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = horizontalPadding, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

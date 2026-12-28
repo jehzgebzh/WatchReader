@@ -197,26 +197,19 @@ fun BrowserSettingsScreen(
                         "古腾堡" to "https://www.gutenberg.org/"
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        presets.chunked(2).forEach { pair ->
-                            Row(
+                        presets.forEach { (label, url) ->
+                            CompactActionPill(
+                                text = if (settings.browserHomepage.equals(url, ignoreCase = true)) "$label（当前主页）" else label,
+                                accent = settings.browserHomepage.equals(url, ignoreCase = true),
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                pair.forEach { (label, url) ->
-                                    CompactActionPill(
-                                        text = label,
-                                        accent = settings.browserHomepage.equals(url, ignoreCase = true),
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            scope.launch {
-                                                readerPreferences.updateBrowserHomepage(url)
-                                                statusBanner = "已设主页为：$label"
-                                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                            }
-                                        }
-                                    )
+                                onClick = {
+                                    scope.launch {
+                                        readerPreferences.updateBrowserHomepage(url)
+                                        statusBanner = "已设主页为：$label"
+                                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                    }
                                 }
-                            }
+                            )
                         }
                     }
                 }
@@ -239,22 +232,17 @@ fun BrowserSettingsScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         CompactActionPill(
-                            text = "配置镜像",
+                            text = "配置自定义 WebView 镜像",
                             accent = true,
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1.05f),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = { showWebViewMirrorOverlay = true }
                         )
                         if (settings.webviewDownloadUrl.isNotBlank()) {
                             CompactActionPill(
-                                text = "恢复默认",
-                                horizontalPadding = 4.dp,
-                                modifier = Modifier.weight(0.95f),
+                                text = "恢复默认官方开源源",
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     scope.launch {
                                         readerPreferences.updateWebViewDownloadUrl("")
@@ -411,22 +399,17 @@ private fun WebViewMirrorConfigOverlay(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 CompactActionPill(
-                    text = "恢复默认",
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSave("") }
+                    text = "保存自定义镜像",
+                    accent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSave(input.trim()) }
                 )
                 CompactActionPill(
-                    text = "保存镜像",
-                    accent = true,
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSave(input.trim()) }
+                    text = "留空并恢复默认源",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSave("") }
                 )
             }
         }
@@ -563,78 +546,61 @@ fun BrowserMenuCalibratorOverlay(
                 ) {
                     CompactActionPill(
                         text = "←",
-                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetXDp = (offsetXDp - 8f).coerceIn(0f, 140f) }
                     )
                     CompactActionPill(
                         text = "→",
-                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetXDp = (offsetXDp + 8f).coerceIn(0f, 140f) }
                     )
                     CompactActionPill(
                         text = "↑",
-                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetYDp = (offsetYDp + 8f).coerceIn(0f, 140f) }
                     )
                     CompactActionPill(
                         text = "↓",
-                        horizontalPadding = 3.dp,
                         modifier = Modifier.weight(1f),
                         onClick = { offsetYDp = (offsetYDp - 8f).coerceIn(0f, 140f) }
                     )
                 }
-                Row(
+                CompactActionPill(
+                    text = "快捷位置：左下角（方屏）",
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    CompactActionPill(
-                        text = "左下(方)",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1.1f),
-                        onClick = {
-                            offsetXDp = 10f
-                            offsetYDp = 12f
-                        }
-                    )
-                    CompactActionPill(
-                        text = "左下(圆)",
-                        accent = isRoundScreen,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1.1f),
-                        onClick = {
-                            offsetXDp = roundSafeCorner
-                            offsetYDp = roundSafeCorner
-                        }
-                    )
-                    CompactActionPill(
-                        text = "居中",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(0.8f),
-                        onClick = {
-                            offsetXDp = ((shapeSpec.screenWidthDp - sizeDp) / 2f).coerceIn(10f, 120f)
-                            offsetYDp = ((shapeSpec.screenHeightDp - sizeDp) / 2f).coerceIn(14f, 120f)
-                        }
-                    )
-                }
-                Row(
+                    onClick = {
+                        offsetXDp = 10f
+                        offsetYDp = 12f
+                    }
+                )
+                CompactActionPill(
+                    text = "快捷位置：左下角（圆屏安全区）",
+                    accent = isRoundScreen,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    CompactActionPill(
-                        text = "预览位置",
-                        modifier = Modifier.weight(1f),
-                        onClick = { previewOnly = true }
-                    )
-                    CompactActionPill(
-                        text = "保存",
-                        accent = true,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSave(sizeDp, offsetXDp, offsetYDp) }
-                    )
-                }
+                    onClick = {
+                        offsetXDp = roundSafeCorner
+                        offsetYDp = roundSafeCorner
+                    }
+                )
+                CompactActionPill(
+                    text = "快捷位置：屏幕居中",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        offsetXDp = ((shapeSpec.screenWidthDp - sizeDp) / 2f).coerceIn(10f, 120f)
+                        offsetYDp = ((shapeSpec.screenHeightDp - sizeDp) / 2f).coerceIn(14f, 120f)
+                    }
+                )
+                CompactActionPill(
+                    text = "全屏预览按键位置",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { previewOnly = true }
+                )
+                CompactActionPill(
+                    text = "保存菜单位置与大小",
+                    accent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSave(sizeDp, offsetXDp, offsetYDp) }
+                )
                 if (onCancel != null) {
                     CompactActionPill(
                         text = "取消",

@@ -138,15 +138,12 @@ fun DeviceAdaptScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         ScreenShapeOverride.entries.forEach { mode ->
                             CompactActionPill(
-                                text = mode.label,
+                                text = if (settings.screenShapeOverride == mode.id) "${mode.label}（当前）" else mode.label,
                                 accent = settings.screenShapeOverride == mode.id,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     scope.launch {
                                         readerPreferences.updateScreenShapeOverride(mode)

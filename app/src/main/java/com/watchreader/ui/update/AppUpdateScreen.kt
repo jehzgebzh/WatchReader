@@ -334,20 +334,15 @@ fun AppUpdateScreen(
             }
 
             item(key = "config_actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     CompactActionPill(
-                        text = "更新地址",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        text = "配置线上更新地址",
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = { showConfigOverlay = true }
                     )
                     CompactActionPill(
-                        text = "Wi-Fi 设置",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        text = "通过 Wi-Fi 助手配置",
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = onOpenWifiAssistant
                     )
                 }
@@ -458,20 +453,17 @@ private fun UpdateUrlConfigOverlay(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 CompactActionPill(
-                    text = "恢复官方源",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSave(ReaderPreferences.DEFAULT_UPDATE_MANIFEST_URL) }
+                    text = "保存地址并立即检测",
+                    accent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSave(urlInput.trim()) }
                 )
                 CompactActionPill(
-                    text = "保存并检测",
-                    accent = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSave(urlInput.trim()) }
+                    text = "恢复官方默认更新源",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSave(ReaderPreferences.DEFAULT_UPDATE_MANIFEST_URL) }
                 )
             }
         }

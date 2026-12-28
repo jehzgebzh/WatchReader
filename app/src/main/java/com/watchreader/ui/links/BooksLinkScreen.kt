@@ -140,7 +140,7 @@ fun BooksLinkScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    CompactActionPill(text = "返回", horizontalPadding = 8.dp, onClick = onBack)
+                    CompactActionPill(text = "返回", onClick = onBack)
                 }
             }
 

@@ -594,29 +594,25 @@ fun LocalFileBrowserScreen(
                         }
                     )
                     Spacer(modifier = Modifier.height(5.dp))
-                    Row(
+                    CompactActionPill(
+                        text = "不添加并删除源文件",
+                        danger = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "不加并删除",
-                            danger = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val f = confirmItem.file
-                                pendingConfirmFile = null
-                                val deleted = runCatching { f.delete() }.getOrDefault(false)
-                                statusMessage = if (deleted) "已删除文件：${f.name}" else "无权删除该路径下的文件"
-                                isError = !deleted
-                                refreshToken++
-                            }
-                        )
-                        CompactActionPill(
-                            text = "取消",
-                            modifier = Modifier.weight(0.8f),
-                            onClick = { pendingConfirmFile = null }
-                        )
-                    }
+                        onClick = {
+                            val f = confirmItem.file
+                            pendingConfirmFile = null
+                            val deleted = runCatching { f.delete() }.getOrDefault(false)
+                            statusMessage = if (deleted) "已删除文件：${f.name}" else "无权删除该路径下的文件"
+                            isError = !deleted
+                            refreshToken++
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "取消",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { pendingConfirmFile = null }
+                    )
                 }
             }
         }

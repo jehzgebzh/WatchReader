@@ -646,37 +646,30 @@ fun WifiTransferScreen(
                         color = WatchPalette.TextSecondary,
                         fontSize = 10.sp
                     )
-                    Row(
+                    CompactActionPill(
+                        text = "加入书架并自动分章",
+                        accent = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "加入并分章",
-                            accent = true,
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1.1f),
-                            onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = true) }
-                                    }
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = true) }
                                 }
                             }
-                        )
-                        CompactActionPill(
-                            text = "不加并删",
-                            danger = true,
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(0.9f),
-                            onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = false) }
-                                    }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "不添加并删除文件",
+                        danger = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { server?.decideStagedBookSync(staged.fileName, addToShelf = false) }
                                 }
                             }
-                        )
-                    }
+                        }
+                    )
                 }
             }
         }

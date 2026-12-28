@@ -186,7 +186,7 @@ fun SourceManagerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    CompactActionPill(text = "返回", horizontalPadding = 8.dp, onClick = onBack)
+                    CompactActionPill(text = "返回", onClick = onBack)
                 }
             }
 
@@ -270,23 +270,18 @@ fun SourceManagerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    // 1-Tap Cycle Switch button + Reset to All button (small-screen safe)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
+                    // Full-width stacked switching actions
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         CompactActionPill(
-                            text = "换源 ↻",
+                            text = "一键切换下一个默认源 ↻",
                             accent = true,
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = { switchToNextSource() }
                         )
                         CompactActionPill(
-                            text = "全部聚合",
+                            text = "全部已启用源聚合搜索",
                             accent = !isSingleSourceMode,
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 scope.launch {
                                     readerPreferences.updateActiveSearchSourceId(0L)
@@ -299,85 +294,70 @@ fun SourceManagerScreen(
                 }
             }
 
-            // Quick toolbar in v2.0.0 compact 2-column rows (zero overflow down to 192dp round screens)
+            // Quick toolbar stacked full-width vertically (including dedup & offline rule check)
             item(key = "quick_actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "智能去重",
-                            accent = true,
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                scope.launch {
-                                    val report = sourceRepository.deduplicateSources()
-                                    if (activeSourceId > 0L && activeSourceId in report.removedIds) {
-                                        readerPreferences.updateActiveSearchSourceId(0L)
-                                    }
-                                    feedbackBanner = if (report.removedCount > 0) {
-                                        "已删除 ${report.removedCount} 个重复书源（合并 ${report.duplicateGroupCount} 组），剩余 ${report.remainingCount} 个"
-                                    } else {
-                                        "当前 ${report.remainingCount} 个书源无重复项"
-                                    }
-                                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                }
-                            }
-                        )
-                        CompactActionPill(
-                            text = "规则自检",
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                scope.launch {
-                                    val audit = sourceRepository.auditAndDisableBrokenSources()
-                                    feedbackBanner = if (audit.disabledCount > 0) {
-                                        "已检测 ${audit.totalChecked} 源：停用 ${audit.disabledCount} 个异常源（残缺 ${audit.severeInvalidCount} / 需WebView ${audit.webViewWarningCount}）"
-                                    } else {
-                                        "已检测 ${audit.totalChecked} 源，当前启用源规则结构均正常"
-                                    }
-                                }
-                            }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        CompactActionPill(
-                            text = "全部启用",
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                scope.launch {
-                                    sourceRepository.setAllSourcesEnabled(true)
-                                    feedbackBanner = "已启用全部书源"
-                                }
-                            }
-                        )
-                        CompactActionPill(
-                            text = "全部停用",
-                            horizontalPadding = 6.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                scope.launch {
-                                    sourceRepository.setAllSourcesEnabled(false)
-                                    readerPreferences.updateActiveSearchSourceId(0L)
-                                    feedbackBanner = "已停用全部书源，可在下方筛选启用常用源"
-                                }
-                            }
-                        )
-                    }
                     CompactActionPill(
-                        text = "恢复内置中文/公版源",
-                        horizontalPadding = 8.dp,
+                        text = "一键删除重复书源（智能去重）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                val report = sourceRepository.deduplicateSources()
+                                if (activeSourceId > 0L && activeSourceId in report.removedIds) {
+                                    readerPreferences.updateActiveSearchSourceId(0L)
+                                }
+                                feedbackBanner = if (report.removedCount > 0) {
+                                    "已删除 ${report.removedCount} 个重复书源（合并 ${report.duplicateGroupCount} 组），剩余 ${report.remainingCount} 个"
+                                } else {
+                                    "当前 ${report.remainingCount} 个书源无重复项"
+                                }
+                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "离线规则自检（停用残缺/异常源）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                val audit = sourceRepository.auditAndDisableBrokenSources()
+                                feedbackBanner = if (audit.disabledCount > 0) {
+                                    "已检测 ${audit.totalChecked} 源：停用 ${audit.disabledCount} 个异常源（残缺 ${audit.severeInvalidCount} / 需WebView ${audit.webViewWarningCount}）"
+                                } else {
+                                    "已检测 ${audit.totalChecked} 源，当前启用源规则结构均正常"
+                                }
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "恢复内置中文与公版书源",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             scope.launch {
                                 val cnt = sourceRepository.restoreBuiltInSources()
                                 feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "全部启用（${sources.size}源）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                sourceRepository.setAllSourcesEnabled(true)
+                                feedbackBanner = "已启用全部书源"
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "全部停用（方便单选换源）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                sourceRepository.setAllSourcesEnabled(false)
+                                readerPreferences.updateActiveSearchSourceId(0L)
+                                feedbackBanner = "已停用全部书源，可在下方筛选启用常用源"
                             }
                         }
                     )
@@ -429,9 +409,8 @@ fun SourceManagerScreen(
                         }
                     }
                     CompactActionPill(
-                        text = "筛选：${activeFilter.label} (${filteredSources.size}/${sources.size}) ↻",
+                        text = "分组筛选：${activeFilter.label}（${filteredSources.size}/${sources.size} · 点此切换）",
                         accent = activeFilter != SourceListFilter.ALL,
-                        horizontalPadding = 8.dp,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             val all = SourceListFilter.entries
@@ -782,29 +761,23 @@ private fun SourceItemCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             CompactActionPill(
-                text = if (isPinned) "默认✓" else "设默认",
+                text = if (isPinned) "当前默认搜书源 ✓" else "设为默认搜书源",
                 accent = isPinned,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(1.15f),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onSelectActive
             )
             CompactActionPill(
-                text = if (source.enabled) "启用" else "停用",
+                text = if (source.enabled) "状态：已启用（点此停用）" else "状态：已停用（点此启用）",
                 accent = source.enabled && !isPinned,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(0.9f),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onToggle
             )
             CompactActionPill(
-                text = "删",
+                text = "删除此书源",
                 danger = true,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(0.65f),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onDelete
             )
         }

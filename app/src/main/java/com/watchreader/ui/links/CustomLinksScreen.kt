@@ -280,21 +280,16 @@ fun CustomLinksScreen(
             }
 
             item(key = "actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     CompactActionPill(
-                        text = "+ 添加链接",
+                        text = "+ 在手表添加链接备忘",
                         accent = true,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = { showAddOverlay = true }
                     )
                     CompactActionPill(
-                        text = "导备忘录",
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+                        text = "用 Wi-Fi 助手导入手机备忘录",
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = onOpenWifiAssistant
                     )
                 }
@@ -500,37 +495,26 @@ private fun WebViewInstallGuideCard(
             )
         } else {
             Spacer(modifier = Modifier.height(7.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 CompactActionPill(
-                    text = "引导安装",
+                    text = "引导安装系统 WebView",
                     accent = true,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = onSystemInstallFirst
                 )
                 CompactActionPill(
-                    text = "应用内下载",
-                    modifier = Modifier.weight(1f),
+                    text = "应用内直接下载安装",
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = onDirectInAppDownload
                 )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
                 CompactActionPill(
-                    text = "重新检测",
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(0.95f),
+                    text = "重新检测组件状态",
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = onRecheck
                 )
                 CompactActionPill(
-                    text = "纯文本模式",
-                    horizontalPadding = 4.dp,
-                    modifier = Modifier.weight(1.15f),
+                    text = "暂不安装（纯文本查看与复制）",
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = onDeclineUsePlainText
                 )
             }
@@ -575,28 +559,22 @@ private fun MemoLinkCard(
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             CompactActionPill(
-                text = "复制",
+                text = "复制链接",
                 accent = true,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onCopyUrl
             )
             CompactActionPill(
-                text = "转发",
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(1f),
+                text = "复制标题、链接与说明转发",
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onCopyAll
             )
             CompactActionPill(
-                text = "删",
+                text = "删除此备忘",
                 danger = true,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(0.65f),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onDelete
             )
         }

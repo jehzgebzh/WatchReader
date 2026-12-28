@@ -186,41 +186,35 @@ fun CrownCalibrationScreen(
             }
         }
 
+        CompactActionPill(
+            text = if (settings.invertCrownDirection) "表冠方向：已反转（点此切正向）" else "表冠方向：正向（点此反转）",
+            accent = settings.invertCrownDirection,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                liveAccumulated = 0f
+                peakMagnitude = 0f
+                scope.launch {
+                    readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
+                    savedBanner = "已切换表冠方向"
+                }
+            }
+        )
+        CompactActionPill(
+            text = "测试线性马达震动",
+            accent = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                CrownHaptics.tickPageTurn(context)
+                savedBanner = "已发送线性马达震动脉冲"
+            }
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             CompactActionPill(
-                text = if (settings.invertCrownDirection) "方向:反转" else "方向:正向",
-                accent = settings.invertCrownDirection,
-                modifier = Modifier.weight(1.2f),
-                onClick = {
-                    liveAccumulated = 0f
-                    peakMagnitude = 0f
-                    scope.launch {
-                        readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
-                        savedBanner = "已切换表冠方向"
-                    }
-                }
-            )
-            CompactActionPill(
-                text = "测试震动",
-                accent = true,
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    CrownHaptics.tickPageTurn(context)
-                    savedBanner = "已发送线性马达震动脉冲"
-                }
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            CompactActionPill(
                 text = "-50",
-                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -230,7 +224,6 @@ fun CrownCalibrationScreen(
             )
             CompactActionPill(
                 text = "-10",
-                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -240,7 +233,6 @@ fun CrownCalibrationScreen(
             )
             CompactActionPill(
                 text = "+10",
-                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -250,7 +242,6 @@ fun CrownCalibrationScreen(
             )
             CompactActionPill(
                 text = "+50",
-                horizontalPadding = 3.dp,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     scope.launch {
@@ -260,46 +251,40 @@ fun CrownCalibrationScreen(
             )
         }
 
-        Row(
+        CompactActionPill(
+            text = "设为当前峰值 (${peakMagnitude.toInt().coerceIn(10, 3000)})",
+            accent = true,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            CompactActionPill(
-                text = "清零",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    liveAccumulated = 0f
-                    peakMagnitude = 0f
-                    eventCount = 0
-                    testTriggerCount = 0
-                    savedBanner = null
-                }
-            )
-            CompactActionPill(
-                text = "设为峰值(${peakMagnitude.toInt().coerceIn(10, 3000)})",
-                accent = true,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(1.7f),
-                onClick = {
-                    if (peakMagnitude >= 10f) {
-                        val target = peakMagnitude.coerceIn(
-                            ReaderPreferences.MIN_CROWN_THRESHOLD,
-                            ReaderPreferences.MAX_CROWN_THRESHOLD
-                        )
-                        scope.launch {
-                            readerPreferences.updateCrownPageThreshold(target)
-                            savedBanner = "已保存翻页阈值：${target.toInt()}"
-                            liveAccumulated = 0f
-                            peakMagnitude = 0f
-                            eventCount = 0
-                            testTriggerCount = 0
-                        }
-                    } else {
-                        savedBanner = "请先拧动表冠一段角度再保存"
+            onClick = {
+                if (peakMagnitude >= 10f) {
+                    val target = peakMagnitude.coerceIn(
+                        ReaderPreferences.MIN_CROWN_THRESHOLD,
+                        ReaderPreferences.MAX_CROWN_THRESHOLD
+                    )
+                    scope.launch {
+                        readerPreferences.updateCrownPageThreshold(target)
+                        savedBanner = "已保存翻页阈值：${target.toInt()}"
+                        liveAccumulated = 0f
+                        peakMagnitude = 0f
+                        eventCount = 0
+                        testTriggerCount = 0
                     }
+                } else {
+                    savedBanner = "请先拧动表冠一段角度再保存"
                 }
-            )
-        }
+            }
+        )
+        CompactActionPill(
+            text = "清零当前测试计数",
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                liveAccumulated = 0f
+                peakMagnitude = 0f
+                eventCount = 0
+                testTriggerCount = 0
+                savedBanner = null
+            }
+        )
 
         if (savedBanner != null) {
             Text(
