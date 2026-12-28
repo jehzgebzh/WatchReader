@@ -3,6 +3,7 @@ package com.watchreader.ui.browser
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,10 +71,14 @@ import com.google.gson.Gson
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
+import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.source.SourceHttpClient
+import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.BrowserDownloadPolicy
+import com.watchreader.engine.web.BrowserDownloadRecord
+import com.watchreader.engine.web.BrowserDownloadStatus
 import com.watchreader.engine.web.WebBookExtractor
 import com.watchreader.engine.web.WebDownloadProgress
 import com.watchreader.engine.web.WebPageAnalysis
@@ -108,20 +114,22 @@ private enum class BrowserOverlay {
     MENU,
     ADDRESS,
     HISTORY,
+    DOWNLOADS,
     CALIBRATOR
 }
 
 /**
- * WatchReader v2.0.0 Built-in Book Browser (#3 + #13):
+ * WatchReader Built-in Book Browser:
  * - Full-screen WebView with disabled edge-swipe exit conflict (exited cleanly via Menu or Back).
  * - Consolidated floating Menu button anchored at bottom-left with first-launch centered size/position calibrator.
- * - Persistent Room browsing history.
- * - Strict download filter: allows ONLY .txt & .epub downloads and immediately rejects all other file types.
+ * - Persistent Room browsing history & persistent download history (unrestricted formats).
+ * - TXT/EPUB auto-import to bookshelf; ZIP/JSON source archives offer 1-tap import in Download History.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebBookBrowserScreen(
     bookRepository: BookRepository,
+    sourceRepository: SourceRepository? = null,
     readerPreferences: ReaderPreferences,
     onOpenBook: (Long) -> Unit,
     onOpenWifiAssistant: () -> Unit,
@@ -132,6 +140,7 @@ fun WebBookBrowserScreen(
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val latestSettings by rememberUpdatedState(settings)
     val history by bookRepository.observeBrowserHistory().collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloads by BrowserDownloadHistoryStore.recordsFlow.collectAsStateWithLifecycle()
     val shapeSpec = rememberScreenShapeSpec(settings)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -161,6 +170,9 @@ fun WebBookBrowserScreen(
     var webViewInitError by remember { mutableStateOf<String?>(null) }
 
     val booksDir = remember(context) { File(context.filesDir, "books").apply { mkdirs() } }
+    val downloadsDir = remember(context) {
+        (context.getExternalFilesDir("Downloads") ?: File(context.filesDir, "downloads")).apply { mkdirs() }
+    }
     val gson = remember { Gson() }
 
     // Trigger centered calibrator on first launch of Browser (#3)
@@ -187,28 +199,96 @@ fun WebBookBrowserScreen(
         isNoticeDanger = danger
     }
 
-    fun downloadDirectAllowedBook(url: String, fileName: String) {
-        if (isDownloading) return
+    fun downloadBrowserFile(
+        url: String,
+        decision: BrowserDownloadPolicy.DownloadDecision,
+        refererUrl: String = currentUrl
+    ) {
+        if (isDownloading) {
+            showToast("当前已有下载任务进行中，请稍候")
+            return
+        }
+        val fileName = decision.suggestedFileName
+        val isBook = decision.category == BrowserDownloadPolicy.DownloadCategory.BOOK
+        val isSourceArchive = decision.category == BrowserDownloadPolicy.DownloadCategory.SOURCE_ARCHIVE
+        val targetDir = if (isBook) booksDir else downloadsDir
+        val destFile = File(targetDir, fileName)
+
+        val recordId = java.util.UUID.randomUUID().toString()
+        val initialRecord = BrowserDownloadRecord(
+            id = recordId,
+            fileName = fileName,
+            url = url,
+            localPath = destFile.absolutePath,
+            extension = decision.extension,
+            sizeBytes = 0L,
+            status = BrowserDownloadStatus.DOWNLOADING,
+            note = "正在下载..."
+        )
+        BrowserDownloadHistoryStore.upsert(initialRecord)
+
         isDownloading = true
         downloadProgress = WebDownloadProgress(0, 1, "正在下载 $fileName...", 0)
         scope.launch {
+            val reqHeaders = LinkedHashMap<String, String>()
+            val webCookie = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+            if (webCookie.isNotBlank()) reqHeaders["Cookie"] = webCookie
+            if (refererUrl.startsWith("http://", true) || refererUrl.startsWith("https://", true)) {
+                reqHeaders["Referer"] = refererUrl
+            }
+            reqHeaders["User-Agent"] = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+
             runCatching {
-                val destFile = File(booksDir, fileName)
                 withContext(Dispatchers.IO) {
-                    SourceHttpClient.downloadToFile(url = url, destFile = destFile)
+                    SourceHttpClient.downloadToFile(
+                        url = url,
+                        destFile = destFile,
+                        headers = reqHeaders
+                    )
                 }
-                bookRepository.importLocalFile(destFile)
-            }.onSuccess { imported ->
-                savedBookId = imported.id
-                savedBanner = "已下载并自动分章导入：《${imported.title}》（${imported.totalChapters}章）"
+                val fileSize = destFile.length()
+                if (isBook) {
+                    val imported = bookRepository.importLocalFile(destFile)
+                    BrowserDownloadHistoryStore.upsert(
+                        initialRecord.copy(
+                            sizeBytes = fileSize,
+                            status = BrowserDownloadStatus.SUCCESS,
+                            importedBookId = imported.id,
+                            note = "已自动分章入架（${imported.totalChapters}章）"
+                        )
+                    )
+                    savedBookId = imported.id
+                    savedBanner = "已下载并自动分章导入：《${imported.title}》（${imported.totalChapters}章）"
+                } else {
+                    val savedNote = if (isSourceArchive) {
+                        "已保存，可在「下载记录」一键导入书源"
+                    } else {
+                        "已保存至手表下载目录"
+                    }
+                    BrowserDownloadHistoryStore.upsert(
+                        initialRecord.copy(
+                            sizeBytes = fileSize,
+                            status = BrowserDownloadStatus.SUCCESS,
+                            note = savedNote
+                        )
+                    )
+                    showToast("下载完成：$fileName（可在菜单 → 下载记录查看）")
+                }
             }.onFailure { err ->
-                showToast("下载失败：${err.message ?: "网络异常"}", danger = true)
+                val reason = err.message ?: "网络异常"
+                BrowserDownloadHistoryStore.upsert(
+                    initialRecord.copy(
+                        status = BrowserDownloadStatus.FAILED,
+                        note = "下载失败：$reason"
+                    )
+                )
+                showToast("下载失败：$reason", danger = true)
             }
             isDownloading = false
         }
     }
 
-    // Create WebView safely once with strict TXT/EPUB-only DownloadListener + History tracking
+    // Create WebView safely once with unrestricted DownloadListener + Download & Browsing History tracking
     val webView = remember(context) {
         runCatching {
             WebView(context).apply {
@@ -234,12 +314,8 @@ fun WebBookBrowserScreen(
 
                 setDownloadListener { url, _, contentDisposition, mimetype, _ ->
                     val decision = BrowserDownloadPolicy.evaluateDownload(url, contentDisposition, mimetype)
-                    if (!decision.allowed) {
-                        showToast(decision.rejectReason, danger = true)
-                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                    } else {
-                        downloadDirectAllowedBook(url, decision.suggestedFileName)
-                    }
+                    downloadBrowserFile(url, decision, currentUrl)
+                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
                 }
 
                 webViewClient = object : WebViewClient() {
@@ -251,20 +327,11 @@ fun WebBookBrowserScreen(
                         if (!(uriStr.startsWith("http://", true) || uriStr.startsWith("https://", true))) {
                             return true
                         }
-                        // Strict direct-link filter (#13): immediately reject non-TXT/EPUB file links
-                        val blockedReason = BrowserDownloadPolicy.detectBlockedDirectFileUrl(uriStr)
-                        if (blockedReason != null) {
-                            showToast(blockedReason, danger = true)
-                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                            return true
-                        }
-                        // Direct .txt / .epub link -> download & import straight to shelf
-                        if (BrowserDownloadPolicy.isDirectAllowedBookUrl(uriStr)) {
+                        // Direct downloadable file link -> download immediately and track in Download History
+                        if (BrowserDownloadPolicy.isDirectDownloadFileUrl(uriStr)) {
                             val dec = BrowserDownloadPolicy.evaluateDownload(uriStr)
-                            if (dec.allowed) {
-                                downloadDirectAllowedBook(uriStr, dec.suggestedFileName)
-                                return true
-                            }
+                            downloadBrowserFile(uriStr, dec, currentUrl)
+                            return true
                         }
                         hasManualNavigation = true
                         return false
@@ -815,6 +882,12 @@ fun WebBookBrowserScreen(
                         onClick = { activeOverlay = BrowserOverlay.HISTORY }
                     )
                     CompactActionPill(
+                        text = "下载记录 (${downloads.size} 条)",
+                        accent = downloads.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { activeOverlay = BrowserOverlay.DOWNLOADS }
+                    )
+                    CompactActionPill(
                         text = "抓取当前页正文保存",
                         accent = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -974,6 +1047,198 @@ fun WebBookBrowserScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Persistent Download History Overlay (v2.3.3)
+        if (activeOverlay == BrowserOverlay.DOWNLOADS) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(WatchPalette.PureBlack.copy(alpha = 0.96f))
+                    .padding(
+                        horizontal = shapeSpec.listHorizontalDp,
+                        vertical = shapeSpec.listVerticalEdgeDp
+                    )
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "下载记录 (${downloads.size})",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (downloads.isNotEmpty()) {
+                            CompactActionPill(
+                                text = "清空",
+                                danger = true,
+                                onClick = { BrowserDownloadHistoryStore.clearAll(deleteLocalFiles = false) }
+                            )
+                        }
+                        CompactActionPill(
+                            text = "返回",
+                            onClick = { activeOverlay = BrowserOverlay.MENU }
+                        )
+                    }
+
+                    if (downloads.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "暂无下载记录\n（已解除格式限制，任意下载文件都会记录于此）",
+                                color = WatchPalette.TextSecondary,
+                                fontSize = 11.5.sp,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    } else {
+                        val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            items(downloads, key = { it.id }, contentType = { "download_record" }) { rec ->
+                                val statusColor = when (rec.status) {
+                                    BrowserDownloadStatus.SUCCESS -> WatchPalette.AccentGreen
+                                    BrowserDownloadStatus.DOWNLOADING -> WatchPalette.AccentBlue
+                                    BrowserDownloadStatus.FAILED -> WatchPalette.DangerRed
+                                }
+                                val statusLabel = when (rec.status) {
+                                    BrowserDownloadStatus.SUCCESS -> "已完成"
+                                    BrowserDownloadStatus.DOWNLOADING -> "下载中"
+                                    BrowserDownloadStatus.FAILED -> "失败"
+                                }
+                                val sizeStr = when {
+                                    rec.sizeBytes <= 0L -> ""
+                                    rec.sizeBytes < 1024L -> "${rec.sizeBytes}B"
+                                    rec.sizeBytes < 1024L * 1024L -> "${rec.sizeBytes / 1024L}KB"
+                                    else -> String.format(Locale.US, "%.1fMB", rec.sizeBytes / (1024f * 1024f))
+                                }
+                                val extLower = rec.extension.lowercase()
+                                val localFile = remember(rec.localPath) {
+                                    rec.localPath.takeIf { it.isNotBlank() }?.let(::File)
+                                }
+                                val fileExists = localFile?.exists() == true
+
+                                IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = rec.fileName,
+                                        color = WatchPalette.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = buildString {
+                                            append(statusLabel)
+                                            if (extLower.isNotBlank()) append(" · ${extLower.uppercase()}")
+                                            if (sizeStr.isNotBlank()) append(" · $sizeStr")
+                                            append(" · ${fmt.format(Date(rec.createdAt))}")
+                                        },
+                                        color = statusColor,
+                                        fontSize = 10.sp
+                                    )
+                                    if (rec.note.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = rec.note,
+                                            color = WatchPalette.TextSecondary,
+                                            fontSize = 10.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        if (rec.importedBookId != null) {
+                                            CompactActionPill(
+                                                text = "立即阅读此书",
+                                                accent = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = { onOpenBook(rec.importedBookId) }
+                                            )
+                                        } else if (rec.status == BrowserDownloadStatus.SUCCESS && fileExists && localFile != null) {
+                                            if (extLower == "txt" || extLower == "epub") {
+                                                CompactActionPill(
+                                                    text = "导入书架并分章",
+                                                    accent = true,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onClick = {
+                                                        scope.launch {
+                                                            runCatching { bookRepository.importLocalFile(localFile) }
+                                                                .onSuccess { book ->
+                                                                    BrowserDownloadHistoryStore.upsert(
+                                                                        rec.copy(
+                                                                            importedBookId = book.id,
+                                                                            note = "已入架（${book.totalChapters}章）"
+                                                                        )
+                                                                    )
+                                                                    showToast("已入架：《${book.title}》")
+                                                                }
+                                                                .onFailure { err ->
+                                                                    showToast("导入失败：${err.message ?: "格式异常"}", danger = true)
+                                                                }
+                                                        }
+                                                    }
+                                                )
+                                            } else if ((extLower == "zip" || extLower == "json") && sourceRepository != null) {
+                                                CompactActionPill(
+                                                    text = "解析并导入为书源",
+                                                    accent = true,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onClick = {
+                                                        scope.launch {
+                                                            runCatching { sourceRepository.importSourcesFromLocalFile(localFile) }
+                                                                .onSuccess { rep ->
+                                                                    val msg = "已导入 ${rep.importedLegadoCount} 个书源 + ${rep.importedWebsiteCount} 个网站源"
+                                                                    BrowserDownloadHistoryStore.upsert(rec.copy(note = msg))
+                                                                    showToast(msg)
+                                                                }
+                                                                .onFailure { err ->
+                                                                    showToast("书源解析失败：${err.message ?: "非书源格式"}", danger = true)
+                                                                }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        } else if (rec.status == BrowserDownloadStatus.FAILED) {
+                                            CompactActionPill(
+                                                text = "重新下载",
+                                                accent = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    activeOverlay = BrowserOverlay.NONE
+                                                    val dec = BrowserDownloadPolicy.evaluateDownload(rec.url)
+                                                    downloadBrowserFile(rec.url, dec, currentUrl)
+                                                }
+                                            )
+                                        }
+                                        CompactActionPill(
+                                            text = "删除记录",
+                                            danger = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { BrowserDownloadHistoryStore.remove(rec.id, deleteLocalFile = false) }
+                                        )
+                                    }
                                 }
                             }
                         }

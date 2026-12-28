@@ -4,31 +4,36 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 /**
- * Strict download policy for WatchReader built-in Book Browser (v2.0.0 #13):
- * Allows ONLY .txt and .epub files; immediately rejects every other downloadable file format.
+ * Download classifier and filename resolver for the built-in Book Browser.
+ * Unrestricted mode (v2.3.3): allows downloading all file formats (TXT, EPUB, ZIP, JSON, PDF, APK, etc.)
+ * while classifying books and source archives for 1-tap import and sanitizing filenames safely.
  */
 object BrowserDownloadPolicy {
+
+    enum class DownloadCategory {
+        BOOK,
+        SOURCE_ARCHIVE,
+        OTHER
+    }
 
     data class DownloadDecision(
         val allowed: Boolean,
         val extension: String,
         val suggestedFileName: String,
-        val rejectReason: String = ""
+        val rejectReason: String = "",
+        val category: DownloadCategory = DownloadCategory.OTHER
     )
 
-    private val ALLOWED_EXTENSIONS = setOf("txt", "epub")
-
-    private val BLOCKED_LINK_EXTENSIONS = setOf(
-        "apk", "xapk", "apks", "zip", "rar", "7z", "tar", "gz", "bz2",
-        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "mobi", "azw", "azw3", "fb2", "djvu",
-        "exe", "msi", "dmg", "pkg", "deb", "rpm", "iso", "img", "bin", "sh", "bat",
-        "mp3", "mp4", "mkv", "avi", "mov", "flac", "wav", "m4a", "ogg",
-        "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "ico", "ttf", "otf", "woff", "woff2"
+    private val BOOK_EXTENSIONS = setOf("txt", "epub")
+    private val SOURCE_ARCHIVE_EXTENSIONS = setOf("zip", "json")
+    private val DIRECT_DOWNLOAD_EXTENSIONS = setOf(
+        "txt", "epub", "zip", "json", "pdf", "apk", "rar", "7z",
+        "mobi", "azw", "azw3", "fb2", "doc", "docx", "mp3", "m4a", "mp4"
     )
 
     /**
      * Evaluates a WebView download event (`setDownloadListener`).
-     * ONLY allows verified .txt or .epub downloads; rejects everything else.
+     * All formats are allowed; resolves clean filename, extension, and import category.
      */
     fun evaluateDownload(
         url: String,
@@ -37,60 +42,65 @@ object BrowserDownloadPolicy {
     ): DownloadDecision {
         val rawName = extractFileName(url, contentDisposition)
         val extFromName = rawName.substringAfterLast('.', "").lowercase()
+            .takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }
+            .orEmpty()
         val lowerMime = mimeType.orEmpty().substringBefore(';').trim().lowercase()
 
         val resolvedExt = when {
-            extFromName in ALLOWED_EXTENSIONS -> extFromName
             extFromName.isNotBlank() -> extFromName
             lowerMime == "application/epub+zip" -> "epub"
             lowerMime == "text/plain" -> "txt"
+            lowerMime == "application/zip" || lowerMime == "application/x-zip-compressed" -> "zip"
+            lowerMime == "application/json" || lowerMime == "text/json" -> "json"
+            lowerMime == "application/pdf" -> "pdf"
+            lowerMime == "application/vnd.android.package-archive" -> "apk"
             else -> ""
         }
 
-        if (resolvedExt in ALLOWED_EXTENSIONS) {
-            val cleanBase = rawName
-                .substringBeforeLast('.', rawName)
-                .replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_")
-                .trim()
-                .take(48)
-                .ifBlank { "browser_book_${System.currentTimeMillis()}" }
-            return DownloadDecision(
-                allowed = true,
-                extension = resolvedExt,
-                suggestedFileName = "$cleanBase.$resolvedExt"
-            )
+        val cleanBase = rawName
+            .let { if (extFromName.isNotBlank()) it.substringBeforeLast('.') else it }
+            .replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_")
+            .trim()
+            .take(56)
+            .ifBlank { "download_${System.currentTimeMillis()}" }
+
+        val suggested = if (resolvedExt.isNotBlank()) "$cleanBase.$resolvedExt" else cleanBase
+        val category = when (resolvedExt) {
+            in BOOK_EXTENSIONS -> DownloadCategory.BOOK
+            in SOURCE_ARCHIVE_EXTENSIONS -> DownloadCategory.SOURCE_ARCHIVE
+            else -> DownloadCategory.OTHER
         }
 
-        val label = if (resolvedExt.isNotBlank()) ".$resolvedExt" else lowerMime.ifBlank { "未知格式" }
         return DownloadDecision(
-            allowed = false,
+            allowed = true,
             extension = resolvedExt,
-            suggestedFileName = rawName,
-            rejectReason = "已拒绝下载：仅允许 TXT / EPUB 格式（已拦截 $label）"
+            suggestedFileName = suggested,
+            rejectReason = "",
+            category = category
         )
     }
 
     /**
-     * Checks whether a clicked navigation URL points directly to a downloadable non-TXT/EPUB file
-     * so we can intercept and reject it before WebView even tries to trigger a download.
+     * Download restrictions are lifted in v2.3.3 — always returns null (never blocks URLs).
      */
-    fun detectBlockedDirectFileUrl(url: String): String? {
+    fun detectBlockedDirectFileUrl(url: String): String? = null
+
+    fun isDirectAllowedBookUrl(url: String): Boolean {
+        val ext = extractDirectUrlExtension(url)
+        return ext in BOOK_EXTENSIONS
+    }
+
+    fun isDirectDownloadFileUrl(url: String): Boolean {
+        val ext = extractDirectUrlExtension(url)
+        return ext in DIRECT_DOWNLOAD_EXTENSIONS
+    }
+
+    private fun extractDirectUrlExtension(url: String): String {
         val cleanPath = url.substringBefore('?').substringBefore('#')
         val lastSeg = cleanPath.substringAfterLast('/', "")
         val dotIdx = lastSeg.lastIndexOf('.')
-        if (dotIdx <= 0 || dotIdx >= lastSeg.lastIndex) return null
-        val ext = lastSeg.substring(dotIdx + 1).lowercase()
-        if (ext in BLOCKED_LINK_EXTENSIONS) {
-            return "已拒绝下载：仅允许 TXT / EPUB 格式（已拦截 .$ext）"
-        }
-        return null
-    }
-
-    fun isDirectAllowedBookUrl(url: String): Boolean {
-        val cleanPath = url.substringBefore('?').substringBefore('#')
-        val lastSeg = cleanPath.substringAfterLast('/', "")
-        val ext = lastSeg.substringAfterLast('.', "").lowercase()
-        return ext in ALLOWED_EXTENSIONS
+        if (dotIdx <= 0 || dotIdx >= lastSeg.lastIndex) return ""
+        return lastSeg.substring(dotIdx + 1).lowercase()
     }
 
     private fun extractFileName(url: String, contentDisposition: String?): String {

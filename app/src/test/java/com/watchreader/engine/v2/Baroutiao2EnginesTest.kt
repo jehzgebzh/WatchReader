@@ -11,7 +11,10 @@ import com.watchreader.engine.local.TxtBookParser
 import com.watchreader.engine.source.GenericWebsiteProvider
 import com.watchreader.engine.source.SearchFilterMode
 import com.watchreader.engine.source.SourceType
+import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.BrowserDownloadPolicy
+import com.watchreader.engine.web.BrowserDownloadRecord
+import com.watchreader.engine.web.BrowserDownloadStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -74,10 +77,11 @@ class Baroutiao2EnginesTest {
     }
 
     @Test
-    fun `BrowserDownloadPolicy strictly allows only TXT and EPUB and rejects all other formats`() {
+    fun `BrowserDownloadPolicy allows all file formats and BrowserDownloadHistoryStore tracks records`() {
         val okTxt = BrowserDownloadPolicy.evaluateDownload("https://example.com/books/sanguo.txt")
         assertTrue(okTxt.allowed)
         assertEquals("txt", okTxt.extension)
+        assertEquals(BrowserDownloadPolicy.DownloadCategory.BOOK, okTxt.category)
 
         val okEpub = BrowserDownloadPolicy.evaluateDownload(
             url = "https://example.com/dl?id=42",
@@ -87,23 +91,45 @@ class Baroutiao2EnginesTest {
         assertTrue(okEpub.allowed)
         assertEquals("epub", okEpub.extension)
         assertEquals("三体全集.epub", okEpub.suggestedFileName)
+        assertEquals(BrowserDownloadPolicy.DownloadCategory.BOOK, okEpub.category)
 
-        // Rejected formats
+        val okZip = BrowserDownloadPolicy.evaluateDownload("https://example.com/archive/books.zip")
+        assertTrue(okZip.allowed)
+        assertEquals("zip", okZip.extension)
+        assertEquals(BrowserDownloadPolicy.DownloadCategory.SOURCE_ARCHIVE, okZip.category)
+
         listOf(
-            "https://example.com/app/fake.apk",
-            "https://example.com/archive/books.zip",
+            "https://example.com/app/watch.apk",
             "https://example.com/doc/manual.pdf",
             "https://example.com/video/clip.mp4",
-            "https://example.com/setup.exe"
-        ).forEach { badUrl ->
-            val dec = BrowserDownloadPolicy.evaluateDownload(badUrl)
-            assertFalse("Expected $badUrl to be rejected", dec.allowed)
-            assertTrue(dec.rejectReason.contains("拒绝"))
-            assertNotNull("Expected direct URL check to block $badUrl", BrowserDownloadPolicy.detectBlockedDirectFileUrl(badUrl))
+            "https://example.com/sources/list.json"
+        ).forEach { anyUrl ->
+            val dec = BrowserDownloadPolicy.evaluateDownload(anyUrl)
+            assertTrue("Expected $anyUrl to be allowed after lifting restriction", dec.allowed)
+            assertNull(BrowserDownloadPolicy.detectBlockedDirectFileUrl(anyUrl))
         }
 
-        // Normal HTML pages are not blocked by direct-file link detector
-        assertNull(BrowserDownloadPolicy.detectBlockedDirectFileUrl("https://example.com/book/12345.html"))
+        // Verify download history store upsert, update, remove, and clear
+        BrowserDownloadHistoryStore.resetForTest()
+        val rec = BrowserDownloadRecord(
+            id = "dl-1",
+            fileName = "books.zip",
+            url = "https://example.com/archive/books.zip",
+            extension = "zip",
+            sizeBytes = 4096L,
+            status = BrowserDownloadStatus.SUCCESS,
+            note = "已保存"
+        )
+        BrowserDownloadHistoryStore.upsert(rec)
+        assertEquals(1, BrowserDownloadHistoryStore.recordsFlow.value.size)
+        assertEquals("books.zip", BrowserDownloadHistoryStore.recordsFlow.value[0].fileName)
+
+        BrowserDownloadHistoryStore.upsert(rec.copy(note = "已导入书源"))
+        assertEquals(1, BrowserDownloadHistoryStore.recordsFlow.value.size)
+        assertEquals("已导入书源", BrowserDownloadHistoryStore.recordsFlow.value[0].note)
+
+        BrowserDownloadHistoryStore.remove("dl-1")
+        assertTrue(BrowserDownloadHistoryStore.recordsFlow.value.isEmpty())
     }
 
     @Test

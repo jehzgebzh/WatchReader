@@ -121,6 +121,7 @@ fun WatchReaderNavHost(
         composable(Routes.WEB_BROWSER) {
             WebBookBrowserScreen(
                 bookRepository = bookRepository,
+                sourceRepository = sourceRepository,
                 readerPreferences = readerPreferences,
                 onOpenBook = { bookId ->
                     navController.navigate(Routes.reader(bookId)) {

@@ -51,6 +51,7 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosCapsuleSwitch
 import com.watchreader.ui.components.IosTactileCard
@@ -258,19 +259,31 @@ fun BrowserSettingsScreen(
             item(key = "download_policy_info") {
                 IosTactileCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "安全下载过滤（强制开启）",
+                        text = "下载管理（已解除格式限制）",
                         color = WatchPalette.AccentGreen,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "仅允许下载 TXT 与 EPUB 电子书，其余格式（APK/ZIP/PDF 等）一律自动拒绝。",
+                        text = "支持下载任意格式文件并持久化保存下载记录；TXT/EPUB 自动入架，ZIP/JSON 书源可在下载记录中一键导入。",
                         color = WatchPalette.TextSecondary,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
                     )
                 }
+            }
+
+            item(key = "clear_downloads") {
+                CompactActionPill(
+                    text = "清空浏览器下载记录",
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        BrowserDownloadHistoryStore.clearAll(deleteLocalFiles = false)
+                        statusBanner = "已清空全部浏览器下载记录"
+                    }
+                )
             }
 
             item(key = "clear_history") {
