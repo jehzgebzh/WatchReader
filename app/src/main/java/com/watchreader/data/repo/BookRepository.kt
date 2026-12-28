@@ -43,21 +43,21 @@ class BookRepository(
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // Adaptive in-memory LRU chapter cache (4 chapters on Android 7 / low-RAM watches, 8 on modern watches)
-    private val chapterCacheLock = Any()
-    private val chapterTextCache = object : LinkedHashMap<String, String>(12, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
-            return size > WatchPerfProfile.current.chapterMemoryLruSize
-        }
+    private val chapterTextCache = ChapterMemoryLruCache {
+        WatchPerfProfile.current.chapterMemoryLruSize
     }
 
     private fun cacheKey(bookId: Long, chapterIndex: Int): String = "$bookId:$chapterIndex"
 
     private fun invalidateBookCache(bookId: Long) {
-        val prefix = "$bookId:"
-        synchronized(chapterCacheLock) {
-            chapterTextCache.keys.removeAll { it.startsWith(prefix) }
-        }
+        chapterTextCache.invalidateBook(bookId)
     }
+
+    /**
+     * Releases in-memory chapter text LRU entries when Android reports memory pressure
+     * (critical for 512MB-1GB Android 7 smartwatches) without touching disk cache or progress.
+     */
+    fun clearMemoryChapterCache(): Int = chapterTextCache.clear()
 
     val internalBooksDir: File
         get() = File(context.filesDir, "books").apply { mkdirs() }
@@ -389,9 +389,7 @@ class BookRepository(
     suspend fun readChapterContent(book: BookEntity, chapter: ChapterEntity): String =
         withContext(Dispatchers.IO) {
             val key = cacheKey(book.id, chapter.chapterIndex)
-            synchronized(chapterCacheLock) {
-                chapterTextCache[key]
-            }?.let { return@withContext it }
+            chapterTextCache.get(key)?.let { return@withContext it }
 
             if (!book.isOnlineBook) {
                 val file = File(book.filePath)
@@ -405,9 +403,7 @@ class BookRepository(
                     href = chapter.href,
                     charsetName = book.charset
                 )
-                synchronized(chapterCacheLock) {
-                    chapterTextCache[key] = content
-                }
+                chapterTextCache.put(key, content)
                 return@withContext content
             }
 
@@ -415,9 +411,7 @@ class BookRepository(
             val cacheFile = chapterCacheFile(book.id, chapter.chapterIndex)
             if (cacheFile.exists() && cacheFile.length() > 0L) {
                 val cached = cacheFile.readText(StandardCharsets.UTF_8)
-                synchronized(chapterCacheLock) {
-                    chapterTextCache[key] = cached
-                }
+                chapterTextCache.put(key, cached)
                 return@withContext cached
             }
 
@@ -429,9 +423,7 @@ class BookRepository(
             }
             cacheFile.parentFile?.mkdirs()
             cacheFile.writeText(content, StandardCharsets.UTF_8)
-            synchronized(chapterCacheLock) {
-                chapterTextCache[key] = content
-            }
+            chapterTextCache.put(key, content)
             content
         }
 
@@ -836,9 +828,7 @@ class BookRepository(
             if (warmMemoryCache) {
                 runCatching {
                     val cached = targetFile.readText(StandardCharsets.UTF_8)
-                    synchronized(chapterCacheLock) {
-                        chapterTextCache[cacheKey(book.id, chapter.chapterIndex)] = cached
-                    }
+                    chapterTextCache.put(cacheKey(book.id, chapter.chapterIndex), cached)
                 }
             }
             return@withContext true
@@ -859,9 +849,7 @@ class BookRepository(
         }
 
         if (warmMemoryCache) {
-            synchronized(chapterCacheLock) {
-                chapterTextCache[cacheKey(book.id, chapter.chapterIndex)] = content
-            }
+            chapterTextCache.put(cacheKey(book.id, chapter.chapterIndex), content)
         }
         true
     }
@@ -891,4 +879,39 @@ class BookRepository(
             override fun deleteCachedChaptersForBook(bookId: Long) = repo.clearOnlineCacheForBook(bookId)
         }
     }
+}
+
+/**
+ * Thread-safe bounded LRU chapter text cache with dynamic capacity limit and trim-memory clear().
+ */
+internal class ChapterMemoryLruCache(
+    private val maxEntriesProvider: () -> Int
+) {
+    private val lock = Any()
+    private val map = object : LinkedHashMap<String, String>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > maxEntriesProvider().coerceAtLeast(1)
+        }
+    }
+
+    fun get(key: String): String? = synchronized(lock) { map[key] }
+
+    fun put(key: String, value: String) {
+        synchronized(lock) { map[key] = value }
+    }
+
+    fun invalidateBook(bookId: Long) {
+        val prefix = "$bookId:"
+        synchronized(lock) {
+            map.keys.removeAll { it.startsWith(prefix) }
+        }
+    }
+
+    fun clear(): Int = synchronized(lock) {
+        val prev = map.size
+        map.clear()
+        prev
+    }
+
+    fun size(): Int = synchronized(lock) { map.size }
 }

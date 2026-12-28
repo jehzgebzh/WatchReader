@@ -1,6 +1,7 @@
 package com.watchreader
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Process
 import com.watchreader.data.db.AppDatabase
 import com.watchreader.data.prefs.ReaderPreferences
@@ -72,6 +73,25 @@ class WatchReaderApp : Application() {
             runCatching { WatchUpdateManager.restorePausedStateIfPresent(this@WatchReaderApp) }
             runCatching { bookRepository.ensureSampleBookInstalled() }
             runCatching { sourceRepository.ensureDefaultPublicOpdsSeeded() }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            if (::bookRepository.isInitialized) {
+                runCatching { bookRepository.clearMemoryChapterCache() }
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::bookRepository.isInitialized) {
+            runCatching { bookRepository.clearMemoryChapterCache() }
         }
     }
 }

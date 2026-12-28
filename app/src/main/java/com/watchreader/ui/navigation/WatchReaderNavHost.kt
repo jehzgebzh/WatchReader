@@ -9,10 +9,13 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,6 +25,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
@@ -67,6 +73,21 @@ private sealed interface WatchRoute {
 }
 
 /**
+ * Per-entry back-stack owner so screen-scoped ViewModels (such as ReaderViewModel holding full
+ * chapter text & TOC lists) are immediately cleared on pop instead of leaking in Activity scope.
+ */
+internal class WatchBackStackEntry(
+    val id: Long,
+    val route: Any
+) : ViewModelStoreOwner {
+    override val viewModelStore: ViewModelStore = ViewModelStore()
+
+    fun dispose() {
+        viewModelStore.clear()
+    }
+}
+
+/**
  * Pure Compose Foundation watch navigation host with native left-edge swipe-to-back & hardware BACK.
  * Replaces `androidx.wear.compose.navigation.SwipeDismissableNavHost` so the app natively supports
  * Android 7.0+ (API 24+) with zero extra offscreen layer overhead on low-RAM legacy watches.
@@ -78,26 +99,38 @@ fun WatchReaderNavHost(
     onlineSearchEngine: OnlineSearchEngine,
     readerPreferences: ReaderPreferences
 ) {
-    val backStack = remember { mutableStateListOf<WatchRoute>(WatchRoute.Home) }
-    val currentRoute = backStack.lastOrNull() ?: WatchRoute.Home
+    var nextEntryId by remember { mutableLongStateOf(2L) }
+    val backStack = remember {
+        mutableStateListOf(WatchBackStackEntry(id = 1L, route = WatchRoute.Home))
+    }
+    val currentEntry = backStack.lastOrNull() ?: WatchBackStackEntry(id = 0L, route = WatchRoute.Home)
+    val currentRoute = (currentEntry.route as? WatchRoute) ?: WatchRoute.Home
     val canGoBack = backStack.size > 1
 
+    DisposableEffect(Unit) {
+        onDispose {
+            backStack.forEach { it.dispose() }
+        }
+    }
+
     fun navigate(route: WatchRoute) {
-        if (backStack.lastOrNull() != route) {
-            backStack.add(route)
+        if (backStack.lastOrNull()?.route != route) {
+            backStack.add(WatchBackStackEntry(id = nextEntryId++, route = route))
         }
     }
 
     fun navigateReplacingToHome(route: WatchRoute) {
         while (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
+            val popped = backStack.removeAt(backStack.lastIndex)
+            popped.dispose()
         }
-        backStack.add(route)
+        backStack.add(WatchBackStackEntry(id = nextEntryId++, route = route))
     }
 
     fun popBackStack() {
         if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
+            val popped = backStack.removeAt(backStack.lastIndex)
+            popped.dispose()
         }
     }
 
@@ -165,8 +198,9 @@ fun WatchReaderNavHost(
                     }
                 }
         ) {
-            key(currentRoute) {
-                when (val route = currentRoute) {
+            key(currentEntry.id) {
+                CompositionLocalProvider(LocalViewModelStoreOwner provides currentEntry) {
+                    when (val route = currentRoute) {
                     WatchRoute.Home -> HomeHubScreen(
                         bookRepository = bookRepository,
                         sourceRepository = sourceRepository,
@@ -306,6 +340,7 @@ fun WatchReaderNavHost(
                         onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
                         onBack = { popBackStack() }
                     )
+                    }
                 }
             }
         }

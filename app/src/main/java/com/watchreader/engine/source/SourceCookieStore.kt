@@ -90,9 +90,10 @@ object SourceCookieStore {
     private const val KEY_CREDS_MAP = "source_creds_v1"
 
     private val gson = Gson()
+    private val persistLock = Any()
     private var prefs: SharedPreferences? = null
     private val bySourceId = ConcurrentHashMap<Long, SourceLoginCredentials>()
-    private val byDomainCookies = ConcurrentHashMap<String, MutableMap<String, String>>()
+    private val byDomainCookies = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
 
     fun init(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -146,10 +147,8 @@ object SourceCookieStore {
         )
         bySourceId[sourceId] = entry
         if (domain.isNotBlank() && cleanCookie.isNotBlank()) {
-            val map = byDomainCookies.computeIfAbsent(domain) { LinkedHashMap() }
-            synchronized(map) {
-                parseCookiePairs(cleanCookie).forEach { (k, v) -> map[k] = v }
-            }
+            val map = byDomainCookies.computeIfAbsent(domain) { ConcurrentHashMap() }
+            parseCookiePairs(cleanCookie).forEach { (k, v) -> map[k] = v }
         }
         persistToPrefs()
     }
@@ -182,27 +181,26 @@ object SourceCookieStore {
         if (parsedNew.isEmpty()) return
 
         if (host.isNotBlank()) {
-            val domainMap = byDomainCookies.computeIfAbsent(host) { LinkedHashMap() }
-            synchronized(domainMap) {
-                domainMap.putAll(parsedNew)
-            }
+            val domainMap = byDomainCookies.computeIfAbsent(host) { ConcurrentHashMap() }
+            domainMap.putAll(parsedNew)
         }
 
         if (sourceId > 0L) {
-            val prev = bySourceId[sourceId]
-            val merged = LinkedHashMap<String, String>()
-            if (prev != null && prev.cookieHeader.isNotBlank()) {
-                merged.putAll(parseCookiePairs(prev.cookieHeader))
+            bySourceId.compute(sourceId) { _, prev ->
+                val merged = LinkedHashMap<String, String>()
+                if (prev != null && prev.cookieHeader.isNotBlank()) {
+                    merged.putAll(parseCookiePairs(prev.cookieHeader))
+                }
+                merged.putAll(parsedNew)
+                val mergedStr = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                SourceLoginCredentials(
+                    sourceId = sourceId,
+                    domain = prev?.domain?.ifBlank { host } ?: host,
+                    cookieHeader = mergedStr,
+                    customHeaders = prev?.customHeaders.orEmpty(),
+                    updatedAt = System.currentTimeMillis()
+                )
             }
-            merged.putAll(parsedNew)
-            val mergedStr = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
-            bySourceId[sourceId] = SourceLoginCredentials(
-                sourceId = sourceId,
-                domain = prev?.domain?.ifBlank { host } ?: host,
-                cookieHeader = mergedStr,
-                customHeaders = prev?.customHeaders.orEmpty(),
-                updatedAt = System.currentTimeMillis()
-            )
             persistToPrefs()
         }
     }
@@ -233,7 +231,7 @@ object SourceCookieStore {
         val host = extractHost(requestUrl).ifBlank { extractHost(baseUrl) }
         if (host.isNotBlank()) {
             byDomainCookies[host]?.let { dm ->
-                synchronized(dm) { cookiePairs.putAll(dm) }
+                cookiePairs.putAll(dm)
             }
         }
         if (creds != null && creds.cookieHeader.isNotBlank()) {
@@ -303,8 +301,8 @@ object SourceCookieStore {
             list.forEach { creds ->
                 bySourceId[creds.sourceId] = creds
                 if (creds.domain.isNotBlank() && creds.cookieHeader.isNotBlank()) {
-                    val dm = byDomainCookies.computeIfAbsent(creds.domain) { LinkedHashMap() }
-                    synchronized(dm) { dm.putAll(parseCookiePairs(creds.cookieHeader)) }
+                    val dm = byDomainCookies.computeIfAbsent(creds.domain) { ConcurrentHashMap() }
+                    dm.putAll(parseCookiePairs(creds.cookieHeader))
                 }
             }
         }
@@ -312,9 +310,11 @@ object SourceCookieStore {
 
     private fun persistToPrefs() {
         val sp = prefs ?: return
-        runCatching {
-            val snapshot = bySourceId.values.toList()
-            sp.edit().putString(KEY_CREDS_MAP, gson.toJson(snapshot)).apply()
+        synchronized(persistLock) {
+            runCatching {
+                val snapshot = bySourceId.values.toList()
+                sp.edit().putString(KEY_CREDS_MAP, gson.toJson(snapshot)).apply()
+            }
         }
     }
 }

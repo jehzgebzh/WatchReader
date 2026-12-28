@@ -2,6 +2,7 @@ package com.watchreader.engine.source
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import org.jsoup.Jsoup
 import org.mozilla.javascript.ClassShutter
@@ -366,7 +367,7 @@ object LegadoJsEngine {
 
     internal fun parseLenientJsonObject(raw: String): JsonObject? {
         return runCatching {
-            val reader = JsonReader(StringReader(raw.trim())).apply { isLenient = true }
+            val reader = JsonReader(StringReader(raw.trim())).apply { strictness = Strictness.LENIENT }
             JsonParser.parseReader(reader).takeIf { it.isJsonObject }?.asJsonObject
         }.getOrNull()
     }
