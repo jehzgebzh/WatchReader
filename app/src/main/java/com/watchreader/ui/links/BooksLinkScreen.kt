@@ -211,6 +211,14 @@ fun BooksLinkScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
+                        text = "更多源下载此链接（不可用请在0o0联系陈也）",
+                        color = WatchPalette.AccentAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 15.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
                         text = BOOKS_LINK_URL,
                         color = WatchPalette.AccentBlue,
                         fontSize = 10.5.sp,
