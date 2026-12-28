@@ -52,6 +52,7 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.source.GoNovelSourceCatalog
 import com.watchreader.engine.source.SourceType
 import com.watchreader.server.LanAddressResolver
 import com.watchreader.ui.bookshelf.CompactActionPill
@@ -272,6 +273,17 @@ fun SourceManagerScreen(
                             scope.launch {
                                 val cnt = sourceRepository.restoreBuiltInSources()
                                 feedbackBanner = "已更新并启用 $cnt 个内置中文/公版书源"
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "添加 go-novel-dl 书源（${GoNovelSourceCatalog.entries.size} 个）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                val cnt = sourceRepository.restoreGoNovelSources()
+                                feedbackBanner = "已载入并启用 $cnt 个 go-novel-dl 书源（首批 ${GoNovelSourceCatalog.entries.size}/${GoNovelSourceCatalog.UPSTREAM_TOTAL}）"
                             }
                         }
                     )

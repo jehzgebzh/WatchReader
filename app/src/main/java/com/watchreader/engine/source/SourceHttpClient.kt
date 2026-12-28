@@ -39,14 +39,15 @@ object SourceHttpClient {
         headers: Map<String, String> = emptyMap(),
         charsetHint: String? = null,
         basicAuthUser: String = "",
-        basicAuthPass: String = ""
+        basicAuthPass: String = "",
+        timeoutSeconds: Long = 0
     ): HttpTextResponse {
         val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .get()
         applyHeadersAndAuth(reqBuilder, headers, basicAuthUser, basicAuthPass)
-        return executeText(reqBuilder.build(), charsetHint)
+        return executeText(reqBuilder.build(), charsetHint, clientForTimeout(timeoutSeconds))
     }
 
     fun postText(
@@ -147,8 +148,22 @@ object SourceHttpClient {
         }
     }
 
-    private fun executeText(request: Request, charsetHint: String?): HttpTextResponse {
-        client.newCall(request).execute().use { resp ->
+    private fun clientForTimeout(timeoutSeconds: Long): OkHttpClient {
+        if (timeoutSeconds <= 0) return client
+        return client.newBuilder()
+            .connectTimeout(minOf(timeoutSeconds, 10), TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun executeText(
+        request: Request,
+        charsetHint: String?,
+        httpClient: OkHttpClient = client
+    ): HttpTextResponse {
+        httpClient.newCall(request).execute().use { resp ->
             val bytes = resp.body?.bytes() ?: ByteArray(0)
             val contentType = resp.header("Content-Type").orEmpty()
             val charset = resolveCharset(charsetHint, contentType, bytes)

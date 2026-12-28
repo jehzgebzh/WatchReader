@@ -288,6 +288,7 @@ class ReaderViewModel(
             val streamableTypes = setOf(
                 SourceType.LEGADO.name,
                 SourceType.LEGADO_WEB.name,
+                SourceType.GO_NOVEL.name,
                 SourceType.ZONGHENG_FREE.name,
                 SourceType.SFACG_FREE.name,
                 SourceType.WIKISOURCE.name,

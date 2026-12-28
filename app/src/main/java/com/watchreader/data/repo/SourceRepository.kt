@@ -9,6 +9,7 @@ import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.db.SearchHistoryEntity
 import com.watchreader.engine.source.ArchiveOrgProvider
 import com.watchreader.engine.source.CustomWebsiteConfig
+import com.watchreader.engine.source.GoNovelSourceCatalog
 import com.watchreader.engine.source.LegadoRuleEvaluator
 import com.watchreader.engine.source.LegadoWebConfig
 import com.watchreader.engine.source.OpdsConfig
@@ -80,6 +81,7 @@ class SourceRepository(private val database: AppDatabase) {
             existing.any { it.type == SourceType.SYOSETU.name } &&
             existing.any { it.type == SourceType.ZONGHENG_FREE.name } &&
             existing.any { it.type == SourceType.SFACG_FREE.name } &&
+            existing.any { it.type == SourceType.GO_NOVEL.name } &&
             existing.any { it.baseUrl.contains("standardebooks.org", ignoreCase = true) }
         if (existing.isNotEmpty() && hasLatestBuiltIns) return@withContext
         insertMissingBuiltInSources(forceEnable = false)
@@ -92,6 +94,17 @@ class SourceRepository(private val database: AppDatabase) {
         insertMissingBuiltInSources(forceEnable = true)
     }
 
+    /**
+     * Adds the ported go-novel-dl adapters without touching any other source.
+     * Existing entries are re-enabled, so this also acts as a repair action.
+     */
+    suspend fun restoreGoNovelSources(): Int = withContext(Dispatchers.IO) {
+        insertMissingBuiltInSources(
+            forceEnable = true,
+            allowedTypes = setOf(SourceType.GO_NOVEL.name)
+        )
+    }
+
     suspend fun setAllSourcesEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
         sourceDao.getAllSourcesSnapshot().forEach { src ->
             if (src.enabled != enabled) {
@@ -100,9 +113,13 @@ class SourceRepository(private val database: AppDatabase) {
         }
     }
 
-    private suspend fun insertMissingBuiltInSources(forceEnable: Boolean): Int {
+    private suspend fun insertMissingBuiltInSources(
+        forceEnable: Boolean,
+        allowedTypes: Set<String>? = null
+    ): Int {
         var addedOrUpdated = 0
         for (spec in builtInPublicSources()) {
+            if (allowedTypes != null && spec.type !in allowedTypes) continue
             val existing = sourceDao.findByBaseUrlAndType(spec.baseUrl, spec.type)
             if (existing == null) {
                 sourceDao.insertSource(spec)
@@ -254,7 +271,7 @@ class SourceRepository(private val database: AppDatabase) {
                 hasUnsupportedJs = false,
                 configJson = """{"lang":"ja"}"""
             )
-        )
+        ) + GoNovelSourceCatalog.seededSources()
     }
 
     suspend fun setSourceEnabled(sourceId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
