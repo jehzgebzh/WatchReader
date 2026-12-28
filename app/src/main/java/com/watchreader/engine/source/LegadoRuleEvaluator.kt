@@ -33,14 +33,13 @@ object LegadoRuleEvaluator {
     }
 
     /**
-     * `@js:` and `<js>` rule scripts are now natively supported in our sandboxed Rhino engine.
-     * Flag only constructs that still require headless WebView rendering or interactive login UI.
+     * `@js:` and `<js>` rule scripts and interactive login/cookie sources are now natively supported.
+     * Flag only constructs that strictly require headless WebView rendering during background scraping.
      */
     fun containsUnsupportedJs(rawJson: String): Boolean {
         return rawJson.contains("'webView': true", ignoreCase = true) ||
             rawJson.contains("\"webView\": true", ignoreCase = true) ||
-            rawJson.contains("\"webView\":true", ignoreCase = true) ||
-            rawJson.contains("\"loginCheckJs\"", ignoreCase = true)
+            rawJson.contains("\"webView\":true", ignoreCase = true)
     }
 
     /**
@@ -185,13 +184,25 @@ object LegadoRuleEvaluator {
         return emptyList()
     }
 
-    fun evalJsonString(node: JsonElement, rule: String?): String {
+    private val MUSTACHE_REGEX = Regex("""\{\{([\s\S]*?)\}\}""")
+
+    fun evalJsonString(node: JsonElement, rule: String?, baseUrl: String = ""): String {
         if (rule.isNullOrBlank()) return ""
         val split = splitRuleAndJs(rule)
         val staticRule = split.coreRule
         if (staticRule.isEmpty()) return ""
+        if (staticRule.contains("{{") && staticRule.contains("}}")) {
+            val interpolated = MUSTACHE_REGEX.replace(staticRule) { m ->
+                val expr = m.groupValues[1].trim()
+                when {
+                    expr == "baseUrl" -> baseUrl
+                    else -> evalJsonString(node, expr, baseUrl)
+                }
+            }.trim()
+            if (interpolated.isNotBlank()) return interpolated
+        }
         for (alt in splitAlternatives(staticRule)) {
-            val concatParts = alt.split("&&").map { it.trim() }.filter { it.isNotEmpty() }
+            val concatParts = splitTopLevelAnd(alt)
             if (concatParts.size > 1) {
                 val joined = concatParts.mapNotNull { part ->
                     evalSingleJsonAlt(node, part).takeIf { it.isNotBlank() }
@@ -225,18 +236,49 @@ object LegadoRuleEvaluator {
         for (alt in splitAlternatives(staticRule)) {
             val clean = alt.substringBefore("##").removePrefix("@css:").trim()
             if (clean.isEmpty()) continue
-            val elements = traverseHtmlChain(listOf(root), clean.split('@'))
+            val elements = when {
+                clean.contains("%%") -> {
+                    val groups = clean.split("%%").map { part ->
+                        val p = part.trim().removePrefix("@css:").trim()
+                        if (p.isEmpty()) emptyList() else traverseHtmlChain(listOf(root), p.split('@'))
+                    }
+                    interleaveLists(groups)
+                }
+                clean.contains("&&") -> {
+                    val merged = mutableListOf<Element>()
+                    for (part in clean.split("&&")) {
+                        val p = part.trim().removePrefix("@css:").trim()
+                        if (p.isNotEmpty()) {
+                            merged.addAll(traverseHtmlChain(listOf(root), p.split('@')))
+                        }
+                    }
+                    merged
+                }
+                else -> traverseHtmlChain(listOf(root), clean.split('@'))
+            }
             if (elements.isNotEmpty()) return elements
         }
         return emptyList()
     }
 
-    fun evalHtmlString(root: Element, rule: String?): String {
+    fun evalHtmlString(root: Element, rule: String?, baseUrl: String = ""): String {
         if (rule.isNullOrBlank()) return ""
         val staticRule = splitRuleAndJs(rule).coreRule
         if (staticRule.isEmpty()) return ""
+        if (staticRule.contains("{{") && staticRule.contains("}}")) {
+            val interpolated = MUSTACHE_REGEX.replace(staticRule) { m ->
+                val expr = m.groupValues[1].trim()
+                when {
+                    expr == "baseUrl" -> baseUrl
+                    expr.startsWith("@@") -> evalHtmlString(root, expr.removePrefix("@@"), baseUrl)
+                    expr.startsWith("@") -> evalHtmlString(root, expr.removePrefix("@"), baseUrl)
+                    else -> evalHtmlString(root, expr, baseUrl)
+                }
+            }.trim()
+            if (interpolated.isNotBlank()) return interpolated
+        }
         for (alt in splitAlternatives(staticRule)) {
-            val concatParts = alt.split("&&").map { it.trim() }.filter { it.isNotEmpty() }
+            val concatParts = splitTopLevelAnd(alt)
             if (concatParts.size > 1) {
                 val joined = concatParts.mapNotNull { part ->
                     evalSingleHtmlAlt(root, part).takeIf { it.isNotBlank() }
@@ -258,7 +300,7 @@ object LegadoRuleEvaluator {
         val parts = expr.split('@').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) return ""
 
-        val knownExtractors = setOf("text", "textnodes", "owntext", "html", "href", "src", "content", "title", "alt")
+        val knownExtractors = setOf("text", "textnodes", "owntext", "html", "all", "href", "src", "content", "title", "alt", "data-original", "data-src")
         val lastLower = parts.last().lowercase()
         val hasExplicitExtractor = parts.size >= 2 || lastLower in knownExtractors
 
@@ -279,20 +321,26 @@ object LegadoRuleEvaluator {
     }
 
     private fun extractAttribute(elements: List<Element>, extractor: String): String {
-        return when (extractor.lowercase()) {
+        val raw = when (extractor.lowercase()) {
             "text" -> elements.joinToString("\n") { it.text().trim() }.trim()
             "owntext" -> elements.joinToString("\n") { it.ownText().trim() }.trim()
             "textnodes" -> elements.flatMap { el ->
                 el.textNodes().map { it.text().trim() }.filter { it.isNotEmpty() }
             }.joinToString("\n")
-            "html" -> elements.joinToString("\n") { it.html() }.trim()
-            "href", "src" -> elements.firstNotNullOfOrNull { el ->
-                el.attr(extractor).takeIf { it.isNotBlank() }
+            "html", "all" -> elements.joinToString("\n") { it.html() }.trim()
+            "href" -> elements.firstNotNullOfOrNull { el ->
+                el.attr("href").takeIf { it.isNotBlank() }
+            }.orEmpty()
+            "src" -> elements.firstNotNullOfOrNull { el ->
+                el.attr("data-original").takeIf { it.isNotBlank() }
+                    ?: el.attr("data-src").takeIf { it.isNotBlank() }
+                    ?: el.attr("src").takeIf { it.isNotBlank() }
             }.orEmpty()
             else -> elements.firstNotNullOfOrNull { el ->
                 el.attr(extractor).takeIf { it.isNotBlank() }
             }.orEmpty()
         }
+        return raw.replace("\uFEFF", "").replace("\u00A0", " ").trim()
     }
 
     private fun traverseHtmlChain(start: List<Element>, segments: List<String>): List<Element> {
@@ -311,7 +359,7 @@ object LegadoRuleEvaluator {
     }
 
     private fun selectSingleSegment(el: Element, seg: String): List<Element> {
-        // Support Legado shorthand: class.foo.0 / tag.a.1 / id.content / text.完整目录 / children
+        // Support Legado shorthand: class.foo.0 / tag.a.1 / tag.tr!0 / tag.dd[0:20] / id.content / text.完整目录 / children
         if (seg.equals("children", ignoreCase = true)) {
             return el.children().toList()
         }
@@ -321,11 +369,14 @@ object LegadoRuleEvaluator {
             return el.allElements.filter { it.ownText().contains(needle) || it.text().trim() == needle }
         }
 
-        val (selectorExpr, indexSuffix) = parseIndexSuffix(seg)
+        // Parse Legado exclude suffix (`!0`, `!0:1`, `!-1`) or bracket slice (`[0:5]`, `[-1]`, `[0,2]`)
+        val (baseWithoutFilter, filterSpec) = splitIndexFilter(seg)
+        val (selectorExpr, dotIndexSuffix) = parseIndexSuffix(baseWithoutFilter)
+
         val cssQuery = when {
             selectorExpr.startsWith("class.") -> {
-                val cls = selectorExpr.removePrefix("class.").trim().replace(" ", ".")
-                ".$cls"
+                val cls = selectorExpr.removePrefix("class.").trim().split(Regex("""\s+""")).filter { it.isNotBlank() }.joinToString(".")
+                if (cls.isEmpty()) "" else ".$cls"
             }
             selectorExpr.startsWith("id.") -> {
                 "#${selectorExpr.removePrefix("id.").trim()}"
@@ -335,11 +386,114 @@ object LegadoRuleEvaluator {
             }
             else -> selectorExpr
         }
+        if (cssQuery.isBlank()) return emptyList()
 
-        val matched: Elements = runCatching { el.select(cssQuery) }.getOrElse { Elements() }
-        if (indexSuffix == null) return matched.toList()
-        val resolvedIdx = if (indexSuffix < 0) matched.size + indexSuffix else indexSuffix
-        return if (resolvedIdx in matched.indices) listOf(matched[resolvedIdx]) else emptyList()
+        val matched: List<Element> = runCatching { el.select(cssQuery).toList() }.getOrElse { emptyList() }
+        if (matched.isEmpty()) return emptyList()
+
+        val afterDot = if (dotIndexSuffix != null) {
+            val resolvedIdx = if (dotIndexSuffix < 0) matched.size + dotIndexSuffix else dotIndexSuffix
+            if (resolvedIdx in matched.indices) listOf(matched[resolvedIdx]) else emptyList()
+        } else {
+            matched
+        }
+        return if (filterSpec != null) applyIndexFilter(afterDot, filterSpec) else afterDot
+    }
+
+    private data class IndexFilterSpec(val exclude: Boolean, val expr: String)
+
+    private fun splitIndexFilter(seg: String): Pair<String, IndexFilterSpec?> {
+        // Check trailing `!indices` (e.g. tag.tr!0 or class.list!0:1)
+        val bangIdx = seg.indexOf('!')
+        if (bangIdx > 0 && !seg.substring(0, bangIdx).contains('[')) {
+            val expr = seg.substring(bangIdx + 1).trim()
+            if (expr.isNotEmpty() && expr.all { it.isDigit() || it == ':' || it == ',' || it == '-' }) {
+                return seg.substring(0, bangIdx).trim() to IndexFilterSpec(exclude = true, expr = expr)
+            }
+        }
+        // Check trailing bracket slice `[0:5]`, `[!0:1]`, `[-1]`, `[0,2]` (not CSS attribute selectors containing `=`)
+        if (seg.endsWith(']')) {
+            val openIdx = seg.lastIndexOf('[')
+            if (openIdx > 0) {
+                val inside = seg.substring(openIdx + 1, seg.length - 1).trim()
+                if (inside.isNotEmpty() && !inside.contains('=')) {
+                    val isExclude = inside.startsWith('!')
+                    val expr = inside.removePrefix("!").trim()
+                    if (expr.isNotEmpty() && expr.all { it.isDigit() || it == ':' || it == ',' || it == '-' }) {
+                        return seg.substring(0, openIdx).trim() to IndexFilterSpec(exclude = isExclude, expr = expr)
+                    }
+                }
+            }
+        }
+        return seg to null
+    }
+
+    private fun applyIndexFilter(items: List<Element>, spec: IndexFilterSpec): List<Element> {
+        if (items.isEmpty()) return emptyList()
+        val n = items.size
+        val selectedIndices = LinkedHashSet<Int>()
+
+        for (token in spec.expr.split(',')) {
+            val part = token.trim()
+            if (part.isEmpty()) continue
+            if (part.contains(':')) {
+                val bounds = part.split(':')
+                val rawStart = bounds.getOrNull(0)?.trim()?.toIntOrNull()
+                val rawEnd = bounds.getOrNull(1)?.trim()?.toIntOrNull()
+                val step = bounds.getOrNull(2)?.trim()?.toIntOrNull()?.takeIf { it != 0 } ?: 1
+                val start = resolveSliceIndex(rawStart ?: 0, n)
+                // In Legado `!0:1` excludes indices 0 and 1 (inclusive end when exclude or bracket range)
+                val endInclusive = if (rawEnd == null) {
+                    n - 1
+                } else {
+                    resolveSliceIndex(rawEnd, n).coerceAtMost(n - 1)
+                }
+                if (step > 0 && start <= endInclusive) {
+                    var i = start
+                    while (i <= endInclusive) {
+                        if (i in 0 until n) selectedIndices.add(i)
+                        i += step
+                    }
+                }
+            } else {
+                val rawIdx = part.toIntOrNull() ?: continue
+                val resolved = if (rawIdx < 0) n + rawIdx else rawIdx
+                if (resolved in 0 until n) selectedIndices.add(resolved)
+            }
+        }
+
+        return if (spec.exclude) {
+            items.filterIndexed { index, _ -> index !in selectedIndices }
+        } else {
+            selectedIndices.mapNotNull { idx -> items.getOrNull(idx) }
+        }
+    }
+
+    private fun resolveSliceIndex(raw: Int, size: Int): Int {
+        val resolved = if (raw < 0) size + raw else raw
+        return resolved.coerceIn(0, size)
+    }
+
+    private fun interleaveLists(groups: List<List<Element>>): List<Element> {
+        val maxLen = groups.maxOfOrNull { it.size } ?: return emptyList()
+        val out = mutableListOf<Element>()
+        for (i in 0 until maxLen) {
+            for (g in groups) {
+                if (i < g.size) out.add(g[i])
+            }
+        }
+        return out
+    }
+
+    private fun splitTopLevelAnd(expr: String): List<String> {
+        // Avoid splitting `&&` that appears inside a `##regex` suffix
+        val hashIdx = expr.indexOf("##")
+        val target = if (hashIdx >= 0) expr.substring(0, hashIdx) else expr
+        if (!target.contains("&&")) return listOf(expr)
+        val suffix = if (hashIdx >= 0) expr.substring(hashIdx) else ""
+        val parts = target.split("&&").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (parts.size <= 1) listOf(expr)
+        else parts.mapIndexed { idx, p -> if (idx == parts.lastIndex) p + suffix else p }
     }
 
     private fun parseIndexSuffix(seg: String): Pair<String, Int?> {
@@ -432,9 +586,15 @@ object LegadoRuleEvaluator {
         if (input.isEmpty() || regexParts.isEmpty()) return input
         val pattern = regexParts.getOrNull(0).orEmpty()
         val replacement = regexParts.getOrNull(1).orEmpty()
+        val onlyFirst = regexParts.size >= 3 && regexParts[2].isEmpty()
         if (pattern.isEmpty()) return input
         return runCatching {
-            Regex(pattern).replace(input, replacement).trim()
+            val regex = Regex(pattern)
+            if (onlyFirst) {
+                regex.replaceFirst(input, replacement).trim()
+            } else {
+                regex.replace(input, replacement).trim()
+            }
         }.getOrDefault(input)
     }
 }

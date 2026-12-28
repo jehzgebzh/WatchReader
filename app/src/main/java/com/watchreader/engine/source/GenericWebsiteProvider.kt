@@ -44,7 +44,11 @@ class GenericWebsiteProvider : OnlineBookProvider {
             else -> baseUrl
         }
 
-        val resp = SourceHttpClient.getText(targetUrl)
+        val headers = SourceCookieStore.buildRequestHeaders(source.id, targetUrl, baseUrl)
+        val resp = SourceHttpClient.getText(targetUrl, headers = headers)
+        if (resp.setCookies.isNotEmpty()) {
+            SourceCookieStore.absorbSetCookies(source.id, resp.finalUrl.ifBlank { targetUrl }, resp.setCookies)
+        }
         if (resp.code !in 200..299 || resp.bodyText.isBlank()) return emptyList()
         return parseWebsiteLinks(source, resp.bodyText, resp.finalUrl.ifBlank { targetUrl }, kw, filterMode, cfg.searchUrlTemplate.isNotBlank())
     }
@@ -133,7 +137,16 @@ class GenericWebsiteProvider : OnlineBookProvider {
         tocUrl: String
     ): List<OnlineChapterItem> {
         val target = tocUrl.ifBlank { bookUrl }
-        val analysis = WebBookExtractor.analyzeUrl(target)
+        val headers = SourceCookieStore.buildRequestHeaders(source.id, target, source.baseUrl)
+        val resp = SourceHttpClient.getText(target, headers = headers)
+        if (resp.setCookies.isNotEmpty()) {
+            SourceCookieStore.absorbSetCookies(source.id, resp.finalUrl.ifBlank { target }, resp.setCookies)
+        }
+        val analysis = if (resp.code in 200..299 && resp.bodyText.isNotBlank()) {
+            WebBookExtractor.analyzeHtml(resp.bodyText, resp.finalUrl.ifBlank { target })
+        } else {
+            WebBookExtractor.analyzeUrl(target)
+        }
         if (analysis.detectedChapters.isNotEmpty()) {
             return analysis.detectedChapters.mapIndexed { idx, ch ->
                 OnlineChapterItem(index = idx, title = ch.title, url = ch.url)
@@ -147,7 +160,11 @@ class GenericWebsiteProvider : OnlineBookProvider {
         source: BookSourceEntity,
         chapterUrl: String
     ): String {
-        val resp = SourceHttpClient.getText(chapterUrl)
+        val headers = SourceCookieStore.buildRequestHeaders(source.id, chapterUrl, source.baseUrl)
+        val resp = SourceHttpClient.getText(chapterUrl, headers = headers)
+        if (resp.setCookies.isNotEmpty()) {
+            SourceCookieStore.absorbSetCookies(source.id, resp.finalUrl.ifBlank { chapterUrl }, resp.setCookies)
+        }
         val analysis = WebBookExtractor.analyzeHtml(resp.bodyText, resp.finalUrl.ifBlank { chapterUrl })
         val paywallReason = PaywallDetector.detectReason(resp.code, resp.finalUrl.ifBlank { chapterUrl }, analysis.singlePageText)
         if (paywallReason != null) {

@@ -49,12 +49,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material.Text
+import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.db.BookSourceSummary
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceType
 import com.watchreader.server.LanAddressResolver
 import com.watchreader.ui.bookshelf.CompactActionPill
@@ -89,6 +91,9 @@ fun SourceManagerScreen(
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
     var showAddLegadoWebDialog by remember { mutableStateOf(false) }
     var showAddWebsiteDialog by remember { mutableStateOf(false) }
+    var showLocalArchivePicker by remember { mutableStateOf(false) }
+    var loginTargetSource by remember { mutableStateOf<BookSourceEntity?>(null) }
+    var loggedInIds by remember { mutableStateOf(SourceCookieStore.getLoggedInSourceIds()) }
     var filterQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SourceListFilter.ALL) }
 
@@ -431,6 +436,31 @@ fun SourceManagerScreen(
                 }
             }
 
+            item(key = "local_archive_cta") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(WatchPalette.AccentAmber.copy(alpha = 0.2f))
+                        .clickable { showLocalArchivePicker = true }
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = "+ 导入本地压缩包 / JSON 书源",
+                        color = WatchPalette.AccentAmber,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "自动解压 .zip 压缩包并解析内含的 JSON 网站/Legado 书源（自动去重）",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+            }
+
             item(key = "custom_website_cta") {
                 Column(
                     modifier = Modifier
@@ -526,9 +556,11 @@ fun SourceManagerScreen(
                     contentType = { "source_card" }
                 ) { source ->
                     val isPinned = activeSourceId == source.id
+                    val isLoggedIn = source.id in loggedInIds
                     SourceItemCard(
                         source = source,
                         isPinned = isPinned,
+                        isLoggedIn = isLoggedIn,
                         onSelectActive = {
                             scope.launch {
                                 if (isPinned) {
@@ -542,6 +574,16 @@ fun SourceManagerScreen(
                                     feedbackBanner = "已设为默认书源：${source.name}"
                                 }
                                 if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            }
+                        },
+                        onLogin = {
+                            scope.launch {
+                                val full = sourceRepository.getSourceById(source.id)
+                                if (full != null) {
+                                    loginTargetSource = full
+                                } else {
+                                    feedbackBanner = "未找到该书源配置"
+                                }
                             }
                         },
                         onToggle = {
@@ -558,12 +600,46 @@ fun SourceManagerScreen(
                                 if (isPinned) {
                                     readerPreferences.updateActiveSearchSourceId(0L)
                                 }
+                                SourceCookieStore.clearLogin(source.id)
+                                loggedInIds = SourceCookieStore.getLoggedInSourceIds()
                                 sourceRepository.deleteSource(source.id)
                             }
                         }
                     )
                 }
             }
+        }
+
+        if (showLocalArchivePicker) {
+            LocalSourceArchivePickerOverlay(
+                sourceRepository = sourceRepository,
+                shapeSpec = shapeSpec,
+                onImported = { msg ->
+                    showLocalArchivePicker = false
+                    feedbackBanner = msg
+                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                },
+                onDismiss = { showLocalArchivePicker = false }
+            )
+        }
+
+        loginTargetSource?.let { target ->
+            SourceLoginOverlay(
+                source = target,
+                shapeSpec = shapeSpec,
+                onSaved = { msg ->
+                    loginTargetSource = null
+                    loggedInIds = SourceCookieStore.getLoggedInSourceIds()
+                    feedbackBanner = msg
+                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                },
+                onCleared = { msg ->
+                    loginTargetSource = null
+                    loggedInIds = SourceCookieStore.getLoggedInSourceIds()
+                    feedbackBanner = msg
+                },
+                onDismiss = { loginTargetSource = null }
+            )
         }
 
         if (showAddWebsiteDialog) {
@@ -725,7 +801,9 @@ private fun AddLegadoWebOverlay(
 private fun SourceItemCard(
     source: BookSourceSummary,
     isPinned: Boolean,
+    isLoggedIn: Boolean,
     onSelectActive: () -> Unit,
+    onLogin: () -> Unit,
     onToggle: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -753,9 +831,14 @@ private fun SourceItemCard(
         )
         Text(
             text = "$typeLabel" +
-                (if (source.hasUnsupportedJs) " · ⚠含@js" else "") +
+                (if (isLoggedIn) " · 已登录✓" else "") +
+                (if (source.hasUnsupportedJs) " · ⚠需WebView" else "") +
                 "\n${source.baseUrl}",
-            color = if (source.hasUnsupportedJs) WatchPalette.AccentAmber else WatchPalette.TextSecondary,
+            color = when {
+                isLoggedIn -> WatchPalette.AccentGreen
+                source.hasUnsupportedJs -> WatchPalette.AccentAmber
+                else -> WatchPalette.TextSecondary
+            },
             fontSize = 11.sp,
             lineHeight = 15.sp,
             maxLines = 2,
@@ -768,6 +851,14 @@ private fun SourceItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onSelectActive
             )
+            if (source.type == SourceType.LEGADO.name || source.type == SourceType.CUSTOM_WEBSITE.name) {
+                CompactActionPill(
+                    text = if (isLoggedIn) "登录态 / Cookie 管理 ✓" else "书源登录 / 配置 Cookie",
+                    accent = isLoggedIn,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onLogin
+                )
+            }
             CompactActionPill(
                 text = if (source.enabled) "状态：已启用（点此停用）" else "状态：已停用（点此启用）",
                 accent = source.enabled && !isPinned,

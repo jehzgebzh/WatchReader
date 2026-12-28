@@ -63,6 +63,7 @@ class LegadoSourceProvider : OnlineBookProvider {
         if (resolvedSearchSpec.isBlank()) return emptyList()
 
         val response = executeTemplatedRequest(
+            sourceId = source.id,
             baseUrl = baseUrl,
             searchUrlSpec = resolvedSearchSpec,
             keyword = keyword,
@@ -166,6 +167,21 @@ class LegadoSourceProvider : OnlineBookProvider {
             }
         }
 
+        // Fallback: many novel sites redirect an exact search directly to the book detail page
+        if (rawResults.isEmpty()) {
+            val bookInfoRule = root.obj("ruleBookInfo")
+            if (bookInfoRule != null) {
+                val fallback = extractDirectDetailFallback(
+                    source = source,
+                    response = response,
+                    bookInfoRule = bookInfoRule,
+                    baseJsCtx = baseJsCtx,
+                    cookieJar = cookieJar
+                )
+                if (fallback != null) rawResults.add(fallback)
+            }
+        }
+
         return rawResults
             .filter {
                 SearchResultFilter.matchesFilter(
@@ -177,6 +193,54 @@ class LegadoSourceProvider : OnlineBookProvider {
                 )
             }
             .take(20)
+    }
+
+    private fun extractDirectDetailFallback(
+        source: BookSourceEntity,
+        response: HttpTextResponse,
+        bookInfoRule: JsonObject,
+        baseJsCtx: LegadoJsContext,
+        cookieJar: LegadoCookieJsBinding
+    ): OnlineBookResult? {
+        val nameRule = bookInfoRule.str("name")
+        if (nameRule.isBlank()) return null
+        val authorRule = bookInfoRule.str("author")
+        val introRule = bookInfoRule.str("intro")
+        val tocUrlRule = bookInfoRule.str("tocUrl")
+        val lastChRule = bookInfoRule.str("lastChapter")
+
+        val jsonInfo = LegadoRuleEvaluator.tryParseJson(response.bodyText)
+        val title: String
+        val author: String
+        val intro: String
+        val tocUrl: String
+        val lastCh: String
+        if (jsonInfo != null) {
+            title = evalJsonFieldWithJs(jsonInfo, nameRule, baseJsCtx, cookieJar)
+            author = evalJsonFieldWithJs(jsonInfo, authorRule, baseJsCtx, cookieJar).ifBlank { "未知作者" }
+            intro = evalJsonFieldWithJs(jsonInfo, introRule, baseJsCtx, cookieJar)
+            tocUrl = evalJsonFieldWithJs(jsonInfo, tocUrlRule, baseJsCtx, cookieJar)
+            lastCh = evalJsonFieldWithJs(jsonInfo, lastChRule, baseJsCtx, cookieJar)
+        } else {
+            val doc = Jsoup.parse(response.bodyText, response.finalUrl)
+            title = evalHtmlFieldWithJs(doc, nameRule, baseJsCtx, cookieJar)
+            author = evalHtmlFieldWithJs(doc, authorRule, baseJsCtx, cookieJar).ifBlank { "未知作者" }
+            intro = evalHtmlFieldWithJs(doc, introRule, baseJsCtx, cookieJar)
+            tocUrl = evalHtmlFieldWithJs(doc, tocUrlRule, baseJsCtx, cookieJar)
+            lastCh = evalHtmlFieldWithJs(doc, lastChRule, baseJsCtx, cookieJar)
+        }
+        if (title.isBlank()) return null
+        return OnlineBookResult(
+            sourceId = source.id,
+            sourceName = source.name,
+            sourceType = SourceType.LEGADO,
+            title = title,
+            author = author,
+            bookUrl = response.finalUrl,
+            tocUrl = if (tocUrl.isNotBlank()) LegadoRuleEvaluator.resolveUrl(response.finalUrl, tocUrl) else "",
+            intro = intro,
+            lastChapter = lastCh
+        )
     }
 
     override suspend fun fetchToc(
@@ -192,10 +256,16 @@ class LegadoSourceProvider : OnlineBookProvider {
         val cookieJar = cookieJarFor(source.id)
 
         // Step 1: Resolve TOC URL from book detail page if ruleBookInfo.tocUrl is defined
-        var resolvedTocUrl = tocUrl.ifBlank { bookUrl }
+        var resolvedTocUrlSpec = tocUrl.ifBlank { bookUrl }
         val infoTocRule = bookInfoRule?.str("tocUrl").orEmpty()
         if (tocUrl.isBlank() && infoTocRule.isNotBlank()) {
-            val infoResp = SourceHttpClient.getText(bookUrl, headers = mergeCookieHeader(sourceHeaders, cookieJar, bookUrl))
+            val infoResp = executeResolvedUrlSpec(
+                sourceId = source.id,
+                baseUrl = baseUrl,
+                urlSpec = bookUrl,
+                sourceHeaders = sourceHeaders,
+                cookieJar = cookieJar
+            )
             if (infoResp.code in 200..299 && infoResp.bodyText.isNotBlank()) {
                 val infoCtx = LegadoJsContext(
                     result = infoResp.bodyText,
@@ -204,83 +274,127 @@ class LegadoSourceProvider : OnlineBookProvider {
                     sourceName = source.name,
                     headers = sourceHeaders
                 )
-                val jsonInfo = LegadoRuleEvaluator.tryParseJson(infoResp.bodyText)
+                val initRule = bookInfoRule?.str("init").orEmpty()
+                val infoBody = if (initRule.isNotBlank()) {
+                    val initSplit = LegadoRuleEvaluator.splitRuleAndJs(initRule)
+                    LegadoRuleEvaluator.applyPostJs(
+                        LegadoRuleEvaluator.applyPreJs(infoResp.bodyText, initSplit, infoCtx, cookieJar),
+                        initSplit,
+                        infoCtx,
+                        cookieJar
+                    )
+                } else {
+                    infoResp.bodyText
+                }
+                val jsonInfo = LegadoRuleEvaluator.tryParseJson(infoBody)
                 val extracted = if (jsonInfo != null) {
                     evalJsonFieldWithJs(jsonInfo, infoTocRule, infoCtx, cookieJar)
                 } else {
                     evalHtmlFieldWithJs(
-                        Jsoup.parse(infoResp.bodyText, infoResp.finalUrl),
+                        Jsoup.parse(infoBody, infoResp.finalUrl),
                         infoTocRule,
                         infoCtx,
                         cookieJar
                     )
                 }
                 if (extracted.isNotBlank()) {
-                    val cleanUrl = LegadoRuleEvaluator.splitUrlAndOptions(extracted).first
-                    resolvedTocUrl = LegadoRuleEvaluator.resolveUrl(infoResp.finalUrl, cleanUrl)
+                    val (urlPart, optPart) = splitRawUrlAndOptionSuffix(extracted)
+                    val abs = LegadoRuleEvaluator.resolveUrl(infoResp.finalUrl, urlPart)
+                    resolvedTocUrlSpec = if (optPart.isNotBlank()) "$abs,$optPart" else abs
                 }
             }
         }
 
-        // Step 2: Fetch and parse TOC list
-        val tocResp = SourceHttpClient.getText(
-            resolvedTocUrl,
-            headers = mergeCookieHeader(sourceHeaders, cookieJar, resolvedTocUrl)
-        )
-        if (tocResp.code !in 200..299 || tocResp.bodyText.isBlank()) return emptyList()
-
+        // Step 2: Fetch and parse TOC list (supporting up to 5 paginated nextTocUrl pages)
         val listRuleRaw = tocRule.str("chapterList")
         val nameRule = tocRule.str("chapterName")
         val urlRule = tocRule.str("chapterUrl")
-        val tocJsCtx = LegadoJsContext(
-            result = tocResp.bodyText,
-            baseUrl = tocResp.finalUrl,
-            sourceUrl = baseUrl,
-            sourceName = source.name,
-            headers = sourceHeaders
-        )
-        val tocSplit = LegadoRuleEvaluator.splitRuleAndJs(listRuleRaw)
-        val preTocBody = LegadoRuleEvaluator.applyPreJs(tocResp.bodyText, tocSplit, tocJsCtx, cookieJar)
+        val nextTocRule = tocRule.str("nextTocUrl")
+        val preUpdateJs = tocRule.str("preUpdateJs")
 
         val chapters = mutableListOf<OnlineChapterItem>()
-        val jsonToc = LegadoRuleEvaluator.tryParseJson(preTocBody)
-        if (jsonToc != null) {
-            var items = if (tocSplit.coreRule.isNotBlank()) {
-                LegadoRuleEvaluator.selectJsonList(jsonToc, tocSplit.coreRule)
+        val seenUrls = HashSet<String>()
+        val visitedPages = HashSet<String>()
+        var currentSpec = resolvedTocUrlSpec
+        var pageCount = 0
+
+        while (currentSpec.isNotBlank() && pageCount < 5) {
+            if (!visitedPages.add(currentSpec)) break
+            pageCount++
+
+            val tocResp = executeResolvedUrlSpec(
+                sourceId = source.id,
+                baseUrl = baseUrl,
+                urlSpec = currentSpec,
+                sourceHeaders = sourceHeaders,
+                cookieJar = cookieJar
+            )
+            if (tocResp.code !in 200..299 || tocResp.bodyText.isBlank()) break
+
+            val tocJsCtx = LegadoJsContext(
+                result = tocResp.bodyText,
+                baseUrl = tocResp.finalUrl,
+                sourceUrl = baseUrl,
+                sourceName = source.name,
+                headers = sourceHeaders
+            )
+            val preScriptedBody = if (preUpdateJs.isNotBlank()) {
+                LegadoJsEngine.eval(preUpdateJs, tocJsCtx, cookieJar).ifBlank { tocResp.bodyText }
             } else {
-                listOf(jsonToc)
+                tocResp.bodyText
             }
-            if (tocSplit.postScripts.isNotEmpty()) {
-                val postOut = LegadoRuleEvaluator.applyPostJs(gson.toJson(items), tocSplit, tocJsCtx, cookieJar)
-                val reparsed = LegadoRuleEvaluator.tryParseJson(postOut)
-                if (reparsed != null) {
-                    items = if (reparsed.isJsonArray) reparsed.asJsonArray.toList() else listOf(reparsed)
+
+            val tocSplit = LegadoRuleEvaluator.splitRuleAndJs(listRuleRaw)
+            val preTocBody = LegadoRuleEvaluator.applyPreJs(preScriptedBody, tocSplit, tocJsCtx, cookieJar)
+
+            val jsonToc = LegadoRuleEvaluator.tryParseJson(preTocBody)
+            var nextUrlCandidate = ""
+            if (jsonToc != null) {
+                var items = if (tocSplit.coreRule.isNotBlank()) {
+                    LegadoRuleEvaluator.selectJsonList(jsonToc, tocSplit.coreRule)
+                } else {
+                    listOf(jsonToc)
+                }
+                if (tocSplit.postScripts.isNotEmpty()) {
+                    val postOut = LegadoRuleEvaluator.applyPostJs(gson.toJson(items), tocSplit, tocJsCtx, cookieJar)
+                    val reparsed = LegadoRuleEvaluator.tryParseJson(postOut)
+                    if (reparsed != null) {
+                        items = if (reparsed.isJsonArray) reparsed.asJsonArray.toList() else listOf(reparsed)
+                    }
+                }
+                items.forEach { item ->
+                    val itemCtx = tocJsCtx.copy(result = item.toString())
+                    val chName = evalJsonFieldWithJs(item, nameRule, itemCtx, cookieJar)
+                    val rawChUrl = evalJsonFieldWithJs(item, urlRule, itemCtx, cookieJar)
+                    val chUrl = resolveUrlPreservingOptions(tocResp.finalUrl, rawChUrl)
+                    if (chName.isNotBlank() && chUrl.isNotBlank() && seenUrls.add(chUrl)) {
+                        chapters.add(OnlineChapterItem(index = chapters.size, title = chName, url = chUrl))
+                    }
+                }
+                if (nextTocRule.isNotBlank()) {
+                    nextUrlCandidate = evalJsonFieldWithJs(jsonToc, nextTocRule, tocJsCtx, cookieJar)
+                }
+            } else {
+                val doc = Jsoup.parse(preTocBody, tocResp.finalUrl)
+                val elements = LegadoRuleEvaluator.selectHtmlElements(doc, tocSplit.coreRule)
+                for (el in elements) {
+                    val itemCtx = tocJsCtx.copy(result = el.outerHtml())
+                    val chName = evalHtmlFieldWithJs(el, nameRule, itemCtx, cookieJar)
+                    val rawChUrl = evalHtmlFieldWithJs(el, urlRule, itemCtx, cookieJar)
+                    val chUrl = resolveUrlPreservingOptions(tocResp.finalUrl, rawChUrl)
+                    if (chName.isNotBlank() && chUrl.isNotBlank() && seenUrls.add(chUrl)) {
+                        chapters.add(OnlineChapterItem(index = chapters.size, title = chName, url = chUrl))
+                    }
+                }
+                if (nextTocRule.isNotBlank()) {
+                    nextUrlCandidate = evalHtmlFieldWithJs(doc, nextTocRule, tocJsCtx, cookieJar)
                 }
             }
-            items.forEach { item ->
-                val itemCtx = tocJsCtx.copy(result = item.toString())
-                val chName = evalJsonFieldWithJs(item, nameRule, itemCtx, cookieJar)
-                val chUrl = LegadoRuleEvaluator.resolveUrl(
-                    tocResp.finalUrl,
-                    evalJsonFieldWithJs(item, urlRule, itemCtx, cookieJar)
-                )
-                if (chName.isNotBlank() && chUrl.isNotBlank()) {
-                    chapters.add(OnlineChapterItem(index = chapters.size, title = chName, url = chUrl))
-                }
-            }
-        } else {
-            val doc = Jsoup.parse(preTocBody, tocResp.finalUrl)
-            val elements = LegadoRuleEvaluator.selectHtmlElements(doc, tocSplit.coreRule)
-            for (el in elements) {
-                val itemCtx = tocJsCtx.copy(result = el.outerHtml())
-                val chName = evalHtmlFieldWithJs(el, nameRule, itemCtx, cookieJar)
-                val chUrl = LegadoRuleEvaluator.resolveUrl(
-                    tocResp.finalUrl,
-                    evalHtmlFieldWithJs(el, urlRule, itemCtx, cookieJar)
-                )
-                if (chName.isNotBlank() && chUrl.isNotBlank()) {
-                    chapters.add(OnlineChapterItem(index = chapters.size, title = chName, url = chUrl))
-                }
+
+            currentSpec = if (nextUrlCandidate.isNotBlank()) {
+                resolveUrlPreservingOptions(tocResp.finalUrl, nextUrlCandidate)
+            } else {
+                ""
             }
         }
         return chapters
@@ -291,51 +405,99 @@ class LegadoSourceProvider : OnlineBookProvider {
         chapterUrl: String
     ): String {
         val root = parseConfigObject(source.configJson) ?: return ""
-        val contentRuleRaw = root.obj("ruleContent")?.str("content").orEmpty()
+        val contentRuleObj = root.obj("ruleContent") ?: return ""
+        val contentRuleRaw = contentRuleObj.str("content")
         if (contentRuleRaw.isBlank()) return ""
+        val nextContentRule = contentRuleObj.str("nextContentUrl")
+        val replaceRegexRule = contentRuleObj.str("replaceRegex")
 
         val baseUrl = source.baseUrl.ifBlank { root.str("bookSourceUrl") }
         val sourceHeaders = parseSourceHeaders(root)
         val cookieJar = cookieJarFor(source.id)
 
-        val resp = SourceHttpClient.getText(
-            chapterUrl,
-            headers = mergeCookieHeader(sourceHeaders, cookieJar, chapterUrl)
-        )
-        if (resp.code !in 200..299 || resp.bodyText.isBlank()) {
-            throw IllegalStateException("章节加载失败 HTTP ${resp.code}")
-        }
+        val parts = mutableListOf<String>()
+        val visited = HashSet<String>()
+        var currentUrlSpec = chapterUrl
+        var page = 0
 
-        val contentJsCtx = LegadoJsContext(
-            result = resp.bodyText,
-            baseUrl = resp.finalUrl,
-            sourceUrl = baseUrl,
-            sourceName = source.name,
-            headers = sourceHeaders
-        )
-        val split = LegadoRuleEvaluator.splitRuleAndJs(contentRuleRaw)
-        val preBody = LegadoRuleEvaluator.applyPreJs(resp.bodyText, split, contentJsCtx, cookieJar)
+        while (currentUrlSpec.isNotBlank() && page < 6) {
+            if (!visited.add(currentUrlSpec)) break
+            page++
 
-        val jsonRoot = LegadoRuleEvaluator.tryParseJson(preBody)
-        val extracted = if (jsonRoot != null) {
-            if (split.coreRule.isNotBlank()) LegadoRuleEvaluator.evalJsonString(jsonRoot, split.coreRule) else preBody
-        } else {
-            val doc = Jsoup.parse(preBody, resp.finalUrl)
-            doc.select("script, style").remove()
-            if (split.coreRule.isNotBlank()) {
-                val ruleToRun = if (split.coreRule.contains("@")) split.coreRule else "${split.coreRule}@html"
-                LegadoRuleEvaluator.evalHtmlString(doc, ruleToRun)
+            val resp = executeResolvedUrlSpec(
+                sourceId = source.id,
+                baseUrl = baseUrl,
+                urlSpec = currentUrlSpec,
+                sourceHeaders = sourceHeaders,
+                cookieJar = cookieJar
+            )
+            if (resp.code !in 200..299 || resp.bodyText.isBlank()) {
+                if (page == 1) throw IllegalStateException("章节加载失败 HTTP ${resp.code}")
+                break
+            }
+
+            val contentJsCtx = LegadoJsContext(
+                result = resp.bodyText,
+                baseUrl = resp.finalUrl,
+                sourceUrl = baseUrl,
+                sourceName = source.name,
+                headers = sourceHeaders
+            )
+            val split = LegadoRuleEvaluator.splitRuleAndJs(contentRuleRaw)
+            val preBody = LegadoRuleEvaluator.applyPreJs(resp.bodyText, split, contentJsCtx, cookieJar)
+
+            val jsonRoot = LegadoRuleEvaluator.tryParseJson(preBody)
+            val extracted: String
+            val nextRaw: String
+            if (jsonRoot != null) {
+                extracted = if (split.coreRule.isNotBlank()) {
+                    LegadoRuleEvaluator.evalJsonString(jsonRoot, split.coreRule, resp.finalUrl)
+                } else {
+                    preBody
+                }
+                nextRaw = if (nextContentRule.isNotBlank()) {
+                    evalJsonFieldWithJs(jsonRoot, nextContentRule, contentJsCtx, cookieJar)
+                } else {
+                    ""
+                }
             } else {
-                doc.body().text()
+                val doc = Jsoup.parse(preBody, resp.finalUrl)
+                doc.select("script, style").remove()
+                extracted = if (split.coreRule.isNotBlank()) {
+                    val ruleToRun = if (split.coreRule.contains("@")) split.coreRule else "${split.coreRule}@html"
+                    LegadoRuleEvaluator.evalHtmlString(doc, ruleToRun, resp.finalUrl)
+                } else {
+                    doc.body().text()
+                }
+                nextRaw = if (nextContentRule.isNotBlank()) {
+                    evalHtmlFieldWithJs(doc, nextContentRule, contentJsCtx, cookieJar)
+                } else {
+                    ""
+                }
+            }
+
+            val postProcessed = LegadoRuleEvaluator.applyPostJs(extracted, split, contentJsCtx, cookieJar)
+            val rawContent = if (postProcessed.contains("<p", ignoreCase = true) || postProcessed.contains("<br", ignoreCase = true)) {
+                htmlFragmentToParagraphs(postProcessed)
+            } else {
+                postProcessed
+            }
+            if (rawContent.isNotBlank()) {
+                parts.add(rawContent)
+            }
+
+            currentUrlSpec = if (nextRaw.isNotBlank()) {
+                resolveUrlPreservingOptions(resp.finalUrl, nextRaw)
+            } else {
+                ""
             }
         }
-        val postProcessed = LegadoRuleEvaluator.applyPostJs(extracted, split, contentJsCtx, cookieJar)
-        val rawContent = if (postProcessed.contains("<p", ignoreCase = true) || postProcessed.contains("<br", ignoreCase = true)) {
-            htmlFragmentToParagraphs(postProcessed)
-        } else {
-            postProcessed
+
+        var combined = parts.joinToString("\n\n")
+        if (replaceRegexRule.isNotBlank() && combined.isNotBlank()) {
+            combined = applyContentReplaceRegex(combined, replaceRegexRule)
         }
-        return cleanChapterText(rawContent)
+        return cleanChapterText(combined)
     }
 
     internal fun resolveSearchUrlSpec(
@@ -381,7 +543,7 @@ class LegadoSourceProvider : OnlineBookProvider {
         if (rule.isBlank()) return ""
         val split = LegadoRuleEvaluator.splitRuleAndJs(rule)
         val baseVal = if (split.coreRule.isNotBlank()) {
-            LegadoRuleEvaluator.evalJsonString(node, split.coreRule)
+            LegadoRuleEvaluator.evalJsonString(node, split.coreRule, jsCtx.baseUrl)
         } else {
             node.toString()
         }
@@ -397,28 +559,67 @@ class LegadoSourceProvider : OnlineBookProvider {
         if (rule.isBlank()) return ""
         val split = LegadoRuleEvaluator.splitRuleAndJs(rule)
         val baseVal = if (split.coreRule.isNotBlank()) {
-            LegadoRuleEvaluator.evalHtmlString(el, split.coreRule)
+            LegadoRuleEvaluator.evalHtmlString(el, split.coreRule, jsCtx.baseUrl)
         } else {
             el.text()
         }
         return LegadoRuleEvaluator.applyPostJs(baseVal, split, jsCtx, cookieJar).trim()
     }
 
-    private fun mergeCookieHeader(
-        baseHeaders: Map<String, String>,
-        cookieJar: LegadoCookieJsBinding,
-        url: String
-    ): Map<String, String> {
-        val cookieStr = cookieJar.cookieHeaderFor(url)
-        if (cookieStr.isBlank()) return baseHeaders
-        val merged = LinkedHashMap<String, String>(baseHeaders)
-        if (merged.keys.none { it.equals("Cookie", ignoreCase = true) }) {
-            merged["Cookie"] = cookieStr
+    private fun executeResolvedUrlSpec(
+        sourceId: Long,
+        baseUrl: String,
+        urlSpec: String,
+        sourceHeaders: Map<String, String>,
+        cookieJar: LegadoCookieJsBinding
+    ): HttpTextResponse {
+        val (urlPart, optObj) = LegadoRuleEvaluator.splitUrlAndOptions(urlSpec)
+        val method = optObj?.str("method")?.uppercase().orEmpty().ifBlank { "GET" }
+        val charsetName = optObj?.str("charset").orEmpty().ifBlank { "" }
+        val resolvedUrl = LegadoRuleEvaluator.resolveUrl(baseUrl, urlPart)
+
+        val headers = LinkedHashMap<String, String>(sourceHeaders)
+        optObj?.obj("headers")?.entrySet()?.forEach { (k, v) ->
+            if (v.isJsonPrimitive) headers[k] = v.asString
         }
-        return merged
+        val finalHeaders = SourceCookieStore.buildRequestHeaders(
+            sourceId = sourceId,
+            requestUrl = resolvedUrl,
+            baseUrl = baseUrl,
+            baseHeaders = headers,
+            runtimeCookieJar = cookieJar
+        )
+
+        val resp = if (method == "POST") {
+            val rawBody = optObj?.str("body").orEmpty()
+            val effCharset = charsetName.ifBlank { "UTF-8" }
+            val contentType = if (rawBody.trim().startsWith("{")) {
+                "application/json; charset=$effCharset"
+            } else {
+                "application/x-www-form-urlencoded; charset=$effCharset"
+            }
+            SourceHttpClient.postText(
+                url = resolvedUrl,
+                body = rawBody,
+                contentType = contentType,
+                headers = finalHeaders,
+                charsetHint = charsetName.ifBlank { null }
+            )
+        } else {
+            SourceHttpClient.getText(
+                url = resolvedUrl,
+                headers = finalHeaders,
+                charsetHint = charsetName.ifBlank { null }
+            )
+        }
+        if (resp.setCookies.isNotEmpty()) {
+            SourceCookieStore.absorbSetCookies(sourceId, resp.finalUrl.ifBlank { resolvedUrl }, resp.setCookies)
+        }
+        return resp
     }
 
     private fun executeTemplatedRequest(
+        sourceId: Long = 0L,
         baseUrl: String,
         searchUrlSpec: String,
         keyword: String,
@@ -444,9 +645,15 @@ class LegadoSourceProvider : OnlineBookProvider {
                 .replace("{{key}}", encodedKey)
                 .replace("{{page}}", page.toString())
         )
-        val finalHeaders = mergeCookieHeader(headers, cookieJar, resolvedUrl)
+        val finalHeaders = SourceCookieStore.buildRequestHeaders(
+            sourceId = sourceId,
+            requestUrl = resolvedUrl,
+            baseUrl = baseUrl,
+            baseHeaders = headers,
+            runtimeCookieJar = cookieJar
+        )
 
-        return if (method == "POST") {
+        val resp = if (method == "POST") {
             val rawBody = optObj?.str("body").orEmpty()
                 .replace("{{key}}", encodedKey)
                 .replace("{{page}}", page.toString())
@@ -469,6 +676,38 @@ class LegadoSourceProvider : OnlineBookProvider {
                 charsetHint = charsetName
             )
         }
+        if (resp.setCookies.isNotEmpty()) {
+            SourceCookieStore.absorbSetCookies(sourceId, resp.finalUrl.ifBlank { resolvedUrl }, resp.setCookies)
+        }
+        return resp
+    }
+
+    private fun splitRawUrlAndOptionSuffix(spec: String): Pair<String, String> {
+        val idx = spec.indexOf(",{")
+        if (idx < 0) return spec.trim() to ""
+        return spec.substring(0, idx).trim() to spec.substring(idx + 1).trim()
+    }
+
+    private fun resolveUrlPreservingOptions(baseUrl: String, rawSpec: String): String {
+        val (urlPart, optPart) = splitRawUrlAndOptionSuffix(rawSpec)
+        val abs = LegadoRuleEvaluator.resolveUrl(baseUrl, urlPart)
+        if (abs.isBlank()) return ""
+        return if (optPart.isNotBlank()) "$abs,$optPart" else abs
+    }
+
+    private fun applyContentReplaceRegex(content: String, rule: String): String {
+        var current = content
+        for (line in rule.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            val parts = trimmed.split("##")
+            val pattern = parts.getOrNull(1)?.ifBlank { parts[0] } ?: parts[0]
+            val replacement = parts.getOrNull(2).orEmpty()
+            if (pattern.isNotBlank()) {
+                current = runCatching { Regex(pattern).replace(current, replacement) }.getOrDefault(current)
+            }
+        }
+        return current
     }
 
     private fun htmlFragmentToParagraphs(html: String): String {

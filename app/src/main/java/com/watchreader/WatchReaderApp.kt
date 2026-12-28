@@ -6,6 +6,7 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.source.OnlineSearchEngine
+import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.web.WebViewHealthManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,7 @@ class WatchReaderApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        SourceCookieStore.init(this)
         database = AppDatabase.getInstance(this)
         onlineSearchEngine = OnlineSearchEngine()
         sourceRepository = SourceRepository(database)

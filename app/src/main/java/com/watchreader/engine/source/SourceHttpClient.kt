@@ -7,7 +7,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
@@ -15,7 +17,8 @@ data class HttpTextResponse(
     val code: Int,
     val finalUrl: String,
     val bodyText: String,
-    val contentType: String
+    val contentType: String,
+    val setCookies: List<String> = emptyList()
 )
 
 object SourceHttpClient {
@@ -137,10 +140,20 @@ object SourceHttpClient {
         user: String,
         pass: String
     ) {
+        var hasAccept = false
+        var hasAcceptLang = false
         for ((k, v) in headers) {
             if (k.isNotBlank() && v.isNotBlank()) {
+                if (k.equals("Accept", ignoreCase = true)) hasAccept = true
+                if (k.equals("Accept-Language", ignoreCase = true)) hasAcceptLang = true
                 builder.header(k, v)
             }
+        }
+        if (!hasAccept) {
+            builder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
+        }
+        if (!hasAcceptLang) {
+            builder.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         }
         if (user.isNotBlank()) {
             builder.header("Authorization", Credentials.basic(user, pass))
@@ -152,29 +165,55 @@ object SourceHttpClient {
             val bytes = resp.body?.bytes() ?: ByteArray(0)
             val contentType = resp.header("Content-Type").orEmpty()
             val charset = resolveCharset(charsetHint, contentType, bytes)
+            val setCookies = resp.headers("Set-Cookie")
             return HttpTextResponse(
                 code = resp.code,
                 finalUrl = resp.request.url.toString(),
                 bodyText = String(bytes, charset),
-                contentType = contentType
+                contentType = contentType,
+                setCookies = setCookies
             )
         }
     }
 
-    private fun resolveCharset(hint: String?, contentType: String, bytes: ByteArray): Charset {
+    internal fun resolveCharset(hint: String?, contentType: String, bytes: ByteArray): Charset {
         if (!hint.isNullOrBlank()) {
             runCatching { return Charset.forName(hint.trim()) }
         }
-        val ctMatch = Regex("""charset=([A-Za-z0-9\-_]+)""", RegexOption.IGNORE_CASE).find(contentType)
+        val ctMatch = Regex("""charset=["']?([A-Za-z0-9\-_]+)""", RegexOption.IGNORE_CASE).find(contentType)
         if (ctMatch != null) {
-            runCatching { return Charset.forName(ctMatch.groupValues[1]) }
+            val ctName = ctMatch.groupValues[1].trim()
+            if (!ctName.equals("iso-8859-1", ignoreCase = true)) {
+                runCatching { return Charset.forName(ctName) }
+            }
         }
-        // Probe first 1KB for HTML <meta charset=...>
-        val headAscii = String(bytes, 0, minOf(bytes.size, 1024), StandardCharsets.ISO_8859_1)
-        val metaMatch = Regex("""charset=["']?([A-Za-z0-9\-_]+)""", RegexOption.IGNORE_CASE).find(headAscii)
+        // Probe first 4KB for HTML <meta charset=...> / <meta http-equiv="Content-Type" ...>
+        val headAscii = String(bytes, 0, minOf(bytes.size, 4096), StandardCharsets.ISO_8859_1)
+        val metaMatch = Regex("""charset\s*=\s*["']?([A-Za-z0-9\-_]+)""", RegexOption.IGNORE_CASE).find(headAscii)
         if (metaMatch != null) {
-            runCatching { return Charset.forName(metaMatch.groupValues[1]) }
+            val metaName = metaMatch.groupValues[1].trim()
+            val mapped = if (metaName.equals("gb2312", ignoreCase = true) || metaName.equals("gbk", ignoreCase = true)) {
+                "GB18030"
+            } else {
+                metaName
+            }
+            runCatching { return Charset.forName(mapped) }
+        }
+        // Validate strict UTF-8; fall back to GB18030 for legacy Chinese GBK/GB2312 sites missing meta charset
+        if (bytes.isNotEmpty() && !isValidUtf8(bytes)) {
+            runCatching { return Charset.forName("GB18030") }
         }
         return StandardCharsets.UTF_8
+    }
+
+    private fun isValidUtf8(bytes: ByteArray): Boolean {
+        val sampleLen = minOf(bytes.size, 8192)
+        val decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return runCatching {
+            decoder.decode(ByteBuffer.wrap(bytes, 0, sampleLen))
+            true
+        }.getOrDefault(false)
     }
 }

@@ -17,6 +17,7 @@ import com.watchreader.engine.source.OpdsConfig
 import com.watchreader.engine.source.OpenLibraryProvider
 import com.watchreader.engine.source.SearchFilterMode
 import com.watchreader.engine.source.SfacgFreeProvider
+import com.watchreader.engine.source.SourceArchiveParser
 import com.watchreader.engine.source.SourceDeduplicator
 import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.source.SourceType
@@ -34,6 +35,18 @@ data class ImportSourceReport(
     val skippedCount: Int,
     val duplicateSkippedCount: Int = 0
 )
+
+data class ArchiveImportReport(
+    val importedLegadoCount: Int,
+    val importedWebsiteCount: Int,
+    val scannedFilesCount: Int,
+    val duplicateSkippedCount: Int,
+    val skippedCount: Int,
+    val jsWarningCount: Int,
+    val failedEntries: List<String> = emptyList()
+) {
+    val totalImportedCount: Int get() = importedLegadoCount + importedWebsiteCount
+}
 
 data class SourceDedupReport(
     val removedCount: Int,
@@ -532,7 +545,7 @@ class SourceRepository(private val database: AppDatabase) {
      * URL keys before batch-inserting (fast even for hundreds of user-imported sources).
      */
     suspend fun importLegadoJson(rawJson: String): ImportSourceReport = withContext(Dispatchers.IO) {
-        val parsed = runCatching { JsonParser.parseString(rawJson.trim()) }.getOrNull()
+        val parsed = runCatching { JsonParser.parseString(rawJson.trim().removePrefix("\uFEFF")) }.getOrNull()
             ?: throw IllegalArgumentException("JSON 格式无效，请检查书源内容")
 
         val objects: List<JsonObject> = when {
@@ -540,6 +553,61 @@ class SourceRepository(private val database: AppDatabase) {
             parsed.isJsonObject -> listOf(parsed.asJsonObject)
             else -> emptyList()
         }
+        importLegadoObjects(objects)
+    }
+
+    /**
+     * Imports a local `.zip` archive or `.json` / `.txt` file containing Legado book sources
+     * and/or website / OPDS JSON entries, deduplicating automatically.
+     */
+    suspend fun importSourcesFromStream(
+        inputStream: java.io.InputStream,
+        fileName: String
+    ): ArchiveImportReport = withContext(Dispatchers.IO) {
+        val parsed = SourceArchiveParser.parseFromStream(inputStream, fileName)
+        val legadoReport = if (parsed.legadoObjects.isNotEmpty()) {
+            importLegadoObjects(parsed.legadoObjects)
+        } else {
+            ImportSourceReport(0, 0, 0, 0)
+        }
+
+        var webImported = 0
+        var webDup = 0
+        val seenWebKeys = HashSet<String>()
+        for (web in parsed.websiteEntries) {
+            val typeName = if (web.isOpds) SourceType.OPDS.name else SourceType.CUSTOM_WEBSITE.name
+            val key = SourceDeduplicator.canonicalSourceKey(web.siteUrl, typeName)
+            if (!seenWebKeys.add(key)) {
+                webDup++
+                continue
+            }
+            if (web.isOpds) {
+                addOpdsSource(web.name, web.siteUrl, web.searchUrlTemplate)
+            } else {
+                addCustomWebsiteSource(web.name, web.siteUrl, web.searchUrlTemplate)
+            }
+            webImported++
+        }
+
+        ArchiveImportReport(
+            importedLegadoCount = legadoReport.importedCount,
+            importedWebsiteCount = webImported,
+            scannedFilesCount = parsed.scannedJsonFiles,
+            duplicateSkippedCount = legadoReport.duplicateSkippedCount + webDup,
+            skippedCount = legadoReport.skippedCount,
+            jsWarningCount = legadoReport.jsWarningCount,
+            failedEntries = parsed.failedEntries
+        )
+    }
+
+    suspend fun importSourcesFromLocalFile(file: java.io.File): ArchiveImportReport = withContext(Dispatchers.IO) {
+        require(file.exists() && file.isFile) { "文件不存在或无法读取：${file.name}" }
+        file.inputStream().use { stream ->
+            importSourcesFromStream(stream, file.name)
+        }
+    }
+
+    private suspend fun importLegadoObjects(objects: List<JsonObject>): ImportSourceReport {
 
         val existingByCanonicalKey = HashMap<String, BookSourceEntity>()
         for (src in sourceDao.getAllSourcesSnapshot()) {
@@ -601,7 +669,7 @@ class SourceRepository(private val database: AppDatabase) {
             }
         }
 
-        ImportSourceReport(
+        return ImportSourceReport(
             importedCount = toPersist.size,
             jsWarningCount = jsWarn,
             skippedCount = skipped,
