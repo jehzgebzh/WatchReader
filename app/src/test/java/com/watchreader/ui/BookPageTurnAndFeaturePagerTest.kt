@@ -1,7 +1,7 @@
 package com.watchreader.ui
 
 import com.watchreader.ui.home.HomeCrownPagerStepper
-import com.watchreader.ui.home.HomeFeaturePageId
+import com.watchreader.ui.home.HomeHorizontalPage
 import com.watchreader.ui.reader.BookPageTurnDirection
 import com.watchreader.ui.reader.BookPageTurnPhysics
 import org.junit.Assert.assertEquals
@@ -92,36 +92,38 @@ class BookPageTurnAndFeaturePagerTest {
     }
 
     @Test
-    fun homeCrownPagerStepper_stepsCleanlyAcrossAll16StandaloneFeaturePages() {
-        val pages = HomeFeaturePageId.entries
-        assertEquals("All 16 standalone feature pages must be registered", 16, pages.size)
-        assertEquals(HomeFeaturePageId.CONTINUE_READING, pages.first())
-        assertEquals(HomeFeaturePageId.APP_UPDATE_ABOUT, pages.last())
+    fun homeCrownPagerStepper_stepsCleanlyAcrossHorizontalReadingHomeAnd4FunctionPages() {
+        val pages = HomeHorizontalPage.entries
+        assertEquals("Home must have 1 standalone reading page + 4 functional pages = 5 total", 5, pages.size)
+        assertEquals(HomeHorizontalPage.READING_HOME, pages.first())
+        assertTrue("Page 0 must be standalone reading home", pages.first().isReadingHome)
+        assertEquals("Exactly 4 functional pages after reading home", 4, pages.count { !it.isReadingHome })
+        assertEquals(HomeHorizontalPage.SYSTEM_UPDATE, pages.last())
 
         val stepper = HomeCrownPagerStepper(stepThresholdPx = 40f, minStepIntervalMs = 95L)
         var current = 0
         var t = 1_000L
 
-        // Step through every single page cleanly from 0 -> 15
+        // Step horizontally across all 5 pages (0 -> 1 -> 2 -> 3 -> 4)
         for (expected in 1..pages.lastIndex) {
             // Partial tick below threshold does not jump early
             assertNull(stepper.onRotaryDelta(22f, t, current, pages.size))
             t += 20L
-            // Second tick crosses 40f -> steps by exactly 1
+            // Second tick crosses 40f -> flips horizontally by exactly 1 page
             val next = stepper.onRotaryDelta(22f, t, current, pages.size)
-            assertNotNull("Expected step to page $expected", next)
+            assertNotNull("Expected horizontal step to page $expected", next)
             assertEquals(expected, next)
             current = next!!
             t += 120L
         }
 
-        // Clamped at last page
+        // Clamped at last page (page 4)
         assertNull(stepper.onRotaryDelta(60f, t, current, pages.size))
         t += 150L
 
         // Micro-bounce inside 95ms cooldown after stepping back is ignored
         val steppedBack = stepper.onRotaryDelta(-45f, t, current, pages.size)
-        assertEquals(14, steppedBack)
+        assertEquals(3, steppedBack)
         current = steppedBack!!
         assertNull("Bounce inside cooldown must be suppressed", stepper.onRotaryDelta(-50f, t + 40L, current, pages.size))
 
@@ -130,7 +132,7 @@ class BookPageTurnAndFeaturePagerTest {
         assertNull(stepper.onRotaryDelta(30f, t, current, pages.size))
         // Immediately reverse: needs full -40f, so -25f alone does not step
         assertNull(stepper.onRotaryDelta(-25f, t + 20L, current, pages.size))
-        assertEquals(13, stepper.onRotaryDelta(-20f, t + 40L, current, pages.size))
+        assertEquals(2, stepper.onRotaryDelta(-20f, t + 40L, current, pages.size))
     }
 
     @Test

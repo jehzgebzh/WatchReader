@@ -18,8 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,13 +39,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -89,45 +90,56 @@ import com.watchreader.ui.update.ExpandableChangelogBox
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
-
-@Immutable
-enum class HomeFeaturePageId(
-    val shortTitle: String,
-    val badge: String,
-    val accentColor: Color
-) {
-    CONTINUE_READING("继续阅读", "阅", WatchPalette.AccentBlue),
-    BOOKSHELF("我的书架", "架", WatchPalette.AccentBlue),
-    ONLINE_SEARCH("线上搜书", "搜", WatchPalette.AccentBlue),
-    WEB_BROWSER("搜书浏览器", "网", WatchPalette.AccentPurple),
-    SOURCES("书源与网站", "源", WatchPalette.AccentGreen),
-    BOOKS_LINK("书籍", "书", WatchPalette.AccentAmber),
-    CACHE_QUEUE("在线缓存队列", "队", WatchPalette.AccentGreen),
-    WIFI_TRANSFER("Wi-Fi 助手", "传", WatchPalette.AccentBlue),
-    LOCAL_FILES("本地文件", "档", WatchPalette.AccentAmber),
-    CUSTOM_LINKS("链接备忘", "链", WatchPalette.AccentGreen),
-    STORAGE("存储与清理", "清", Color(0xFF64748B)),
-    CALIBRATION("表冠校准", "冠", WatchPalette.AccentBlue),
-    DEVICE_ADAPT("设备与适配", "表", WatchPalette.AccentGreen),
-    WEBVIEW_DOWNLOAD("WebView下载", "W", WatchPalette.AccentAmber),
-    BROWSER_SETTINGS("浏览器设置", "设", WatchPalette.AccentPurple),
-    APP_UPDATE_ABOUT("更新与关于", "更", WatchPalette.AccentBlue)
-}
-
-private val ALL_HOME_PAGES: List<HomeFeaturePageId> = HomeFeaturePageId.entries
-private val HeroBadgeShape = RoundedCornerShape(14.dp)
-private val StatusChipShape = RoundedCornerShape(10.dp)
-private val PageCardShape = RoundedCornerShape(16.dp)
+import kotlin.math.sin
 
 /**
- * WatchReader Standalone Crown-Navigable Feature Pages Hub:
- * - Every feature has its own dedicated full-screen visitable page inside a high-performance
- *   [VerticalPager] (beyondViewportPageCount = 1), eliminating cramped lists and text clipping
- *   on both 466x466 round dials and square watches.
- * - Rotary crown steps crisply page-by-page via [HomeCrownPagerStepper] with rapid-spin target
- *   tracking and zero per-frame recomposition (all depth/scale/rail animations run exclusively
- *   in GPU draw phase).
+ * 5-page horizontal book-like Home Hub structure:
+ * - Page 0 (Standalone Home): 看书（继续阅读 + 我的书架）
+ * - Page 1 (Function 1/4): 找书与书源（线上搜书、搜书浏览器、书源与网站中心、书籍）
+ * - Page 2 (Function 2/4): 导书与缓存（在线缓存队列、Wi-Fi 助手、本地文件、链接备忘）
+ * - Page 3 (Function 3/4): 表冠与设备（表冠校准、设备与屏幕适配、存储与清理）
+ * - Page 4 (Function 4/4): 工具与更新（WebView 独立下载、浏览器设置、线上自主更新 + 作者与声明）
+ */
+@Immutable
+enum class HomeHorizontalPage(
+    val title: String,
+    val shortLabel: String,
+    val accentColor: Color,
+    val isReadingHome: Boolean = false
+) {
+    READING_HOME("看书", "看书", WatchPalette.AccentBlue, isReadingHome = true),
+    DISCOVER_SOURCES("找书与书源", "找书", WatchPalette.AccentBlue),
+    IMPORT_CACHE("导书与缓存", "导书", WatchPalette.AccentGreen),
+    CROWN_DEVICE("表冠与设备", "设备", WatchPalette.AccentAmber),
+    SYSTEM_UPDATE("工具与更新", "系统", WatchPalette.AccentPurple)
+}
+
+private val HOME_PAGES: List<HomeHorizontalPage> = HomeHorizontalPage.entries
+private val HeroCardShape = RoundedCornerShape(15.dp)
+private val CompactRowShape = RoundedCornerShape(12.dp)
+private val MiniBadgeShape = RoundedCornerShape(7.dp)
+private val StatusChipShape = RoundedCornerShape(9.dp)
+
+// Pre-allocated book-like page-turn fold & shadow colors (zero allocations per draw frame)
+private val HomeFlipShadowColors = listOf(
+    Color(0xB8000000),
+    Color(0x44000000),
+    Color.Transparent
+)
+private val HomeFlipCurlColors = listOf(
+    Color.Transparent,
+    Color(0xFF1A202D),
+    Color(0xFF334057),
+    Color(0xFF141923)
+)
+
+/**
+ * Horizontal book-like WatchReader Home Hub:
+ * - 1 standalone Reading Home page + 4 domain-grouped feature pages = 5 crisp horizontal pages.
+ * - Swiping horizontally OR rotating the watch crown flips pages smoothly with draw-phase-only
+ *   book-turn depth, spine shadow, and zero per-frame recomposition.
  */
 @Composable
 fun HomeHubScreen(
@@ -211,10 +223,10 @@ fun HomeHubScreen(
         }
     }
 
-    val clampedInitial = initialPageIndex.coerceIn(0, ALL_HOME_PAGES.lastIndex)
+    val clampedInitial = initialPageIndex.coerceIn(0, HOME_PAGES.lastIndex)
     val pagerState = rememberPagerState(
         initialPage = clampedInitial,
-        pageCount = { ALL_HOME_PAGES.size }
+        pageCount = { HOME_PAGES.size }
     )
     var crownTargetPage by remember { mutableIntStateOf(clampedInitial) }
     val crownStepper = remember { HomeCrownPagerStepper() }
@@ -223,7 +235,7 @@ fun HomeHubScreen(
         crownStepper.updateFromReaderThreshold(settings.crownPageThreshold)
     }
 
-    // Keep crown target page & NavHost saved index synced when user swipes via touch
+    // Keep crown target page & NavHost saved index synced when user swipes horizontally
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
@@ -233,7 +245,7 @@ fun HomeHubScreen(
             }
     }
 
-    // Crisp crown-driven page-by-page navigation with rapid-spin target tracking & zero dropped clicks
+    // Rotary crown turns horizontal pages smoothly just like flipping book pages
     LaunchedEffect(pagerState, lifecycleOwner, lowSpec) {
         var scrollAnimJob: Job? = null
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -245,7 +257,7 @@ fun HomeHubScreen(
                     directedDeltaPx = directed,
                     uptimeMillis = raw.uptimeMillis,
                     currentTargetPage = crownTargetPage,
-                    pageCount = ALL_HOME_PAGES.size
+                    pageCount = HOME_PAGES.size
                 )
                 if (nextPage != null) {
                     crownTargetPage = nextPage
@@ -254,7 +266,7 @@ fun HomeHubScreen(
                     scrollAnimJob?.cancel()
                     scrollAnimJob = launch {
                         val animSpec = if (lowSpec) {
-                            tween<Float>(durationMillis = 155, easing = FastOutSlowInEasing)
+                            tween<Float>(durationMillis = 165, easing = FastOutSlowInEasing)
                         } else {
                             spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
@@ -277,39 +289,89 @@ fun HomeHubScreen(
             .fillMaxSize()
             .background(WatchPalette.PureBlack)
     ) {
-        VerticalPager(
+        HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize()
         ) { pageIndex ->
-            val pageId = ALL_HOME_PAGES[pageIndex]
-            val nextPageTitle = ALL_HOME_PAGES.getOrNull(pageIndex + 1)?.shortTitle
-            val prevPageTitle = ALL_HOME_PAGES.getOrNull(pageIndex - 1)?.shortTitle
+            val page = HOME_PAGES[pageIndex]
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // Draw-phase-only 3D-inspired depth/scale transition (0 recompositions!)
+                        // Draw-phase-only book-page horizontal flip physics (0 recompositions!)
                         val offset = pagerState.getOffsetDistanceInPages(pageIndex)
                         val absOffset = abs(offset).coerceIn(0f, 1f)
                         if (lowSpec) {
-                            alpha = 1f - absOffset * 0.55f
+                            // Android 7 lightweight GPU fast path: crisp slide & gentle depth dim
+                            alpha = 1f - absOffset * 0.35f
                         } else {
-                            val scale = 1f - absOffset * 0.12f
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = 1f - absOffset * 0.65f
-                            translationY = offset * size.height * 0.06f
+                            // Book-like page flip: outgoing left sheet subtly lifts & curls;
+                            // incoming right sheet rises cleanly from underneath with paper depth
+                            if (offset > 0f) {
+                                // Incoming right page revealed underneath
+                                val scale = 0.94f + 0.06f * (1f - absOffset)
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = 1f - absOffset * 0.38f
+                                translationX = -offset * size.width * 0.14f
+                            } else if (offset < 0f) {
+                                // Outgoing top page peeling leftwards with subtle 3D paper curve
+                                val arch = sin(absOffset * PI).toFloat().coerceIn(0f, 1f)
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                cameraDistance = 14f * density
+                                rotationY = -arch * 8f
+                                alpha = 1f - absOffset * 0.18f
+                            }
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val offset = pagerState.getOffsetDistanceInPages(pageIndex)
+                        val absOffset = abs(offset).coerceIn(0f, 1f)
+                        if (absOffset > 0.01f && absOffset < 0.99f) {
+                            val arch = sin(absOffset * PI).toFloat().coerceIn(0f, 1f)
+                            if (offset > 0f) {
+                                // Ambient shadow falling onto the revealed underneath page
+                                drawRect(Color.Black.copy(alpha = absOffset * 0.34f))
+                                val shadowW = (arch * size.width * 0.14f).coerceAtLeast(8f)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = HomeFlipShadowColors,
+                                        startX = 0f,
+                                        endX = shadowW
+                                    ),
+                                    topLeft = Offset.Zero,
+                                    size = Size(shadowW, size.height)
+                                )
+                            } else if (offset < 0f && !lowSpec) {
+                                // Curved paper-back lip & spine gleam on the turning top sheet
+                                val lipW = (arch * size.width * 0.075f).coerceAtLeast(4f)
+                                val lipLeft = (size.width - lipW).coerceAtLeast(0f)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = HomeFlipCurlColors,
+                                        startX = lipLeft,
+                                        endX = size.width
+                                    ),
+                                    topLeft = Offset(lipLeft, 0f),
+                                    size = Size(lipW, size.height)
+                                )
+                                val gleamW = 1.4f * density
+                                drawRect(
+                                    color = Color(0xFFDCE7FA).copy(alpha = arch * 0.45f),
+                                    topLeft = Offset((size.width - gleamW).coerceAtLeast(0f), 0f),
+                                    size = Size(gleamW, size.height)
+                                )
+                            }
                         }
                     }
             ) {
-                StandaloneFeaturePageContent(
-                    pageId = pageId,
+                HorizontalHomePageScaffold(
+                    page = page,
                     pageIndex = pageIndex,
-                    totalPages = ALL_HOME_PAGES.size,
-                    nextPageTitle = nextPageTitle,
-                    prevPageTitle = prevPageTitle,
+                    totalPages = HOME_PAGES.size,
                     shapeSpec = shapeSpec,
                     lowSpec = lowSpec,
                     recentBook = recentBook,
@@ -322,9 +384,10 @@ fun HomeHubScreen(
                     webViewInstallProgress = webViewInstallProgress,
                     updateState = updateState,
                     cacheQueueSnapshot = cacheQueueSnapshot,
-                    onJumpToPage = { targetIdx ->
-                        crownTargetPage = targetIdx
-                        scope.launch { pagerState.animateScrollToPage(targetIdx) }
+                    onJumpToPage = { idx ->
+                        crownTargetPage = idx
+                        latestOnPageChanged(idx)
+                        scope.launch { pagerState.animateScrollToPage(idx) }
                     },
                     onOpenBookshelf = onOpenBookshelf,
                     onOpenBook = onOpenBook,
@@ -346,12 +409,15 @@ fun HomeHubScreen(
             }
         }
 
-        // Draw-phase-only bezel page rail indicator (arc on round watches, vertical bar on square watches)
-        WatchFeaturePageRailIndicator(
+        // Draw-phase-only bottom horizontal book-page dot indicator (0 recompositions!)
+        HorizontalPageDotIndicator(
             pagerState = pagerState,
-            pageCount = ALL_HOME_PAGES.size,
-            isRound = shapeSpec.isRound,
-            modifier = Modifier.fillMaxSize()
+            pageCount = HOME_PAGES.size,
+            bottomInsetDp = if (shapeSpec.isRound) 11f else 6f,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .align(Alignment.BottomCenter)
         )
 
         // First-launch one-time device adaptation overlay (never returns once confirmed)
@@ -370,9 +436,9 @@ fun HomeHubScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(PageCardShape)
+                        .clip(HeroCardShape)
                         .background(WatchPalette.CardSurfaceFlat)
-                        .border(0.9.dp, WatchPalette.AccentGreen.copy(alpha = 0.65f), PageCardShape)
+                        .border(0.9.dp, WatchPalette.AccentGreen.copy(alpha = 0.65f), HeroCardShape)
                         .padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -418,12 +484,10 @@ fun HomeHubScreen(
 }
 
 @Composable
-private fun StandaloneFeaturePageContent(
-    pageId: HomeFeaturePageId,
+private fun HorizontalHomePageScaffold(
+    page: HomeHorizontalPage,
     pageIndex: Int,
     totalPages: Int,
-    nextPageTitle: String?,
-    prevPageTitle: String?,
     shapeSpec: ScreenShapeSpec,
     lowSpec: Boolean,
     recentBook: BookEntity?,
@@ -454,45 +518,33 @@ private fun StandaloneFeaturePageContent(
     onOpenWebViewDownload: () -> Unit,
     onOpenCacheQueue: () -> Unit
 ) {
-    val accent = when (pageId) {
-        HomeFeaturePageId.WEBVIEW_DOWNLOAD ->
-            if (webViewStatus.isReady) WatchPalette.AccentGreen else WatchPalette.AccentAmber
-        HomeFeaturePageId.CACHE_QUEUE ->
-            if (cacheQueueSnapshot.runningTask != null) WatchPalette.AccentGreen
-            else if (cacheQueueSnapshot.pausedCount > 0) WatchPalette.AccentAmber
-            else WatchPalette.AccentGreen
-        else -> pageId.accentColor
-    }
-
-    // Subtle OLED radial glow at top on standard tier; pure black zero-shader on Android 7 low-spec
     val bgModifier = if (lowSpec) {
         Modifier.background(WatchPalette.PureBlack)
     } else {
-        val pageGlowBrush = remember(accent) {
+        val auraBrush = remember(page.accentColor) {
             Brush.verticalGradient(
                 colors = listOf(
-                    accent.copy(alpha = 0.18f),
+                    page.accentColor.copy(alpha = 0.14f),
                     WatchPalette.PureBlack,
                     WatchPalette.PureBlack
                 )
             )
         }
-        Modifier.background(pageGlowBrush)
+        Modifier.background(auraBrush)
     }
 
-    val hPad = if (shapeSpec.isRound) shapeSpec.modalHorizontalDp else shapeSpec.listHorizontalDp
-    val topPad = if (shapeSpec.isRound) (shapeSpec.readerTopDp + 2.dp) else 10.dp
-    val bottomPad = if (shapeSpec.isRound) (shapeSpec.readerBottomDp + 2.dp) else 10.dp
+    val hPad = shapeSpec.listHorizontalDp
+    val topPad = if (shapeSpec.isRound) (shapeSpec.readerTopDp + 1.dp) else 8.dp
+    val bottomPad = if (shapeSpec.isRound) 24.dp else 20.dp
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .then(bgModifier)
-            .padding(start = hPad, end = hPad + 6.dp, top = topPad, bottom = bottomPad),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+            .padding(start = hPad, end = hPad, top = topPad, bottom = bottomPad),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top mini index indicator (contracted safely inside circular top chord)
+        // Compact circular-safe top bar showing current horizontal page title + page counter
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -500,155 +552,296 @@ private fun StandaloneFeaturePageContent(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val headerText = if (page.isReadingHome) {
+                "腕阅 v${BuildConfig.VERSION_NAME} · ${shapeSpec.badgeText}"
+            } else {
+                "${page.title} · 功能 $pageIndex/${(totalPages - 1).coerceAtLeast(1)}"
+            }
             Text(
-                text = if (pageIndex == 0) {
-                    "腕阅 v${BuildConfig.VERSION_NAME} · ${shapeSpec.badgeText}"
-                } else {
-                    "${pageIndex + 1} / $totalPages · 旋冠切换"
-                },
-                color = if (pageIndex == 0) WatchPalette.AccentBlue else WatchPalette.TextSecondary,
-                fontSize = 9.5.sp,
-                fontWeight = if (pageIndex == 0) FontWeight.SemiBold else FontWeight.Medium,
+                text = headerText,
+                color = if (page.isReadingHome) WatchPalette.AccentBlue else page.accentColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        // Center hero body tailored for each standalone feature page
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            when (pageId) {
-                HomeFeaturePageId.CONTINUE_READING -> {
-                    ContinueReadingHeroPage(
+        Spacer(modifier = Modifier.height(5.dp))
+
+        // Main content area: Page 0 is standalone Reading Home; Pages 1..4 are 4 domain function pages
+        when (page) {
+            HomeHorizontalPage.READING_HOME -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    StandaloneReadingHomePage(
                         recentBook = recentBook,
-                        lowSpec = lowSpec,
+                        totalBookCount = totalBookCount,
+                        localCount = localCount,
+                        onlineCount = onlineCount,
                         updateState = updateState,
                         cacheQueueSnapshot = cacheQueueSnapshot,
                         webViewStatus = webViewStatus,
                         webViewInstallProgress = webViewInstallProgress,
                         onOpenBook = onOpenBook,
-                        onOpenOnlineSearch = onOpenOnlineSearch,
                         onOpenBookshelf = onOpenBookshelf,
+                        onOpenOnlineSearch = onOpenOnlineSearch,
                         onOpenAppUpdate = onOpenAppUpdate,
                         onOpenCacheQueue = onOpenCacheQueue,
-                        onOpenWebViewDownload = onOpenWebViewDownload
-                    )
-                }
-
-                HomeFeaturePageId.APP_UPDATE_ABOUT -> {
-                    UpdateAndAboutFeaturePage(
-                        updateState = updateState,
-                        lowSpec = lowSpec,
-                        onOpenAppUpdate = onOpenAppUpdate
-                    )
-                }
-
-                else -> {
-                    StandardFeaturePageCard(
-                        pageId = pageId,
-                        accent = accent,
-                        lowSpec = lowSpec,
-                        totalBookCount = totalBookCount,
-                        localCount = localCount,
-                        onlineCount = onlineCount,
-                        enabledSourceCount = enabledSourceCount,
-                        settings = settings,
-                        shapeSpec = shapeSpec,
-                        webViewStatus = webViewStatus,
-                        webViewInstallProgress = webViewInstallProgress,
-                        cacheQueueSnapshot = cacheQueueSnapshot,
-                        onPrimaryAction = when (pageId) {
-                            HomeFeaturePageId.BOOKSHELF -> onOpenBookshelf
-                            HomeFeaturePageId.ONLINE_SEARCH -> onOpenOnlineSearch
-                            HomeFeaturePageId.WEB_BROWSER -> onOpenWebBrowser
-                            HomeFeaturePageId.SOURCES -> onOpenSources
-                            HomeFeaturePageId.BOOKS_LINK -> onOpenBooksLink
-                            HomeFeaturePageId.CACHE_QUEUE -> onOpenCacheQueue
-                            HomeFeaturePageId.WIFI_TRANSFER -> onOpenWifiTransfer
-                            HomeFeaturePageId.LOCAL_FILES -> onOpenLocalFiles
-                            HomeFeaturePageId.CUSTOM_LINKS -> onOpenCustomLinks
-                            HomeFeaturePageId.STORAGE -> onOpenStorage
-                            HomeFeaturePageId.CALIBRATION -> onOpenCalibration
-                            HomeFeaturePageId.DEVICE_ADAPT -> onOpenDeviceAdapt
-                            HomeFeaturePageId.WEBVIEW_DOWNLOAD -> onOpenWebViewDownload
-                            HomeFeaturePageId.BROWSER_SETTINGS -> onOpenBrowserSettings
-                            else -> onOpenBookshelf
-                        }
+                        onOpenWebViewDownload = onOpenWebViewDownload,
+                        onSwipeHintClick = { onJumpToPage(1) }
                     )
                 }
             }
-        }
 
-        // Bottom next-page cue (tappable too for quick stepping without spinning!)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = shapeSpec.readerHeaderInsetDp)
-                .clickable(enabled = nextPageTitle != null || prevPageTitle != null) {
-                    if (nextPageTitle != null) onJumpToPage(pageIndex + 1)
-                    else onJumpToPage(0)
-                },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (nextPageTitle != null) {
-                    "↓ 下页：$nextPageTitle"
-                } else {
-                    "↑ 回到首页：继续阅读"
-                },
-                color = WatchPalette.TextSecondary.copy(alpha = 0.85f),
-                fontSize = 9.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            HomeHorizontalPage.DISCOVER_SOURCES -> {
+                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                    CompactHomeFeatureRow(
+                        badge = "搜",
+                        title = "线上搜书",
+                        subtitle = "$enabledSourceCount 源聚合 · 作者精确 · 权重排序",
+                        badgeColor = WatchPalette.AccentBlue,
+                        lowSpec = lowSpec,
+                        onClick = onOpenOnlineSearch
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "网",
+                        title = "搜书浏览器",
+                        subtitle = "全屏抓文 · 解除下载限制 · 历史记录",
+                        badgeColor = WatchPalette.AccentPurple,
+                        lowSpec = lowSpec,
+                        onClick = onOpenWebBrowser
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "源",
+                        title = "书源与网站中心",
+                        subtitle = "压缩包 / JSON / Legado / 网站登录",
+                        badgeColor = WatchPalette.AccentGreen,
+                        lowSpec = lowSpec,
+                        onClick = onOpenSources
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "书",
+                        title = "书籍",
+                        subtitle = "手机扫码或复制书籍链接 · 更多源",
+                        badgeColor = WatchPalette.AccentAmber,
+                        lowSpec = lowSpec,
+                        onClick = onOpenBooksLink
+                    )
+                }
+            }
+
+            HomeHorizontalPage.IMPORT_CACHE -> {
+                val cacheSub = when {
+                    cacheQueueSnapshot.runningTask != null -> {
+                        val rt = cacheQueueSnapshot.runningTask!!
+                        "缓存中 ${rt.progressPercent}% (${rt.cachedCount}/${rt.totalTargetChapters}章)"
+                    }
+                    cacheQueueSnapshot.pausedCount > 0 ->
+                        "${cacheQueueSnapshot.pausedCount} 本已暂停断点 · 点此续传"
+                    settings.autoPreloadNextChapter ->
+                        "断点队列 · 自动预读后 ${settings.autoPreloadChapterCount} 章"
+                    else -> "整本后台队列 · 断点续传 · 预读设置"
+                }
+                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                    CompactHomeFeatureRow(
+                        badge = "队",
+                        title = "在线缓存队列",
+                        subtitle = cacheSub,
+                        badgeColor = if (cacheQueueSnapshot.pausedCount > 0 && cacheQueueSnapshot.runningTask == null) {
+                            WatchPalette.AccentAmber
+                        } else {
+                            WatchPalette.AccentGreen
+                        },
+                        lowSpec = lowSpec,
+                        progressFraction = cacheQueueSnapshot.runningTask?.progressFraction,
+                        onClick = onOpenCacheQueue
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "传",
+                        title = "Wi-Fi 无线助手",
+                        subtitle = "扫码传书 · PDF 转书 · 导备忘录",
+                        badgeColor = WatchPalette.AccentBlue,
+                        lowSpec = lowSpec,
+                        onClick = onOpenWifiTransfer
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "档",
+                        title = "本地文件浏览",
+                        subtitle = "扫描目录 · TXT / EPUB / 压缩包入架",
+                        badgeColor = WatchPalette.AccentAmber,
+                        lowSpec = lowSpec,
+                        onClick = onOpenLocalFiles
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "链",
+                        title = "链接备忘",
+                        subtitle = "纯展示不跳转 · 一键复制转发",
+                        badgeColor = WatchPalette.AccentGreen,
+                        lowSpec = lowSpec,
+                        onClick = onOpenCustomLinks
+                    )
+                }
+            }
+
+            HomeHorizontalPage.CROWN_DEVICE -> {
+                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                    CompactHomeFeatureRow(
+                        badge = "冠",
+                        title = "表冠灵敏度校准",
+                        subtitle = "翻页阈值 ${settings.crownPageThreshold.toInt()} · 滚速 ${settings.crownScrollSpeed.toInt()}${if (settings.invertCrownDirection) " · 反转" else ""}",
+                        badgeColor = WatchPalette.AccentBlue,
+                        lowSpec = lowSpec,
+                        onClick = onOpenCalibration
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "表",
+                        title = "设备与屏幕适配",
+                        subtitle = "${shapeSpec.activePreset.displayName} · ${WatchPerfProfile.current.tierLabel}",
+                        badgeColor = WatchPalette.AccentGreen,
+                        lowSpec = lowSpec,
+                        onClick = onOpenDeviceAdapt
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "清",
+                        title = "存储与缓存清理",
+                        subtitle = "释放手表在线章节与下载缓存空间",
+                        badgeColor = Color(0xFF64748B),
+                        lowSpec = lowSpec,
+                        onClick = onOpenStorage
+                    )
+                }
+            }
+
+            HomeHorizontalPage.SYSTEM_UPDATE -> {
+                val wvSubtitle = when {
+                    webViewInstallProgress.stage == WebViewInstallStage.DOWNLOADING ->
+                        "自主下载中 ${webViewInstallProgress.percent}% · 断点续传"
+                    webViewInstallProgress.stage == WebViewInstallStage.PAUSED ->
+                        "已暂停 ${webViewInstallProgress.percent}% · 点此续传"
+                    webViewStatus is WebViewHealthStatus.Available -> {
+                        val v = webViewStatus.majorVersion
+                        if (v > 0) "系统 WebView v$v 已就绪" else "系统 WebView 已就绪"
+                    }
+                    else -> "后台下载校验 · 坏包自动删源重下"
+                }
+                val remote = updateState.manifest
+                val hasNew = updateState.stage == UpdateStage.UPDATE_AVAILABLE && remote != null
+                FunctionGroupScrollColumn(modifier = Modifier.weight(1f)) {
+                    CompactHomeFeatureRow(
+                        badge = "W",
+                        title = "WebView 独立下载",
+                        subtitle = wvSubtitle,
+                        badgeColor = if (webViewStatus.isReady) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
+                        lowSpec = lowSpec,
+                        onClick = onOpenWebViewDownload
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "设",
+                        title = "浏览器与镜像设置",
+                        subtitle = "菜单球 · ${if (settings.browserDefaultDesktop) "桌面模式" else "移动模式"} · 主页镜像",
+                        badgeColor = WatchPalette.AccentPurple,
+                        lowSpec = lowSpec,
+                        onClick = onOpenBrowserSettings
+                    )
+                    CompactHomeFeatureRow(
+                        badge = "更",
+                        title = if (hasNew) "发现新版本 v${remote!!.versionName}" else "线上自主更新",
+                        subtitle = if (hasNew) "点此自主校验并在线安装更新" else "当前 v${BuildConfig.VERSION_NAME} · 检查线上更新",
+                        badgeColor = WatchPalette.AccentBlue,
+                        lowSpec = lowSpec,
+                        onClick = onOpenAppUpdate
+                    )
+                    if (hasNew && remote!!.changelog.isNotBlank()) {
+                        ExpandableChangelogBox(
+                            title = "更新描述",
+                            changelog = remote.changelog,
+                            defaultExpanded = false
+                        )
+                    }
+                    // Author credit & non-commercial notice preserved intact on System page
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = WatchPalette.TextSecondary)) { append("作者：") }
+                                withStyle(SpanStyle(color = WatchPalette.AuthorGreen, fontWeight = FontWeight.Bold)) {
+                                    append("@b站叫我陈大爷就好")
+                                }
+                            },
+                            fontSize = 10.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "不可商用！！！纯为爱发电！！！",
+                            color = WatchPalette.AccentAmber,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
+/**
+ * Standalone Reading Home Page (Page 0):
+ * Dedicated strictly to reading — Continue Reading hero + My Bookshelf entry, with optional
+ * single-line alert pill for live OTA updates / background cache / WebView setup.
+ */
 @Composable
-private fun ContinueReadingHeroPage(
+private fun StandaloneReadingHomePage(
     recentBook: BookEntity?,
-    lowSpec: Boolean,
+    totalBookCount: Int,
+    localCount: Int,
+    onlineCount: Int,
     updateState: WatchUpdateState,
     cacheQueueSnapshot: OnlineCacheQueueSnapshot,
     webViewStatus: WebViewHealthStatus,
     webViewInstallProgress: WebViewInstallProgress,
     onOpenBook: (Long) -> Unit,
-    onOpenOnlineSearch: () -> Unit,
     onOpenBookshelf: () -> Unit,
+    onOpenOnlineSearch: () -> Unit,
     onOpenAppUpdate: () -> Unit,
     onOpenCacheQueue: () -> Unit,
-    onOpenWebViewDownload: () -> Unit
+    onOpenWebViewDownload: () -> Unit,
+    onSwipeHintClick: () -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Priority status pill (at most 1 compact pill so Hero card never overflows small round dials)
         val liveCache = cacheQueueSnapshot.runningTask
         when {
             updateState.stage == UpdateStage.UPDATE_AVAILABLE && updateState.manifest != null -> {
-                StatusAlertChip(
+                HomeAlertPill(
                     text = "发现新版本 v${updateState.manifest.versionName} · 点此升级 ›",
                     color = WatchPalette.AccentBlue,
                     onClick = onOpenAppUpdate
                 )
             }
             liveCache != null -> {
-                StatusAlertChip(
+                HomeAlertPill(
                     text = "后台缓存 ${liveCache.progressPercent}% (${liveCache.cachedCount}/${liveCache.totalTargetChapters}章) ›",
                     color = WatchPalette.AccentGreen,
                     onClick = onOpenCacheQueue
                 )
             }
             webViewStatus.needsAction && webViewInstallProgress.stage != WebViewInstallStage.DECLINED -> {
-                StatusAlertChip(
+                HomeAlertPill(
                     text = "缺少/需升级 WebView · 点此处理 ›",
                     color = WatchPalette.AccentAmber,
                     onClick = onOpenWebViewDownload
@@ -660,21 +853,32 @@ private fun ContinueReadingHeroPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(PageCardShape)
+                    .clip(HeroCardShape)
                     .background(WatchPalette.CardSurfaceFlat)
-                    .border(0.9.dp, WatchPalette.AccentBlue.copy(alpha = 0.55f), PageCardShape)
+                    .border(0.9.dp, WatchPalette.AccentBlue.copy(alpha = 0.58f), HeroCardShape)
                     .clickable { onOpenBook(recentBook.id) }
-                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                    .padding(horizontal = 11.dp, vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = if (recentBook.isOnlineBook) "在线续读 · ${recentBook.progressPercent}%"
-                    else "${recentBook.format} 续读 · ${recentBook.progressPercent}%",
-                    color = WatchPalette.AccentBlue,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "继续阅读",
+                        color = WatchPalette.AccentBlue,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (recentBook.isOnlineBook) "在线 · ${recentBook.progressPercent}%"
+                        else "${recentBook.format} · ${recentBook.progressPercent}%",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.5.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = recentBook.title,
                     color = WatchPalette.TextPrimary,
@@ -684,7 +888,7 @@ private fun ContinueReadingHeroPage(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "第 ${recentBook.currentChapterIndex + 1} / ${recentBook.totalChapters.coerceAtLeast(1)} 章",
                     color = WatchPalette.TextSecondary,
@@ -697,347 +901,193 @@ private fun ContinueReadingHeroPage(
                     color = WatchPalette.AccentBlue
                 )
             }
-            CompactActionPill(
-                text = "继续阅读 ›",
-                accent = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onOpenBook(recentBook.id) }
-            )
-        } else {
-            FeatureHeroBadge(badge = "阅", accent = WatchPalette.AccentBlue, lowSpec = lowSpec)
-            Text(
-                text = "腕阅 WatchReader",
-                color = WatchPalette.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "转动表冠逐页访问全部功能\n翻页支持仿真书本翻页效果",
-                color = WatchPalette.TextSecondary,
-                fontSize = 10.5.sp,
-                lineHeight = 14.5.sp,
-                textAlign = TextAlign.Center
-            )
+
+            // Dedicated Bookshelf entry right below Continue Reading
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CompactRowShape)
+                    .background(WatchPalette.CardSurfaceFlat)
+                    .border(0.8.dp, WatchPalette.BevelBorderFlat, CompactRowShape)
+                    .clickable(onClick = onOpenBookshelf)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                CompactActionPill(
-                    text = "去搜书",
-                    accent = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenOnlineSearch
-                )
-                CompactActionPill(
-                    text = "进书架",
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenBookshelf
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "我的书架",
+                        color = WatchPalette.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "共 $totalBookCount 本（本地 $localCount · 在线 $onlineCount）",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "打开 ›",
+                    color = WatchPalette.AccentBlue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(HeroCardShape)
+                    .background(WatchPalette.CardSurfaceFlat)
+                    .border(0.9.dp, WatchPalette.AccentBlue.copy(alpha = 0.5f), HeroCardShape)
+                    .padding(horizontal = 11.dp, vertical = 11.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "书架暂无书籍",
+                    color = WatchPalette.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "点下方搜书找书，或横滑/旋冠访问 4 页功能",
+                    color = WatchPalette.TextSecondary,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactActionPill(
+                        text = "去搜书",
+                        accent = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenOnlineSearch
+                    )
+                    CompactActionPill(
+                        text = "进书架",
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenBookshelf
+                    )
+                }
+            }
         }
+
+        Text(
+            text = "左滑或旋冠进入功能页 ›",
+            color = WatchPalette.TextSecondary.copy(alpha = 0.78f),
+            fontSize = 9.5.sp,
+            modifier = Modifier.clickable(onClick = onSwipeHintClick)
+        )
     }
 }
 
 @Composable
-private fun StandardFeaturePageCard(
-    pageId: HomeFeaturePageId,
-    accent: Color,
-    lowSpec: Boolean,
-    totalBookCount: Int,
-    localCount: Int,
-    onlineCount: Int,
-    enabledSourceCount: Int,
-    settings: ReaderSettings,
-    shapeSpec: ScreenShapeSpec,
-    webViewStatus: WebViewHealthStatus,
-    webViewInstallProgress: WebViewInstallProgress,
-    cacheQueueSnapshot: OnlineCacheQueueSnapshot,
-    onPrimaryAction: () -> Unit
+private fun FunctionGroupScrollColumn(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
 ) {
-    val (title, subtitle, statusChip, ctaText) = when (pageId) {
-        HomeFeaturePageId.BOOKSHELF -> Quad(
-            "我的书架",
-            "本地 $localCount 本 · 在线 $onlineCount 本\n支持书内检索与重新分章",
-            "共 $totalBookCount 本藏书",
-            "进入我的书架 ›"
-        )
-        HomeFeaturePageId.ONLINE_SEARCH -> Quad(
-            "线上搜书",
-            "多源聚合检索 · 作者精确匹配\n支持原著/外传/同人权重排序",
-            "$enabledSourceCount 源已启用",
-            "开始线上搜书 ›"
-        )
-        HomeFeaturePageId.WEB_BROWSER -> Quad(
-            "搜书浏览器",
-            "全屏抓文 · 解除下载限制\n支持断点续传与下载记录",
-            "内置网页抓取",
-            "打开搜书浏览器 ›"
-        )
-        HomeFeaturePageId.SOURCES -> Quad(
-            "书源与网站中心",
-            "导入压缩包 / JSON / Legado 规则\n支持网站登录与书源管理",
-            "$enabledSourceCount 源已启用",
-            "管理书源与网站 ›"
-        )
-        HomeFeaturePageId.BOOKS_LINK -> Quad(
-            "书籍",
-            "手机扫码或复制蓝奏云书籍链接\n纯展示 · 更多源下载入口",
-            "专属书源链接",
-            "打开书籍页面 ›"
-        )
-        HomeFeaturePageId.CACHE_QUEUE -> {
-            val rt = cacheQueueSnapshot.runningTask
-            val chip = when {
-                rt != null -> "缓存中 ${rt.progressPercent}% (${rt.cachedCount}/${rt.totalTargetChapters}章)"
-                cacheQueueSnapshot.pausedCount > 0 -> "${cacheQueueSnapshot.pausedCount} 本已暂停断点"
-                settings.autoPreloadNextChapter -> "自动预读后 ${settings.autoPreloadChapterCount} 章"
-                else -> "后台队列空闲"
-            }
-            Quad(
-                "在线缓存队列",
-                "整本后台队列 · 断点续传\n可配置自动预读下章数",
-                chip,
-                "管理缓存队列 ›"
-            )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        content()
+        Spacer(modifier = Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun CompactHomeFeatureRow(
+    badge: String,
+    title: String,
+    subtitle: String,
+    badgeColor: Color,
+    lowSpec: Boolean,
+    progressFraction: Float? = null,
+    onClick: () -> Unit
+) {
+    val badgeMod = if (lowSpec) {
+        Modifier
+            .size(24.dp)
+            .clip(MiniBadgeShape)
+            .background(badgeColor)
+    } else {
+        val brush = remember(badgeColor) {
+            Brush.verticalGradient(listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f)))
         }
-        HomeFeaturePageId.WIFI_TRANSFER -> Quad(
-            "Wi-Fi 无线助手",
-            "手机扫码传书 · PDF 智能转书\n同步备忘录与导入书源",
-            "局域网快传",
-            "开启无线助手 ›"
-        )
-        HomeFeaturePageId.LOCAL_FILES -> Quad(
-            "本地文件浏览",
-            "扫描手表目录 · 逐本询问入架\n支持 TXT / EPUB / 压缩包",
-            "本地扫描导入",
-            "浏览本地文件 ›"
-        )
-        HomeFeaturePageId.CUSTOM_LINKS -> Quad(
-            "链接备忘",
-            "纯展示不跳转 · 一键复制转发\n保存常用小说站点备忘",
-            "纯净备忘录",
-            "打开链接备忘 ›"
-        )
-        HomeFeaturePageId.STORAGE -> Quad(
-            "存储与缓存清理",
-            "查看空间占用并一键清理\n释放手表在线章节与临时文件",
-            "空间优化",
-            "进入存储清理 ›"
-        )
-        HomeFeaturePageId.CALIBRATION -> Quad(
-            "表冠灵敏度校准",
-            "翻页角度阈值 ${settings.crownPageThreshold.toInt()} · 滚速 ${settings.crownScrollSpeed.toInt()}\n支持表冠方向反转与震动反馈",
-            if (settings.invertCrownDirection) "表冠已反转" else "表冠正向",
-            "进入表冠校准 ›"
-        )
-        HomeFeaturePageId.DEVICE_ADAPT -> Quad(
-            "设备与屏幕适配",
-            "当前：${shapeSpec.activePreset.displayName}\n${WatchPerfProfile.current.tierLabel}",
-            shapeSpec.badgeText,
-            "进入设备适配 ›"
-        )
-        HomeFeaturePageId.WEBVIEW_DOWNLOAD -> {
-            val wvChip = when {
-                webViewInstallProgress.stage == WebViewInstallStage.DOWNLOADING ->
-                    "下载中 ${webViewInstallProgress.percent}%"
-                webViewInstallProgress.stage == WebViewInstallStage.PAUSED ->
-                    "已暂停 ${webViewInstallProgress.percent}%"
-                webViewStatus is WebViewHealthStatus.Available -> {
-                    val v = webViewStatus.majorVersion
-                    if (v > 0) "WebView v$v 已就绪" else "WebView 已就绪"
-                }
-                else -> "待下载 / 自愈修复"
-            }
-            Quad(
-                "WebView 独立下载",
-                "后台自主下载校验安装包\n损坏包体自动删源重下",
-                wvChip,
-                "进入 WebView 管理 ›"
-            )
-        }
-        HomeFeaturePageId.BROWSER_SETTINGS -> Quad(
-            "浏览器与镜像设置",
-            "自定义菜单悬浮球位置与尺寸\n默认桌面模式 · 主页与镜像源",
-            if (settings.browserDefaultDesktop) "默认桌面版" else "默认移动版",
-            "进入浏览器设置 ›"
-        )
-        else -> Quad(pageId.shortTitle, "", "", "进入 ›")
+        Modifier
+            .size(24.dp)
+            .clip(MiniBadgeShape)
+            .background(brush)
+            .border(0.6.dp, Color(0x55FFFFFF), MiniBadgeShape)
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onPrimaryAction),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .clip(CompactRowShape)
+            .background(WatchPalette.CardSurfaceFlat)
+            .border(0.75.dp, WatchPalette.BevelBorderFlat, CompactRowShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 7.dp)
     ) {
-        FeatureHeroBadge(badge = pageId.badge, accent = accent, lowSpec = lowSpec)
-
-        Text(
-            text = title,
-            color = WatchPalette.TextPrimary,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        if (statusChip.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .clip(StatusChipShape)
-                    .background(accent.copy(alpha = 0.16f))
-                    .border(0.7.dp, accent.copy(alpha = 0.45f), StatusChipShape)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = badgeMod, contentAlignment = Alignment.Center) {
                 Text(
-                    text = statusChip,
-                    color = accent,
-                    fontSize = 9.5.sp,
+                    text = badge,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = WatchPalette.TextPrimary,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-        }
-
-        if (pageId == HomeFeaturePageId.CACHE_QUEUE && cacheQueueSnapshot.runningTask != null) {
-            IosProgressBar(
-                progress = cacheQueueSnapshot.runningTask!!.progressFraction,
-                color = WatchPalette.AccentGreen,
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-        }
-
-        Text(
-            text = subtitle,
-            color = WatchPalette.TextSecondary,
-            fontSize = 10.5.sp,
-            lineHeight = 14.5.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(modifier = Modifier.height(1.dp))
-
-        CompactActionPill(
-            text = ctaText,
-            accent = true,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onPrimaryAction
-        )
-    }
-}
-
-@Composable
-private fun UpdateAndAboutFeaturePage(
-    updateState: WatchUpdateState,
-    lowSpec: Boolean,
-    onOpenAppUpdate: () -> Unit
-) {
-    val remote = updateState.manifest
-    val hasNew = updateState.stage == UpdateStage.UPDATE_AVAILABLE && remote != null
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        FeatureHeroBadge(badge = "更", accent = WatchPalette.AccentBlue, lowSpec = lowSpec)
-
-        Text(
-            text = if (hasNew) "发现新版本 v${remote!!.versionName}" else "线上自主更新",
-            color = if (hasNew) WatchPalette.AccentBlue else WatchPalette.TextPrimary,
-            fontSize = 14.5.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-
-        if (hasNew && remote!!.changelog.isNotBlank()) {
-            ExpandableChangelogBox(
-                title = "更新描述",
-                changelog = remote.changelog,
-                defaultExpanded = false
-            )
-        } else {
-            Text(
-                text = "当前 v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n手表自主校验签名并在线安装",
-                color = WatchPalette.TextSecondary,
-                fontSize = 10.sp,
-                lineHeight = 14.sp,
-                textAlign = TextAlign.Center
-            )
-        }
-
-        CompactActionPill(
-            text = if (hasNew) "前往下载安装更新 ›" else "检查并安装更新 ›",
-            accent = true,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onOpenAppUpdate
-        )
-
-        // Author credit & non-commercial notice preserved intact
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = WatchPalette.TextSecondary)) { append("作者：") }
-                withStyle(SpanStyle(color = WatchPalette.AuthorGreen, fontWeight = FontWeight.Bold)) {
-                    append("@b站叫我陈大爷就好")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            },
-            fontSize = 10.5.sp,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = "不可商用！！！纯为爱发电！！！",
-            color = WatchPalette.AccentAmber,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-@Composable
-private fun FeatureHeroBadge(
-    badge: String,
-    accent: Color,
-    lowSpec: Boolean
-) {
-    val badgeMod = if (lowSpec) {
-        Modifier
-            .size(38.dp)
-            .clip(HeroBadgeShape)
-            .background(accent)
-    } else {
-        val brush = remember(accent) {
-            Brush.verticalGradient(listOf(accent.copy(alpha = 0.96f), accent.copy(alpha = 0.62f)))
+            }
+            Text(
+                text = "›",
+                color = WatchPalette.TextSecondary,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(start = 4.dp)
+            )
         }
-        Modifier
-            .size(38.dp)
-            .clip(HeroBadgeShape)
-            .background(brush)
-            .border(0.8.dp, Color(0x66FFFFFF), HeroBadgeShape)
-    }
-    Box(
-        modifier = badgeMod,
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = badge,
-            color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-        )
+        if (progressFraction != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            IosProgressBar(progress = progressFraction, color = badgeColor)
+        }
     }
 }
 
 @Composable
-private fun StatusAlertChip(
+private fun HomeAlertPill(
     text: String,
     color: Color,
     onClick: () -> Unit
@@ -1049,7 +1099,7 @@ private fun StatusAlertChip(
             .background(color.copy(alpha = 0.16f))
             .border(0.8.dp, color.copy(alpha = 0.55f), StatusChipShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 3.5.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1064,86 +1114,56 @@ private fun StatusAlertChip(
 }
 
 /**
- * Draw-phase-only bezel page progress rail (0 recompositions during scroll/crown flips):
- * - Round dials: sleek right-edge circular arc rail hugging the curved watch bezel.
- * - Square watches: crisp right-edge vertical pill rail.
+ * Draw-phase-only horizontal page dot indicator (0 recompositions during horizontal page flips).
+ * Smoothly expands the active pill as the user swipes or rotates the crown across the 5 pages.
  */
 @Composable
-private fun WatchFeaturePageRailIndicator(
+private fun HorizontalPageDotIndicator(
     pagerState: PagerState,
     pageCount: Int,
-    isRound: Boolean,
+    bottomInsetDp: Float,
     modifier: Modifier = Modifier
 ) {
-    val trackColor = Color(0x33FFFFFF)
-    val thumbColor = WatchPalette.AccentBlue
+    val inactiveColor = Color(0x40FFFFFF)
+    val activeColor = WatchPalette.AccentBlue
 
     Canvas(modifier = modifier) {
         if (pageCount <= 1) return@Canvas
+        val dotSize = 4.5.dp.toPx()
+        val activePillW = 13.dp.toPx()
+        val spacing = 5.dp.toPx()
         val exactPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
             .coerceIn(0f, (pageCount - 1).toFloat())
-        val fraction = exactPage / (pageCount - 1).toFloat()
 
-        if (isRound) {
-            val strokePx = 3.dp.toPx()
-            val inset = 5.dp.toPx()
-            val diameter = minOf(size.width, size.height) - inset * 2f
-            val topLeft = Offset(
-                x = (size.width - diameter) / 2f,
-                y = (size.height - diameter) / 2f
-            )
-            val arcSize = Size(diameter, diameter)
-            val totalSweep = 56f
-            val startAngle = -totalSweep / 2f
-            val thumbSweep = (totalSweep / pageCount.toFloat()).coerceIn(6f, 16f)
-            val thumbStart = startAngle + fraction * (totalSweep - thumbSweep)
+        // Compute total width dynamically so the pill cluster stays perfectly centered
+        var totalW = 0f
+        val widths = FloatArray(pageCount) { idx ->
+            val proximity = (1f - abs(exactPage - idx)).coerceIn(0f, 1f)
+            val w = dotSize + (activePillW - dotSize) * proximity
+            totalW += w
+            w
+        }
+        totalW += spacing * (pageCount - 1)
 
-            drawArc(
-                color = trackColor,
-                startAngle = startAngle,
-                sweepAngle = totalSweep,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-            drawArc(
-                color = thumbColor,
-                startAngle = thumbStart,
-                sweepAngle = thumbSweep,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-        } else {
-            val barW = 3.dp.toPx()
-            val railH = size.height * 0.44f
-            val railTop = (size.height - railH) / 2f
-            val railX = size.width - barW - 4.dp.toPx()
-            val thumbH = (railH / pageCount.toFloat()).coerceIn(10.dp.toPx(), 24.dp.toPx())
-            val thumbTop = railTop + fraction * (railH - thumbH)
-            val radius = CornerRadius(barW / 2f, barW / 2f)
+        var x = (size.width - totalW) / 2f
+        val cy = (size.height - bottomInsetDp.dp.toPx()).coerceIn(dotSize, size.height - dotSize / 2f)
+        val radius = CornerRadius(dotSize / 2f, dotSize / 2f)
 
+        for (i in 0 until pageCount) {
+            val w = widths[i]
+            val proximity = (1f - abs(exactPage - i)).coerceIn(0f, 1f)
+            val color = if (proximity > 0.35f) {
+                activeColor.copy(alpha = 0.45f + 0.55f * proximity)
+            } else {
+                inactiveColor
+            }
             drawRoundRect(
-                color = trackColor,
-                topLeft = Offset(railX, railTop),
-                size = Size(barW, railH),
+                color = color,
+                topLeft = Offset(x, cy - dotSize / 2f),
+                size = Size(w, dotSize),
                 cornerRadius = radius
             )
-            drawRoundRect(
-                color = thumbColor,
-                topLeft = Offset(railX, thumbTop),
-                size = Size(barW, thumbH),
-                cornerRadius = radius
-            )
+            x += w + spacing
         }
     }
 }
-
-private data class Quad(
-    val first: String,
-    val second: String,
-    val third: String,
-    val fourth: String
-)
