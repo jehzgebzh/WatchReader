@@ -1,6 +1,7 @@
 package com.watchreader.data.prefs
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
+@Immutable
 data class CustomLinkMemo(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -31,6 +33,7 @@ data class CustomLinkMemo(
 
 private val Context.readerDataStore: DataStore<Preferences> by preferencesDataStore(name = "reader_prefs")
 
+@Immutable
 data class ReaderSettings(
     val fontSizeSp: Float = 16f,
     val lineHeightMultiplier: Float = 1.45f,

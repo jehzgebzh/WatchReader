@@ -490,6 +490,8 @@ private fun BookItemCard(
     }
 }
 
+private val SharedPillShape = RoundedCornerShape(18.dp)
+
 /**
  * Shared iOS-inspired tactile pill button used across all WatchReader screens.
  */
@@ -518,7 +520,6 @@ fun CompactActionPill(
         danger || accent -> Color.White
         else -> WatchPalette.TextPrimary
     }
-    val shape = RoundedCornerShape(18.dp)
 
     Box(
         modifier = modifier
@@ -526,9 +527,9 @@ fun CompactActionPill(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(shape)
+            .clip(SharedPillShape)
             .background(bgBrush)
-            .border(0.8.dp, WatchPalette.BevelBorderBrush, shape)
+            .border(0.8.dp, WatchPalette.BevelBorderBrush, SharedPillShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

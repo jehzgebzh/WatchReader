@@ -33,6 +33,15 @@ object WatchPalette {
     val DangerRedDark = Color(0xFFC72B22)
     val Divider = Color(0xFF28303E)
 
+    // Smart Stack OLED tokens
+    val StackCardSurface = Color(0xFF1C1E26)
+    val StackCardBorder = Color(0x2EFFFFFF)
+    val StackBadgeBg = Color(0xFF1D4673)
+    val StackBadgeText = Color(0xFF54A8FF)
+    val StackProgressTrack = Color(0xFF282E3B)
+    val StackProgressFill = Color(0xFF3898FF)
+    val StackPillSurface = Color(0xFF1C1E26)
+
     val CardSurfaceBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFF1E232E), Color(0xFF13171F))
     )

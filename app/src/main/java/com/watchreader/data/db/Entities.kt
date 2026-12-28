@@ -1,5 +1,6 @@
 package com.watchreader.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -16,6 +17,7 @@ enum class BookOrigin {
     ONLINE
 }
 
+@Immutable
 @Entity(tableName = "books")
 data class BookEntity(
     @PrimaryKey(autoGenerate = true)
@@ -52,6 +54,7 @@ data class BookEntity(
         }
 }
 
+@Immutable
 @Entity(
     tableName = "chapters",
     foreignKeys = [
@@ -77,6 +80,7 @@ data class ChapterEntity(
     val href: String = ""
 )
 
+@Immutable
 @Entity(
     tableName = "book_sources",
     indices = [Index(value = ["baseUrl"], unique = false)]
@@ -94,6 +98,7 @@ data class BookSourceEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "search_history")
 data class SearchHistoryEntity(
     @PrimaryKey
@@ -102,6 +107,7 @@ data class SearchHistoryEntity(
     val searchedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(
     tableName = "browser_history",
     indices = [Index(value = ["visitedAt"], unique = false)]

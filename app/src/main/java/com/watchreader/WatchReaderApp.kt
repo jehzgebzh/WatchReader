@@ -43,11 +43,12 @@ class WatchReaderApp : Application() {
             onlineSearchEngine = onlineSearchEngine
         )
         readerPreferences = ReaderPreferences(this)
-        // First-launch migration: ensure legacy blank update_manifest_url_v1 receives default GitHub source
+        // Background cold-start tasks: zero main-thread Binder IPC or DB stalls on first frame
         appInitScope.launch {
             runCatching { readerPreferences.ensureDefaultUpdateSourceMigrated() }
+            runCatching { WebViewHealthManager.inspect(this@WatchReaderApp) }
+            runCatching { bookRepository.ensureSampleBookInstalled() }
+            runCatching { sourceRepository.ensureDefaultPublicOpdsSeeded() }
         }
-        // Non-blocking WebView availability detection at app startup
-        WebViewHealthManager.inspect(this)
     }
 }
