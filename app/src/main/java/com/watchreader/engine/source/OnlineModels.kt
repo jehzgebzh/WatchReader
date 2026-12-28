@@ -5,6 +5,7 @@ import com.watchreader.data.db.BookSourceEntity
 enum class SourceType(val displayName: String, val badge: String) {
     LEGADO("Legado规则", "规则"),
     LEGADO_WEB("Legado服务", "Web伴侣"),
+    GO_NOVEL("go-novel-dl 书源", "内置适配"),
     ZONGHENG_FREE("纵横公众章", "免费连载"),
     SFACG_FREE("SF轻小说", "免费轻小说"),
     OPDS("OPDS书库", "OPDS"),

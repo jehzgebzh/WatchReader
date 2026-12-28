@@ -37,6 +37,7 @@ class OnlineSearchEngine {
     private val providers: Map<SourceType, OnlineBookProvider> = mapOf(
         SourceType.LEGADO to LegadoSourceProvider(),
         SourceType.LEGADO_WEB to LegadoWebServiceProvider(),
+        SourceType.GO_NOVEL to GoNovelSourceProvider(),
         SourceType.ZONGHENG_FREE to ZonghengFreeProvider(),
         SourceType.SFACG_FREE to SfacgFreeProvider(),
         SourceType.OPDS to opdsProvider,
@@ -51,6 +52,7 @@ class OnlineSearchEngine {
     companion object {
         private const val MAX_CONCURRENT_SOURCES = 4
         private const val PER_SOURCE_TIMEOUT_MS = 9_500L
+        private const val GO_NOVEL_SOURCE_TIMEOUT_MS = 32_000L
     }
 
     fun searchStreaming(
@@ -96,7 +98,7 @@ class OnlineSearchEngine {
                                     val type = parseSourceType(source.type)
                                     val provider = providers[type]
                                     val batch = if (provider != null) {
-                                        val timed = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
+                                        val timed = withTimeoutOrNull(timeoutForSource(source)) {
                                             runCatching { provider.search(source, qTerm, effectiveMode) }
                                         }
                                         when {
@@ -198,7 +200,7 @@ class OnlineSearchEngine {
                                 semaphore.withPermit {
                                     val provider = providers[parseSourceType(source.type)]
                                     val items = if (provider != null) {
-                                        withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
+                                        withTimeoutOrNull(timeoutForSource(source)) {
                                             runCatching { provider.search(source, qTerm, SearchFilterMode.ALL) }
                                                 .getOrDefault(emptyList())
                                         }.orEmpty()
@@ -333,6 +335,14 @@ class OnlineSearchEngine {
         }
     }
 
+    private fun timeoutForSource(source: BookSourceEntity): Long {
+        return if (parseSourceType(source.type) == SourceType.GO_NOVEL) {
+            GO_NOVEL_SOURCE_TIMEOUT_MS
+        } else {
+            PER_SOURCE_TIMEOUT_MS
+        }
+    }
+
     private fun extractBasicAuth(source: BookSourceEntity): Pair<String, String> {
         return when (parseSourceType(source.type)) {
             SourceType.OPDS -> {
@@ -343,7 +353,7 @@ class OnlineSearchEngine {
                 val cfg = runCatching { gson.fromJson(source.configJson, WebDavConfig::class.java) }.getOrNull()
                 (cfg?.username.orEmpty()) to (cfg?.password.orEmpty())
             }
-            SourceType.LEGADO, SourceType.LEGADO_WEB, SourceType.ZONGHENG_FREE, SourceType.SFACG_FREE,
+            SourceType.LEGADO, SourceType.LEGADO_WEB, SourceType.GO_NOVEL, SourceType.ZONGHENG_FREE, SourceType.SFACG_FREE,
             SourceType.WIKISOURCE, SourceType.ARCHIVE_ORG, SourceType.OPEN_LIBRARY, SourceType.SYOSETU,
             SourceType.CUSTOM_WEBSITE -> "" to ""
         }
@@ -354,7 +364,7 @@ class OnlineSearchEngine {
             SourceType.LEGADO_WEB -> 0
             SourceType.CUSTOM_WEBSITE -> 1
             SourceType.ZONGHENG_FREE, SourceType.SFACG_FREE -> 2
-            SourceType.LEGADO -> 3
+            SourceType.LEGADO, SourceType.GO_NOVEL -> 3
             SourceType.OPDS -> 4
             SourceType.WEBDAV -> 5
             SourceType.WIKISOURCE, SourceType.OPEN_LIBRARY, SourceType.ARCHIVE_ORG, SourceType.SYOSETU -> 6
