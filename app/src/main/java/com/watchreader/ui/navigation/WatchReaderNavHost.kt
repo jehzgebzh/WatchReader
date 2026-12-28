@@ -19,6 +19,7 @@ import com.watchreader.ui.calibration.CrownCalibrationScreen
 import com.watchreader.ui.device.DeviceAdaptScreen
 import com.watchreader.ui.files.LocalFileBrowserScreen
 import com.watchreader.ui.home.HomeHubScreen
+import com.watchreader.ui.links.BooksLinkScreen
 import com.watchreader.ui.links.CustomLinksScreen
 import com.watchreader.ui.reader.ReaderScreen
 import com.watchreader.ui.search.OnlineSearchScreen
@@ -39,6 +40,7 @@ private object Routes {
     const val LOCAL_FILES = "local_files"
     const val STORAGE_MANAGER = "storage_manager"
     const val CUSTOM_LINKS = "custom_links"
+    const val BOOKS_LINK = "books_link"
     const val CALIBRATION = "calibration"
     const val DEVICE_ADAPT = "device_adapt"
     const val APP_UPDATE = "app_update"
@@ -76,6 +78,7 @@ fun WatchReaderNavHost(
                 onOpenOnlineSearch = { navController.navigate(Routes.ONLINE_SEARCH) },
                 onOpenWebBrowser = { navController.navigate(Routes.WEB_BROWSER) },
                 onOpenSources = { navController.navigate(Routes.SOURCES) },
+                onOpenBooksLink = { navController.navigate(Routes.BOOKS_LINK) },
                 onOpenWifiTransfer = { navController.navigate(Routes.WIFI_TRANSFER) },
                 onOpenLocalFiles = { navController.navigate(Routes.LOCAL_FILES) },
                 onOpenStorage = { navController.navigate(Routes.STORAGE_MANAGER) },
@@ -217,6 +220,13 @@ fun WatchReaderNavHost(
             CustomLinksScreen(
                 readerPreferences = readerPreferences,
                 onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.BOOKS_LINK) {
+            BooksLinkScreen(
+                readerPreferences = readerPreferences,
                 onBack = { navController.popBackStack() }
             )
         }

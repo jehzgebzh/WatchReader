@@ -83,6 +83,7 @@ fun HomeHubScreen(
     onOpenOnlineSearch: () -> Unit,
     onOpenWebBrowser: () -> Unit,
     onOpenSources: () -> Unit,
+    onOpenBooksLink: () -> Unit,
     onOpenWifiTransfer: () -> Unit,
     onOpenLocalFiles: () -> Unit,
     onOpenStorage: () -> Unit,
@@ -448,14 +449,27 @@ fun HomeHubScreen(
                             onClick = onOpenWebBrowser
                         )
                     }
-                    IosFeatureTile(
-                        badge = "源",
-                        title = "书源与网站中心",
-                        subtitle = "导入网站 / 下载站 / Legado / OPDS",
-                        badgeColor = WatchPalette.AccentGreen,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = onOpenSources
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IosFeatureTile(
+                            badge = "源",
+                            title = "书源中心",
+                            subtitle = "网站+Legado",
+                            badgeColor = WatchPalette.AccentGreen,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenSources
+                        )
+                        IosFeatureTile(
+                            badge = "书",
+                            title = "书籍",
+                            subtitle = "扫码+链接",
+                            badgeColor = WatchPalette.AccentAmber,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenBooksLink
+                        )
+                    }
                 }
             }
 
