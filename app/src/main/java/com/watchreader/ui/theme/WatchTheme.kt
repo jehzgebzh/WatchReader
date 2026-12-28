@@ -1,14 +1,15 @@
 package com.watchreader.ui.theme
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.wear.compose.material.Colors
-import androidx.wear.compose.material.MaterialTheme
 
 /**
- * WatchReader v2.0.0 iOS-inspired tactile OLED dark-glass palette.
- * Pure black canvas for AMOLED battery savings paired with subtle top-lit beveled surfaces.
+ * WatchReader OLED dark-glass palette (Android 7.0+ / API 24+ pure Compose Foundation).
+ * Provides both rich beveled gradients for modern watches and flat low-overdraw colors for
+ * Android 7 / low-RAM smartwatches.
  */
 object WatchPalette {
     val PureBlack = Color(0xFF000000)
@@ -22,7 +23,7 @@ object WatchPalette {
     val TextReader = Color(0xFFD6DCE6)
     val TextSecondary = Color(0xFF8E97A8)
 
-    // Crisp iOS-inspired system accents
+    // Crisp system accents
     val AccentBlue = Color(0xFF3898FF)
     val AccentBlueDark = Color(0xFF1D6CE0)
     val AccentGreen = Color(0xFF30D158)
@@ -32,6 +33,13 @@ object WatchPalette {
     val DangerRed = Color(0xFFFF453A)
     val DangerRedDark = Color(0xFFC72B22)
     val Divider = Color(0xFF28303E)
+
+    // Flat zero-shader surfaces for Android 7 / low-RAM smooth mode
+    val CardSurfaceFlat = Color(0xFF181C25)
+    val AccentPillFlat = Color(0xFF257CEB)
+    val NeutralPillFlat = Color(0xFF212734)
+    val DangerPillFlat = Color(0xFFE03A30)
+    val BevelBorderFlat = Color(0x28FFFFFF)
 
     val CardSurfaceBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFF1E232E), Color(0xFF13171F))
@@ -50,26 +58,12 @@ object WatchPalette {
     )
 }
 
-private val WatchColors = Colors(
-    primary = WatchPalette.AccentBlue,
-    primaryVariant = WatchPalette.AccentBlueDark,
-    secondary = WatchPalette.AccentGreen,
-    secondaryVariant = Color(0xFF24A847),
-    background = WatchPalette.PureBlack,
-    surface = WatchPalette.SurfaceDark,
-    error = WatchPalette.DangerRed,
-    onPrimary = Color(0xFFFFFFFF),
-    onSecondary = Color(0xFF042012),
-    onBackground = WatchPalette.TextPrimary,
-    onSurface = WatchPalette.TextPrimary,
-    onSurfaceVariant = WatchPalette.TextSecondary,
-    onError = Color(0xFFFFFFFF)
-)
+val LocalWatchContentColor = compositionLocalOf { WatchPalette.TextPrimary }
 
 @Composable
 fun WatchReaderTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colors = WatchColors,
+    CompositionLocalProvider(
+        LocalWatchContentColor provides WatchPalette.TextPrimary,
         content = content
     )
 }

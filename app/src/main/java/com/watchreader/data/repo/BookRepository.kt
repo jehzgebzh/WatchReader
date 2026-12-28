@@ -10,6 +10,7 @@ import com.watchreader.data.db.BookOrigin
 import com.watchreader.data.db.BrowserHistoryEntity
 import com.watchreader.data.db.ChapterEntity
 import com.watchreader.engine.cache.OnlineChapterDownloadDelegate
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.local.EpubBookParser
 import com.watchreader.engine.local.LocalBookParser
 import com.watchreader.engine.local.TxtBookParser
@@ -41,11 +42,11 @@ class BookRepository(
     private val parsers: List<LocalBookParser> = listOf(TxtBookParser(), EpubBookParser())
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // In-memory LRU chapter cache (max 8 chapters) for instant chapter switching
+    // Adaptive in-memory LRU chapter cache (4 chapters on Android 7 / low-RAM watches, 8 on modern watches)
     private val chapterCacheLock = Any()
     private val chapterTextCache = object : LinkedHashMap<String, String>(12, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
-            return size > 8
+            return size > WatchPerfProfile.current.chapterMemoryLruSize
         }
     }
 

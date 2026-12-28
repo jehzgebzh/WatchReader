@@ -47,7 +47,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.wear.compose.material.Text
+import com.watchreader.ui.components.Text
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.prefs.CustomLinkMemo

@@ -39,7 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.wear.compose.material.Text
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.theme.WatchPalette
 
 private val DefaultCardShape = RoundedCornerShape(15.dp)
@@ -64,32 +64,48 @@ fun IosTactileCard(
             else -> RoundedCornerShape(cornerRadius)
         }
     }
-    val bgBrush = remember(accentGlow) {
-        if (accentGlow != null) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    accentGlow.copy(alpha = 0.24f),
-                    Color(0xFF141820)
+    val lowSpec = WatchPerfProfile.current.simplifyCardGradients
+
+    val surfaceModifier = if (lowSpec) {
+        val flatBg = remember(accentGlow) {
+            if (accentGlow != null) accentGlow.copy(alpha = 0.16f) else WatchPalette.CardSurfaceFlat
+        }
+        val flatBorder = remember(accentGlow) {
+            if (accentGlow != null) accentGlow.copy(alpha = 0.55f) else WatchPalette.BevelBorderFlat
+        }
+        Modifier
+            .clip(shape)
+            .background(flatBg)
+            .border(0.8.dp, flatBorder, shape)
+    } else {
+        val bgBrush = remember(accentGlow) {
+            if (accentGlow != null) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        accentGlow.copy(alpha = 0.24f),
+                        Color(0xFF141820)
+                    )
                 )
-            )
-        } else {
-            WatchPalette.CardSurfaceBrush
+            } else {
+                WatchPalette.CardSurfaceBrush
+            }
         }
-    }
-    val borderBrush = remember(accentGlow) {
-        if (accentGlow != null) {
-            Brush.verticalGradient(
-                colors = listOf(accentGlow.copy(alpha = 0.65f), accentGlow.copy(alpha = 0.16f))
-            )
-        } else {
-            WatchPalette.BevelBorderBrush
+        val borderBrush = remember(accentGlow) {
+            if (accentGlow != null) {
+                Brush.verticalGradient(
+                    colors = listOf(accentGlow.copy(alpha = 0.65f), accentGlow.copy(alpha = 0.16f))
+                )
+            } else {
+                WatchPalette.BevelBorderBrush
+            }
         }
+        Modifier
+            .clip(shape)
+            .background(bgBrush)
+            .border(0.9.dp, borderBrush, shape)
     }
 
-    val baseModifier = Modifier
-        .clip(shape)
-        .background(bgBrush)
-        .border(0.9.dp, borderBrush, shape)
+    val baseModifier = surfaceModifier
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
     Column(
@@ -112,10 +128,23 @@ fun IosFeatureTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val badgeBrush = remember(badgeColor) {
-        Brush.verticalGradient(
-            listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f))
-        )
+    val lowSpec = WatchPerfProfile.current.simplifyCardGradients
+    val badgeModifier = if (lowSpec) {
+        Modifier
+            .size(26.dp)
+            .clip(FeatureBadgeShape)
+            .background(badgeColor)
+    } else {
+        val badgeBrush = remember(badgeColor) {
+            Brush.verticalGradient(
+                listOf(badgeColor.copy(alpha = 0.95f), badgeColor.copy(alpha = 0.65f))
+            )
+        }
+        Modifier
+            .size(26.dp)
+            .clip(FeatureBadgeShape)
+            .background(badgeBrush)
+            .border(0.6.dp, Color(0x55FFFFFF), FeatureBadgeShape)
     }
     IosTactileCard(
         modifier = modifier,
@@ -127,11 +156,7 @@ fun IosFeatureTile(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(FeatureBadgeShape)
-                    .background(badgeBrush)
-                    .border(0.6.dp, Color(0x55FFFFFF), FeatureBadgeShape),
+                modifier = badgeModifier,
                 contentAlignment = Alignment.Center
             ) {
                 Text(

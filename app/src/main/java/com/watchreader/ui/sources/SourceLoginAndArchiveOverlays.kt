@@ -55,7 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.wear.compose.material.Text
+import com.watchreader.ui.components.Text
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.repo.ArchiveImportReport
 import com.watchreader.data.repo.SourceRepository

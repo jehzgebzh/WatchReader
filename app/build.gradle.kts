@@ -30,12 +30,12 @@ android {
 
     defaultConfig {
         applicationId = "com.watchreader"
-        // minSdk 26 covers Huawei Watch 2 (Wear OS Android 8.0), Huawei Watch Kids (8.1-11),
-        // Huawei Watch 3/4/4 Pro Android-APK runtime (10-12), and OPPO/Xiaomi/Samsung/Pixel watches
-        minSdk = 26
+        // minSdk 24 covers Android 7.0/7.1 (Nougat) legacy smartwatches through Android 14 (API 34),
+        // including Huawei Watch 2/3/4, OPPO/OnePlus/Xiaomi/Samsung/Pixel/TicWatch & AOSP watches
+        minSdk = 24
         targetSdk = 34
-        versionCode = 44
-        versionName = "3.0.0"
+        versionCode = 45
+        versionName = "3.0.1"
 
         // Strip unused AndroidX locales to keep smartwatch APK compact
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
@@ -127,16 +127,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
 
-    // Compose UI & Foundation
+    // Compose UI & Foundation (Pure AndroidX minSdk 21+, zero Wear Compose API 25+ lock-in)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
-
-    // Wear OS Compose (Pure AndroidX, works on both Wear OS and ColorOS Watch / AOSP watches)
-    implementation("androidx.wear.compose:compose-material:1.4.0")
-    implementation("androidx.wear.compose:compose-foundation:1.4.0")
-    implementation("androidx.wear.compose:compose-navigation:1.4.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

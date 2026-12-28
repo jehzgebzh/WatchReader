@@ -39,7 +39,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.wear.compose.material.Text
+import com.watchreader.ui.components.Text
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
@@ -48,6 +48,7 @@ import com.watchreader.engine.device.RoundMarginMode
 import com.watchreader.engine.device.ScreenShapeOverride
 import com.watchreader.engine.device.WatchBrandPreset
 import com.watchreader.engine.device.WatchDeviceDetector
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosSectionHeader
 import com.watchreader.ui.components.IosTactileCard
@@ -141,7 +142,8 @@ fun DeviceAdaptScreen(
                     Text(
                         text = "设备：${detected.displayLabel}\n" +
                             "像素：${detected.pixelDimensionText}（${detected.widthDp}×${detected.heightDp} dp · ${detected.densityDpi} dpi）\n" +
-                            "档位：${shapeSpec.badgeText} → 预设：${shapeSpec.activePreset.displayName}",
+                            "档位：${shapeSpec.badgeText} → 预设：${shapeSpec.activePreset.displayName}\n" +
+                            "性能：${WatchPerfProfile.current.tierLabel}（Android API ${android.os.Build.VERSION.SDK_INT}）",
                         color = WatchPalette.TextPrimary,
                         fontSize = 10.sp,
                         lineHeight = 14.sp

@@ -29,6 +29,7 @@
         <package android:name="com.huawei.webview.beta" />
         <package android:name="com.huawei.appmarket" />
         <package android:name="com.google.android.webview" />
+        <package android:name="com.android.chrome" />
         <package android:name="com.android.webview" />
         <package android:name="com.android.vending" />
         <package android:name="org.bromite.webview" />

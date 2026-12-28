@@ -1,13 +1,27 @@
 package com.watchreader.ui.navigation
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavType
-import androidx.navigation.navArgument
-import androidx.wear.compose.navigation.SwipeDismissableNavHost
-import androidx.wear.compose.navigation.composable
-import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
@@ -26,32 +40,37 @@ import com.watchreader.ui.reader.ReaderScreen
 import com.watchreader.ui.search.OnlineSearchScreen
 import com.watchreader.ui.sources.SourceManagerScreen
 import com.watchreader.ui.storage.StorageManagerScreen
+import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.update.AppUpdateScreen
 import com.watchreader.ui.webview.WebViewDownloadScreen
 import com.watchreader.ui.wifi.WifiTransferScreen
 
-private object Routes {
-    const val HOME = "home"
-    const val BOOKSHELF = "bookshelf"
-    const val READER = "reader/{bookId}"
-    const val ONLINE_SEARCH = "online_search"
-    const val WEB_BROWSER = "web_browser"
-    const val BROWSER_SETTINGS = "browser_settings"
-    const val SOURCES = "sources"
-    const val WIFI_TRANSFER = "wifi_transfer"
-    const val LOCAL_FILES = "local_files"
-    const val STORAGE_MANAGER = "storage_manager"
-    const val CUSTOM_LINKS = "custom_links"
-    const val BOOKS_LINK = "books_link"
-    const val CALIBRATION = "calibration"
-    const val DEVICE_ADAPT = "device_adapt"
-    const val APP_UPDATE = "app_update"
-    const val WEBVIEW_DOWNLOAD = "webview_download"
-    const val ONLINE_CACHE_QUEUE = "online_cache_queue"
-
-    fun reader(bookId: Long) = "reader/$bookId"
+@Immutable
+private sealed interface WatchRoute {
+    data object Home : WatchRoute
+    data object Bookshelf : WatchRoute
+    data class Reader(val bookId: Long) : WatchRoute
+    data object OnlineSearch : WatchRoute
+    data object WebBrowser : WatchRoute
+    data object BrowserSettings : WatchRoute
+    data object Sources : WatchRoute
+    data object WifiTransfer : WatchRoute
+    data object LocalFiles : WatchRoute
+    data object StorageManager : WatchRoute
+    data object CustomLinks : WatchRoute
+    data object BooksLink : WatchRoute
+    data object Calibration : WatchRoute
+    data object DeviceAdapt : WatchRoute
+    data object AppUpdate : WatchRoute
+    data object WebViewDownload : WatchRoute
+    data object OnlineCacheQueue : WatchRoute
 }
 
+/**
+ * Pure Compose Foundation watch navigation host with native left-edge swipe-to-back & hardware BACK.
+ * Replaces `androidx.wear.compose.navigation.SwipeDismissableNavHost` so the app natively supports
+ * Android 7.0+ (API 24+) with zero extra offscreen layer overhead on low-RAM legacy watches.
+ */
 @Composable
 fun WatchReaderNavHost(
     bookRepository: BookRepository,
@@ -59,211 +78,236 @@ fun WatchReaderNavHost(
     onlineSearchEngine: OnlineSearchEngine,
     readerPreferences: ReaderPreferences
 ) {
-    val navController = rememberSwipeDismissableNavController()
-    val backStackEntry by navController.currentBackStackEntryFlow.collectAsStateWithLifecycle(initialValue = null)
-    val currentRoute = backStackEntry?.destination?.route
+    val backStack = remember { mutableStateListOf<WatchRoute>(WatchRoute.Home) }
+    val currentRoute = backStack.lastOrNull() ?: WatchRoute.Home
+    val canGoBack = backStack.size > 1
 
-    // Disable edge-swipe dismiss ONLY on Web Browser so horizontal page panning never accidentally exits (#3).
-    // Reader keeps native left-edge swipe-to-exit enabled (PAGE_TURN reserves the left edge for exit).
-    val allowSwipeDismiss = currentRoute != Routes.WEB_BROWSER
+    fun navigate(route: WatchRoute) {
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
+    }
 
-    SwipeDismissableNavHost(
-        navController = navController,
-        startDestination = Routes.HOME,
-        userSwipeEnabled = allowSwipeDismiss
+    fun navigateReplacingToHome(route: WatchRoute) {
+        while (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+        backStack.add(route)
+    }
+
+    fun popBackStack() {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    BackHandler(enabled = canGoBack) {
+        popBackStack()
+    }
+
+    // Disable edge-swipe dismiss ONLY on Web Browser so horizontal page panning never accidentally exits.
+    val allowSwipeDismiss = canGoBack && currentRoute != WatchRoute.WebBrowser
+    val density = LocalDensity.current
+    val edgeZonePx = with(density) { 36.dp.toPx() }
+    var swipeOffsetX by remember(currentRoute) { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WatchPalette.PureBlack)
+            .then(
+                if (allowSwipeDismiss) {
+                    Modifier.pointerInput(currentRoute, edgeZonePx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (down.position.x > edgeZonePx) {
+                                return@awaitEachGesture
+                            }
+                            var totalDragX = 0f
+                            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                if (over > 0f) {
+                                    change.consume()
+                                    totalDragX = over
+                                    swipeOffsetX = totalDragX.coerceAtLeast(0f)
+                                }
+                            }
+                            if (drag != null && totalDragX > 0f) {
+                                val completed = horizontalDrag(drag.id) { change ->
+                                    val dx = change.positionChange().x
+                                    if (dx != 0f) {
+                                        change.consume()
+                                        totalDragX = (totalDragX + dx).coerceAtLeast(0f)
+                                        swipeOffsetX = totalDragX
+                                    }
+                                }
+                                val dismissThreshold = (size.width * 0.28f).coerceAtLeast(48f)
+                                val shouldDismiss = completed && totalDragX >= dismissThreshold
+                                swipeOffsetX = 0f
+                                if (shouldDismiss) {
+                                    popBackStack()
+                                }
+                            } else {
+                                swipeOffsetX = 0f
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        composable(Routes.HOME) {
-            HomeHubScreen(
-                bookRepository = bookRepository,
-                sourceRepository = sourceRepository,
-                readerPreferences = readerPreferences,
-                onOpenBookshelf = { navController.navigate(Routes.BOOKSHELF) },
-                onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
-                onOpenOnlineSearch = { navController.navigate(Routes.ONLINE_SEARCH) },
-                onOpenWebBrowser = { navController.navigate(Routes.WEB_BROWSER) },
-                onOpenSources = { navController.navigate(Routes.SOURCES) },
-                onOpenBooksLink = { navController.navigate(Routes.BOOKS_LINK) },
-                onOpenWifiTransfer = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onOpenLocalFiles = { navController.navigate(Routes.LOCAL_FILES) },
-                onOpenStorage = { navController.navigate(Routes.STORAGE_MANAGER) },
-                onOpenCustomLinks = { navController.navigate(Routes.CUSTOM_LINKS) },
-                onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
-                onOpenDeviceAdapt = { navController.navigate(Routes.DEVICE_ADAPT) },
-                onOpenBrowserSettings = { navController.navigate(Routes.BROWSER_SETTINGS) },
-                onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
-                onOpenWebViewDownload = { navController.navigate(Routes.WEBVIEW_DOWNLOAD) },
-                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) }
-            )
-        }
-
-        composable(Routes.BOOKSHELF) {
-            BookshelfScreen(
-                bookRepository = bookRepository,
-                readerPreferences = readerPreferences,
-                onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
-                onOpenOnlineSearch = { navController.navigate(Routes.ONLINE_SEARCH) },
-                onOpenLocalFiles = { navController.navigate(Routes.LOCAL_FILES) },
-                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) },
-                onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(Routes.ONLINE_SEARCH) {
-            OnlineSearchScreen(
-                bookRepository = bookRepository,
-                sourceRepository = sourceRepository,
-                onlineSearchEngine = onlineSearchEngine,
-                readerPreferences = readerPreferences,
-                onOpenBook = { bookId ->
-                    navController.navigate(Routes.reader(bookId)) {
-                        popUpTo(Routes.HOME)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (swipeOffsetX > 0.5f) {
+                        translationX = swipeOffsetX
                     }
-                },
-                onOpenSources = { navController.navigate(Routes.SOURCES) },
-                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                }
+        ) {
+            key(currentRoute) {
+                when (val route = currentRoute) {
+                    WatchRoute.Home -> HomeHubScreen(
+                        bookRepository = bookRepository,
+                        sourceRepository = sourceRepository,
+                        readerPreferences = readerPreferences,
+                        onOpenBookshelf = { navigate(WatchRoute.Bookshelf) },
+                        onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
+                        onOpenOnlineSearch = { navigate(WatchRoute.OnlineSearch) },
+                        onOpenWebBrowser = { navigate(WatchRoute.WebBrowser) },
+                        onOpenSources = { navigate(WatchRoute.Sources) },
+                        onOpenBooksLink = { navigate(WatchRoute.BooksLink) },
+                        onOpenWifiTransfer = { navigate(WatchRoute.WifiTransfer) },
+                        onOpenLocalFiles = { navigate(WatchRoute.LocalFiles) },
+                        onOpenStorage = { navigate(WatchRoute.StorageManager) },
+                        onOpenCustomLinks = { navigate(WatchRoute.CustomLinks) },
+                        onOpenCalibration = { navigate(WatchRoute.Calibration) },
+                        onOpenDeviceAdapt = { navigate(WatchRoute.DeviceAdapt) },
+                        onOpenBrowserSettings = { navigate(WatchRoute.BrowserSettings) },
+                        onOpenAppUpdate = { navigate(WatchRoute.AppUpdate) },
+                        onOpenWebViewDownload = { navigate(WatchRoute.WebViewDownload) },
+                        onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) }
+                    )
 
-        composable(Routes.WEB_BROWSER) {
-            WebBookBrowserScreen(
-                bookRepository = bookRepository,
-                sourceRepository = sourceRepository,
-                readerPreferences = readerPreferences,
-                onOpenBook = { bookId ->
-                    navController.navigate(Routes.reader(bookId)) {
-                        popUpTo(Routes.HOME)
-                    }
-                },
-                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onOpenBrowserSettings = { navController.navigate(Routes.BROWSER_SETTINGS) },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.Bookshelf -> BookshelfScreen(
+                        bookRepository = bookRepository,
+                        readerPreferences = readerPreferences,
+                        onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
+                        onOpenOnlineSearch = { navigate(WatchRoute.OnlineSearch) },
+                        onOpenLocalFiles = { navigate(WatchRoute.LocalFiles) },
+                        onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.BROWSER_SETTINGS) {
-            BrowserSettingsScreen(
-                bookRepository = bookRepository,
-                readerPreferences = readerPreferences,
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.OnlineSearch -> OnlineSearchScreen(
+                        bookRepository = bookRepository,
+                        sourceRepository = sourceRepository,
+                        onlineSearchEngine = onlineSearchEngine,
+                        readerPreferences = readerPreferences,
+                        onOpenBook = { bookId -> navigateReplacingToHome(WatchRoute.Reader(bookId)) },
+                        onOpenSources = { navigate(WatchRoute.Sources) },
+                        onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
+                        onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.SOURCES) {
-            SourceManagerScreen(
-                sourceRepository = sourceRepository,
-                readerPreferences = readerPreferences,
-                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.WebBrowser -> WebBookBrowserScreen(
+                        bookRepository = bookRepository,
+                        sourceRepository = sourceRepository,
+                        readerPreferences = readerPreferences,
+                        onOpenBook = { bookId -> navigateReplacingToHome(WatchRoute.Reader(bookId)) },
+                        onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
+                        onOpenBrowserSettings = { navigate(WatchRoute.BrowserSettings) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.WIFI_TRANSFER) {
-            WifiTransferScreen(
-                bookRepository = bookRepository,
-                sourceRepository = sourceRepository,
-                onlineSearchEngine = onlineSearchEngine,
-                readerPreferences = readerPreferences,
-                onOpenBook = { bookId ->
-                    navController.navigate(Routes.reader(bookId)) {
-                        popUpTo(Routes.HOME)
-                    }
-                },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.BrowserSettings -> BrowserSettingsScreen(
+                        bookRepository = bookRepository,
+                        readerPreferences = readerPreferences,
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.LOCAL_FILES) {
-            LocalFileBrowserScreen(
-                bookRepository = bookRepository,
-                readerPreferences = readerPreferences,
-                onOpenBook = { bookId ->
-                    navController.navigate(Routes.reader(bookId)) {
-                        popUpTo(Routes.HOME)
-                    }
-                },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.Sources -> SourceManagerScreen(
+                        sourceRepository = sourceRepository,
+                        readerPreferences = readerPreferences,
+                        onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(
-            route = Routes.READER,
-            arguments = listOf(navArgument("bookId") { type = NavType.LongType })
-        ) { entry ->
-            val bookId = entry.arguments?.getLong("bookId") ?: return@composable
-            ReaderScreen(
-                bookId = bookId,
-                bookRepository = bookRepository,
-                sourceRepository = sourceRepository,
-                onlineSearchEngine = onlineSearchEngine,
-                readerPreferences = readerPreferences,
-                onBackToShelf = { navController.popBackStack() },
-                onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
-                onOpenCacheQueue = { navController.navigate(Routes.ONLINE_CACHE_QUEUE) }
-            )
-        }
+                    WatchRoute.WifiTransfer -> WifiTransferScreen(
+                        bookRepository = bookRepository,
+                        sourceRepository = sourceRepository,
+                        onlineSearchEngine = onlineSearchEngine,
+                        readerPreferences = readerPreferences,
+                        onOpenBook = { bookId -> navigateReplacingToHome(WatchRoute.Reader(bookId)) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.CALIBRATION) {
-            CrownCalibrationScreen(
-                readerPreferences = readerPreferences,
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.LocalFiles -> LocalFileBrowserScreen(
+                        bookRepository = bookRepository,
+                        readerPreferences = readerPreferences,
+                        onOpenBook = { bookId -> navigateReplacingToHome(WatchRoute.Reader(bookId)) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.DEVICE_ADAPT) {
-            DeviceAdaptScreen(
-                readerPreferences = readerPreferences,
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    is WatchRoute.Reader -> ReaderScreen(
+                        bookId = route.bookId,
+                        bookRepository = bookRepository,
+                        sourceRepository = sourceRepository,
+                        onlineSearchEngine = onlineSearchEngine,
+                        readerPreferences = readerPreferences,
+                        onBackToShelf = { popBackStack() },
+                        onOpenCalibration = { navigate(WatchRoute.Calibration) },
+                        onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) }
+                    )
 
-        composable(Routes.STORAGE_MANAGER) {
-            StorageManagerScreen(
-                bookRepository = bookRepository,
-                readerPreferences = readerPreferences,
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.Calibration -> CrownCalibrationScreen(
+                        readerPreferences = readerPreferences,
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.CUSTOM_LINKS) {
-            CustomLinksScreen(
-                readerPreferences = readerPreferences,
-                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.DeviceAdapt -> DeviceAdaptScreen(
+                        readerPreferences = readerPreferences,
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.BOOKS_LINK) {
-            BooksLinkScreen(
-                readerPreferences = readerPreferences,
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.StorageManager -> StorageManagerScreen(
+                        bookRepository = bookRepository,
+                        readerPreferences = readerPreferences,
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.APP_UPDATE) {
-            AppUpdateScreen(
-                readerPreferences = readerPreferences,
-                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.CustomLinks -> CustomLinksScreen(
+                        readerPreferences = readerPreferences,
+                        onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.WEBVIEW_DOWNLOAD) {
-            WebViewDownloadScreen(
-                readerPreferences = readerPreferences,
-                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
-                onBack = { navController.popBackStack() }
-            )
-        }
+                    WatchRoute.BooksLink -> BooksLinkScreen(
+                        readerPreferences = readerPreferences,
+                        onBack = { popBackStack() }
+                    )
 
-        composable(Routes.ONLINE_CACHE_QUEUE) {
-            OnlineCacheQueueScreen(
-                bookRepository = bookRepository,
-                readerPreferences = readerPreferences,
-                onOpenBook = { bookId -> navController.navigate(Routes.reader(bookId)) },
-                onBack = { navController.popBackStack() }
-            )
+                    WatchRoute.AppUpdate -> AppUpdateScreen(
+                        readerPreferences = readerPreferences,
+                        onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
+                        onBack = { popBackStack() }
+                    )
+
+                    WatchRoute.WebViewDownload -> WebViewDownloadScreen(
+                        readerPreferences = readerPreferences,
+                        onOpenWifiAssistant = { navigate(WatchRoute.WifiTransfer) },
+                        onBack = { popBackStack() }
+                    )
+
+                    WatchRoute.OnlineCacheQueue -> OnlineCacheQueueScreen(
+                        bookRepository = bookRepository,
+                        readerPreferences = readerPreferences,
+                        onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
+                        onBack = { popBackStack() }
+                    )
+                }
+            }
         }
     }
 }

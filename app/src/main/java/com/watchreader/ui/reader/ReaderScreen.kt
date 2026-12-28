@@ -70,7 +70,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.wear.compose.material.Text
+import com.watchreader.ui.components.Text
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
@@ -83,6 +83,7 @@ import com.watchreader.engine.crown.CrownPageAction
 import com.watchreader.engine.crown.CrownTurnAccumulator
 import com.watchreader.engine.crown.CrownTurnConfig
 import com.watchreader.engine.crown.HardwareKeyAction
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.layout.PageSplitter
 import com.watchreader.engine.layout.ReaderPage
 import com.watchreader.engine.layout.ScrollParagraph
@@ -623,21 +624,32 @@ fun ReaderScreen(
                                         }
                                     }
                             ) {
-                                AnimatedContent(
-                                    targetState = currentPage.pageIndex to currentPage.text,
-                                    transitionSpec = {
-                                        fadeIn(animationSpec = tween(120)) togetherWith
-                                            fadeOut(animationSpec = tween(90))
-                                    },
-                                    label = "reader_page_fade"
-                                ) { (_, pageText) ->
+                                if (WatchPerfProfile.current.disablePageTurnAnimation) {
+                                    // Zero offscreen fade composition on Android 7 / low-RAM watches for instant 60fps page flips
                                     Text(
-                                        text = pageText,
+                                        text = currentPage.text,
                                         style = readerTextStyle,
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .graphicsLayer { translationX = swipeOffsetState.floatValue }
                                     )
+                                } else {
+                                    AnimatedContent(
+                                        targetState = currentPage.pageIndex to currentPage.text,
+                                        transitionSpec = {
+                                            fadeIn(animationSpec = tween(120)) togetherWith
+                                                fadeOut(animationSpec = tween(90))
+                                        },
+                                        label = "reader_page_fade"
+                                    ) { (_, pageText) ->
+                                        Text(
+                                            text = pageText,
+                                            style = readerTextStyle,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { translationX = swipeOffsetState.floatValue }
+                                        )
+                                    }
                                 }
                             }
                         } else {

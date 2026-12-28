@@ -337,7 +337,13 @@ object WebViewHealthManager {
 
     fun inspect(context: Context): WebViewHealthStatus {
         val evaluated = runCatching {
-            val pkgInfo = WebView.getCurrentWebViewPackage()
+            // WebView.getCurrentWebViewPackage() requires API 26 (Android 8.0);
+            // Android 7.0 / 7.1 (API 24-25) safely probes installed WebView & Chrome providers via PackageManager.
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
+            } else {
+                null
+            }
             if (pkgInfo != null) {
                 evaluatePackage(pkgInfo.packageName, pkgInfo.versionName)
             } else {
@@ -345,6 +351,7 @@ object WebViewHealthManager {
                     "com.huawei.webview",
                     "com.huawei.webview.beta",
                     "com.google.android.webview",
+                    "com.android.chrome",
                     "com.android.webview",
                     "com.heytap.webview",
                     "com.oppo.webview",

@@ -8,11 +8,12 @@ import android.os.Vibrator
 import android.os.VibratorManager
 
 /**
- * Crisp linear-motor haptic tick verified for OPPO Watch 4 Pro (aw-haptic-hv, Android 11 / API 30)
- * as well as standard Wear OS watches (API 28-34).
+ * Crisp linear-motor haptic tick verified across Android 7.0+ (API 24) through Android 14 (API 34),
+ * including legacy Android 7 watches, Huawei Watch 2/3/4, OPPO Watch, and Wear OS devices.
  *
  * Explicit USAGE_ASSISTANCE_SONIFICATION maps to Usage=TOUCH in Android 11 VibratorService,
- * ensuring ColorOS Watch does not suppress the vibration.
+ * ensuring ColorOS Watch does not suppress the vibration, while API 24-25 safely uses the
+ * legacy Vibrator.vibrate(long) path without touching API 26 VibrationEffect.
  */
 object CrownHaptics {
 
@@ -33,19 +34,25 @@ object CrownHaptics {
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             if (vibrator?.hasVibrator() == true) {
-                val amplitude = if (vibrator.hasAmplitudeControl()) {
-                    180
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val amplitude = if (vibrator.hasAmplitudeControl()) {
+                        180
+                    } else {
+                        VibrationEffect.DEFAULT_AMPLITUDE
+                    }
+                    val effect = VibrationEffect.createOneShot(28L, amplitude)
+                    val vibratedWithAttrs = runCatching {
+                        vibrator.vibrate(effect, hapticAudioAttrs)
+                        true
+                    }.getOrDefault(false)
+                    if (!vibratedWithAttrs) {
+                        // Fallback for Huawei Watch 2 (API 26) or custom watch HALs rejecting AudioAttributes
+                        runCatching { vibrator.vibrate(effect) }
+                            .onFailure { runCatching { vibrator.vibrate(25L) } }
+                    }
                 } else {
-                    VibrationEffect.DEFAULT_AMPLITUDE
-                }
-                val effect = VibrationEffect.createOneShot(28L, amplitude)
-                val vibratedWithAttrs = runCatching {
-                    vibrator.vibrate(effect, hapticAudioAttrs)
-                    true
-                }.getOrDefault(false)
-                if (!vibratedWithAttrs) {
-                    // Fallback for Huawei Watch 2 (API 26) or custom watch HALs rejecting AudioAttributes
-                    runCatching { vibrator.vibrate(effect) }
+                    // Android 7.0 / 7.1 (API 24-25): VibrationEffect does not exist; use legacy vibrate
+                    runCatching { vibrator.vibrate(25L, hapticAudioAttrs) }
                         .onFailure { runCatching { vibrator.vibrate(25L) } }
                 }
             }

@@ -56,13 +56,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.wear.compose.material.Text
+import com.watchreader.ui.components.Text
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.theme.WatchPalette
@@ -456,12 +457,22 @@ private fun BookItemCard(
     onLongClick: () -> Unit,
     onManageClick: () -> Unit
 ) {
+    val lowSpec = WatchPerfProfile.current.simplifyCardGradients
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(BookCardShape)
-            .background(WatchPalette.CardSurfaceBrush)
-            .border(0.8.dp, WatchPalette.BevelBorderBrush, BookCardShape)
+            .then(
+                if (lowSpec) {
+                    Modifier
+                        .background(WatchPalette.CardSurfaceFlat)
+                        .border(0.8.dp, WatchPalette.BevelBorderFlat, BookCardShape)
+                } else {
+                    Modifier
+                        .background(WatchPalette.CardSurfaceBrush)
+                        .border(0.8.dp, WatchPalette.BevelBorderBrush, BookCardShape)
+                }
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -547,21 +558,36 @@ fun CompactActionPill(
     danger: Boolean = false,
     onClick: () -> Unit
 ) {
-    val bgBrush = when {
-        danger -> WatchPalette.DangerPillBrush
-        accent -> WatchPalette.AccentPillBrush
-        else -> WatchPalette.NeutralPillBrush
-    }
+    val lowSpec = WatchPerfProfile.current.simplifyCardGradients
     val textColor = when {
         danger || accent -> Color.White
         else -> WatchPalette.TextPrimary
     }
 
-    Box(
-        modifier = modifier
+    val pillModifier = if (lowSpec) {
+        val flatColor = when {
+            danger -> WatchPalette.DangerPillFlat
+            accent -> WatchPalette.AccentPillFlat
+            else -> WatchPalette.NeutralPillFlat
+        }
+        modifier
+            .clip(SharedPillShape)
+            .background(flatColor)
+            .border(0.8.dp, WatchPalette.BevelBorderFlat, SharedPillShape)
+    } else {
+        val bgBrush = when {
+            danger -> WatchPalette.DangerPillBrush
+            accent -> WatchPalette.AccentPillBrush
+            else -> WatchPalette.NeutralPillBrush
+        }
+        modifier
             .clip(SharedPillShape)
             .background(bgBrush)
             .border(0.8.dp, WatchPalette.BevelBorderBrush, SharedPillShape)
+    }
+
+    Box(
+        modifier = pillModifier
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center

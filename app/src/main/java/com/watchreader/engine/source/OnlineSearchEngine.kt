@@ -2,6 +2,7 @@ package com.watchreader.engine.source
 
 import com.google.gson.Gson
 import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.engine.device.WatchPerfProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -96,7 +97,9 @@ class OnlineSearchEngine {
             return@flow
         }
 
-        val (orderedSources, wasCapped) = selectSourcesForSearch(sources, MAX_UNPINNED_SOURCES_PER_SEARCH)
+        val activeFanOut = WatchPerfProfile.current.searchFanOutLimit.coerceIn(1, MAX_UNPINNED_SOURCES_PER_SEARCH)
+        val activeConcurrency = WatchPerfProfile.current.searchConcurrentThreads.coerceIn(1, MAX_CONCURRENT_SOURCES)
+        val (orderedSources, wasCapped) = selectSourcesForSearch(sources, activeFanOut)
         val queriesToRun = buildSearchQueries(cleanKeyword, filterMode)
         val total = orderedSources.size * queriesToRun.size
         val capNotice = if (wasCapped) {
@@ -105,7 +108,7 @@ class OnlineSearchEngine {
         emit(SearchProgressEvent(emptyList(), 0, total, finished = false, warningMessage = capNotice))
 
         val channel = Channel<SourceSearchBatch>(Channel.UNLIMITED)
-        val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
+        val semaphore = Semaphore(activeConcurrency)
 
         coroutineScope {
             val producer = launch(Dispatchers.IO) {

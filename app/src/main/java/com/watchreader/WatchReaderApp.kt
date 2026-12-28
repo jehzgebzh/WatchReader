@@ -1,11 +1,13 @@
 package com.watchreader
 
 import android.app.Application
+import android.os.Process
 import com.watchreader.data.db.AppDatabase
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.cache.OnlineCacheQueueManager
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.update.WatchUpdateManager
@@ -14,6 +16,7 @@ import com.watchreader.engine.web.WebViewHealthManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class WatchReaderApp : Application() {
@@ -37,6 +40,7 @@ class WatchReaderApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        WatchPerfProfile.init(this)
         SourceCookieStore.init(this)
         BrowserDownloadHistoryStore.init(this)
         database = AppDatabase.getInstance(this)
@@ -49,8 +53,14 @@ class WatchReaderApp : Application() {
             onlineSearchEngine = onlineSearchEngine
         )
         readerPreferences = ReaderPreferences(this)
-        // Background cold-start tasks: zero main-thread Binder IPC or DB stalls on first frame
+        // Background cold-start tasks: zero main-thread Binder IPC or DB stalls on first frame;
+        // on Android 7 / low-RAM watches, yield briefly & drop thread priority so first paint stays instant.
         appInitScope.launch {
+            val perf = WatchPerfProfile.current
+            if (perf.coldStartDeferMs > 0L) {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                delay(perf.coldStartDeferMs)
+            }
             runCatching {
                 OnlineCacheQueueManager.init(
                     this@WatchReaderApp,
