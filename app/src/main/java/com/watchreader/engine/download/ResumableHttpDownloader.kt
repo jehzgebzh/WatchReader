@@ -146,6 +146,30 @@ object ResumableHttpDownloader {
         return match.groupValues[1].toLongOrNull() ?: -1L
     }
 
+    internal fun verifyCompletedIntegrity(
+        appendMode: Boolean,
+        resumedFrom: Long,
+        writtenThisPass: Long,
+        declaredContentLength: Long,
+        expectedFinalTotal: Long,
+        rangeExpectedBytes: Long,
+        actualFileLen: Long
+    ): String? {
+        if (declaredContentLength >= 0L && writtenThisPass != declaredContentLength) {
+            return "传输不完整（本次接收 ${writtenThisPass}B，期望 Content-Length ${declaredContentLength}B），不得标记完成"
+        }
+        if (appendMode && declaredContentLength >= 0L && actualFileLen != resumedFrom + declaredContentLength) {
+            return "续传字节数校验失败（实际文件 ${actualFileLen}B，期望 ${resumedFrom + declaredContentLength}B），不得标记完成"
+        }
+        if (appendMode && rangeExpectedBytes > 0L && writtenThisPass != rangeExpectedBytes) {
+            return "续传区间长度不一致（本次写入 ${writtenThisPass}B，Content-Range 期望 ${rangeExpectedBytes}B），不得标记完成"
+        }
+        if (expectedFinalTotal > 0L && actualFileLen != expectedFinalTotal) {
+            return "文件总长度完整性校验失败（实际 ${actualFileLen}B，期望 ${expectedFinalTotal}B），不得标记完成"
+        }
+        return null
+    }
+
     /**
      * Pure validator deciding whether a 206 response is safe to append to an existing `.part` file.
      * Returns null if safe, or a human-readable fallback reason if the file changed on the server.
@@ -321,8 +345,10 @@ object ResumableHttpDownloader {
                     val appendMode: Boolean
                     val expectedFinalTotal: Long
                     val resumedFrom: Long
+                    val rangeExpectedBytes: Long
 
                     if (attemptOffset > 0L && code == 206) {
+                        val parsedRange = parseContentRange(contentRange)
                         val (parsedTotal, mismatchReason) = validatePartialResume(
                             requestedOffset = attemptOffset,
                             checkpoint = activeCheckpoint,
@@ -351,6 +377,9 @@ object ResumableHttpDownloader {
                         }
                         appendMode = true
                         resumedFrom = attemptOffset
+                        rangeExpectedBytes = if (parsedRange != null && parsedRange.end >= parsedRange.start) {
+                            parsedRange.end - parsedRange.start + 1L
+                        } else -1L
                         expectedFinalTotal = when {
                             parsedTotal > 0L -> parsedTotal
                             contentLength >= 0L -> attemptOffset + contentLength
@@ -367,6 +396,7 @@ object ResumableHttpDownloader {
                         }
                         appendMode = false
                         resumedFrom = 0L
+                        rangeExpectedBytes = -1L
                         trackedDownloaded = 0L
                         expectedFinalTotal = if (contentLength >= 0L) contentLength else -1L
                         trackedEtag = respEtag
@@ -479,26 +509,25 @@ object ResumableHttpDownloader {
                         )
                     }
 
-                    // Strict post-download integrity verification (never mark complete on truncated stream)
+                    // Strict post-download integrity verification (never mark complete on byte mismatch)
                     val actualFileLen = if (tempFile.exists()) tempFile.length() else 0L
-                    if (contentLength >= 0L && writtenThisPass != contentLength) {
+                    val integrityError = verifyCompletedIntegrity(
+                        appendMode = appendMode,
+                        resumedFrom = resumedFrom,
+                        writtenThisPass = writtenThisPass,
+                        declaredContentLength = contentLength,
+                        expectedFinalTotal = expectedFinalTotal,
+                        rangeExpectedBytes = rangeExpectedBytes,
+                        actualFileLen = actualFileLen
+                    )
+                    if (integrityError != null) {
                         return ResumableDownloadOutcome.Failed(
                             tempFile = tempFile,
                             downloadedBytes = actualFileLen,
-                            totalBytes = trackedTotal,
+                            totalBytes = expectedFinalTotal.takeIf { it > 0L } ?: trackedTotal,
                             etag = trackedEtag,
                             lastModified = trackedLastMod,
-                            errorMessage = "传输不完整（本次接收 ${writtenThisPass}B，期望 ${contentLength}B），可点击继续续传"
-                        )
-                    }
-                    if (expectedFinalTotal > 0L && actualFileLen != expectedFinalTotal) {
-                        return ResumableDownloadOutcome.Failed(
-                            tempFile = tempFile,
-                            downloadedBytes = actualFileLen,
-                            totalBytes = expectedFinalTotal,
-                            etag = trackedEtag,
-                            lastModified = trackedLastMod,
-                            errorMessage = "文件完整性校验失败（实际 ${actualFileLen}B，期望 ${expectedFinalTotal}B），可点击重试"
+                            errorMessage = integrityError
                         )
                     }
 

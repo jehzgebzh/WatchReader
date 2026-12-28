@@ -70,6 +70,7 @@ class ResumableDownloadTest {
         initialLastMod: String = "Mon, 28 Dec 2026 10:00:00 GMT",
         var supportRange: Boolean = true,
         var truncateAfterBytes: Int = -1,
+        var short206ContentLengthBytes: Int = -1,
         var delayPerChunkMs: Long = 6L
     ) : NanoHTTPD("127.0.0.1", 0) {
 
@@ -85,18 +86,6 @@ class ResumableDownloadTest {
             val rangeHeader = session.headers["range"]
             receivedRangeHeaders.add(rangeHeader)
 
-            if (truncateAfterBytes > 0) {
-                val truncated = payload.copyOf(minOf(truncateAfterBytes, payload.size))
-                val resp = newFixedLengthResponse(
-                    Response.Status.OK,
-                    "application/octet-stream",
-                    ByteArrayInputStream(truncated),
-                    payload.size.toLong() // Advertise full length but terminate early!
-                )
-                resp.addHeader("ETag", etag)
-                return resp
-            }
-
             if (supportRange && !rangeHeader.isNullOrBlank()) {
                 val match = Regex("""bytes=(\d+)-""").find(rangeHeader)
                 val start = match?.groupValues?.get(1)?.toLongOrNull() ?: 0L
@@ -107,6 +96,34 @@ class ResumableDownloadTest {
                     return r416
                 }
                 val slice = payload.copyOfRange(start.toInt(), payload.size)
+                if (truncateAfterBytes > 0) {
+                    val truncated = slice.copyOf(minOf(truncateAfterBytes, slice.size))
+                    val resp = newFixedLengthResponse(
+                        Response.Status.PARTIAL_CONTENT,
+                        "application/octet-stream",
+                        ByteArrayInputStream(truncated),
+                        slice.size.toLong() // Advertise full remaining Content-Length but cut off early!
+                    )
+                    resp.addHeader("Accept-Ranges", "bytes")
+                    resp.addHeader("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+                    resp.addHeader("ETag", etag)
+                    resp.addHeader("Last-Modified", lastMod)
+                    return resp
+                }
+                if (short206ContentLengthBytes > 0) {
+                    val shortSlice = slice.copyOf(minOf(short206ContentLengthBytes, slice.size))
+                    val resp = newFixedLengthResponse(
+                        Response.Status.PARTIAL_CONTENT,
+                        "application/octet-stream",
+                        ByteArrayInputStream(shortSlice),
+                        shortSlice.size.toLong() // Stream matches Content-Length, but shorter than Content-Range/total!
+                    )
+                    resp.addHeader("Accept-Ranges", "bytes")
+                    resp.addHeader("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+                    resp.addHeader("ETag", etag)
+                    resp.addHeader("Last-Modified", lastMod)
+                    return resp
+                }
                 val resp = newFixedLengthResponse(
                     Response.Status.PARTIAL_CONTENT,
                     "application/octet-stream",
@@ -117,6 +134,18 @@ class ResumableDownloadTest {
                 resp.addHeader("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
                 resp.addHeader("ETag", etag)
                 resp.addHeader("Last-Modified", lastMod)
+                return resp
+            }
+
+            if (truncateAfterBytes > 0) {
+                val truncated = payload.copyOf(minOf(truncateAfterBytes, payload.size))
+                val resp = newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/octet-stream",
+                    ByteArrayInputStream(truncated),
+                    payload.size.toLong() // Advertise full length but terminate early!
+                )
+                resp.addHeader("ETag", etag)
                 return resp
             }
 
@@ -421,6 +450,132 @@ class ResumableDownloadTest {
             BrowserDownloadHistoryStore.resetForTest()
             BrowserDownloadHistoryStore.initWithStateFile(stateFile)
             assertTrue(BrowserDownloadHistoryStore.recordsFlow.value.isEmpty())
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resumed206ContentLengthMismatchNeverMarksCompleteAndAllowsCleanRecovery() = runBlocking {
+        val payload = deterministicBytes(64 * 1024, seed = 88)
+        val server = MockRangeDownloadServer(
+            payload,
+            initialEtag = "\"resume-integrity-v1\"",
+            supportRange = true,
+            delayPerChunkMs = 0L
+        )
+        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        val tempDir = Files.createTempDirectory("resumable_206_integrity_").toFile()
+        try {
+            val stateFile = File(tempDir, "resume_integrity_state.json")
+            BrowserDownloadHistoryStore.initWithStateFile(stateFile)
+            val url = "http://127.0.0.1:${server.listeningPort}/firmware.apk"
+
+            // Case 1: 206 resume stream terminates early (written < declared Content-Length)
+            val dest1 = File(tempDir, "trunc_206.apk")
+            val part1 = File(tempDir, "trunc_206.apk.part")
+            part1.writeBytes(payload.copyOf(20 * 1024))
+            val rec1 = BrowserDownloadRecord(
+                id = "rec-206-trunc",
+                fileName = "trunc_206.apk",
+                url = url,
+                localPath = dest1.absolutePath,
+                extension = "apk",
+                status = BrowserDownloadStatus.PAUSED,
+                downloadedBytes = part1.length(),
+                totalBytes = payload.size.toLong(),
+                tempFilePath = part1.absolutePath,
+                etag = "\"resume-integrity-v1\""
+            )
+            BrowserDownloadHistoryStore.upsert(rec1)
+
+            server.truncateAfterBytes = 12 * 1024 // Only 12KB sent when remaining Content-Length is 44KB
+            val failOut1 = BrowserDownloadManager.executeSynchronously(rec1)
+            assertTrue("Truncated 206 resume MUST fail, got $failOut1", failOut1 is ResumableDownloadOutcome.Failed)
+            assertFalse("Incomplete resumed file MUST NOT be promoted to dest", dest1.exists())
+            assertTrue("Partial temp file should be retained for next resume", part1.exists())
+            assertEquals(BrowserDownloadStatus.FAILED, BrowserDownloadHistoryStore.getById("rec-206-trunc")?.status)
+
+            // Case 2: 206 response declares Content-Length shorter than Content-Range/total (stream finishes cleanly at short length)
+            val dest2 = File(tempDir, "short_cl_206.apk")
+            val part2 = File(tempDir, "short_cl_206.apk.part")
+            part2.writeBytes(payload.copyOf(20 * 1024))
+            val rec2 = BrowserDownloadRecord(
+                id = "rec-206-short-cl",
+                fileName = "short_cl_206.apk",
+                url = url,
+                localPath = dest2.absolutePath,
+                extension = "apk",
+                status = BrowserDownloadStatus.PAUSED,
+                downloadedBytes = part2.length(),
+                totalBytes = payload.size.toLong(),
+                tempFilePath = part2.absolutePath,
+                etag = "\"resume-integrity-v1\""
+            )
+            BrowserDownloadHistoryStore.upsert(rec2)
+
+            server.truncateAfterBytes = -1
+            server.short206ContentLengthBytes = 10 * 1024 // Server sends 10KB with Content-Length: 10240 while Content-Range total is 65536
+            val failOut2 = BrowserDownloadManager.executeSynchronously(rec2)
+            assertTrue("Short Content-Length 206 resume MUST fail, got $failOut2", failOut2 is ResumableDownloadOutcome.Failed)
+            assertFalse("Short resumed file MUST NOT be promoted to dest", dest2.exists())
+            assertEquals(BrowserDownloadStatus.FAILED, BrowserDownloadHistoryStore.getById("rec-206-short-cl")?.status)
+
+            // Case 3: Pure validator rejects all 4 mismatch combinations
+            assertNotNull(
+                ResumableHttpDownloader.verifyCompletedIntegrity(
+                    appendMode = true,
+                    resumedFrom = 20_000L,
+                    writtenThisPass = 10_000L,
+                    declaredContentLength = 40_000L,
+                    expectedFinalTotal = 60_000L,
+                    rangeExpectedBytes = 40_000L,
+                    actualFileLen = 30_000L
+                )
+            )
+            assertNotNull(
+                ResumableHttpDownloader.verifyCompletedIntegrity(
+                    appendMode = true,
+                    resumedFrom = 20_000L,
+                    writtenThisPass = 40_000L,
+                    declaredContentLength = 40_000L,
+                    expectedFinalTotal = 60_000L,
+                    rangeExpectedBytes = 40_000L,
+                    actualFileLen = 59_000L // actual disk bytes != resumedFrom + Content-Length
+                )
+            )
+            assertNotNull(
+                ResumableHttpDownloader.verifyCompletedIntegrity(
+                    appendMode = true,
+                    resumedFrom = 20_000L,
+                    writtenThisPass = 30_000L,
+                    declaredContentLength = 30_000L,
+                    expectedFinalTotal = 60_000L,
+                    rangeExpectedBytes = 40_000L,
+                    actualFileLen = 50_000L
+                )
+            )
+            assertEquals(
+                null,
+                ResumableHttpDownloader.verifyCompletedIntegrity(
+                    appendMode = true,
+                    resumedFrom = 20_000L,
+                    writtenThisPass = 40_000L,
+                    declaredContentLength = 40_000L,
+                    expectedFinalTotal = 60_000L,
+                    rangeExpectedBytes = 40_000L,
+                    actualFileLen = 60_000L
+                )
+            )
+
+            // Case 4: Once server recovers, retrying rec1 resumes cleanly to 100% byte-identical completion!
+            server.short206ContentLengthBytes = -1
+            val recoveredRec1 = BrowserDownloadHistoryStore.getById("rec-206-trunc")!!
+            val okOut = BrowserDownloadManager.executeSynchronously(recoveredRec1)
+            assertTrue("Retry after failed 206 resume should complete cleanly, got $okOut", okOut is ResumableDownloadOutcome.Completed)
+            assertEquals(BrowserDownloadStatus.SUCCESS, BrowserDownloadHistoryStore.getById("rec-206-trunc")?.status)
+            assertArrayEquals(payload, dest1.readBytes())
         } finally {
             server.stop()
             tempDir.deleteRecursively()
