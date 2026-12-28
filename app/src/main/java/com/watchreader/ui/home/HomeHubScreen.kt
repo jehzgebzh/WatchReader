@@ -91,7 +91,8 @@ fun HomeHubScreen(
     onOpenCalibration: () -> Unit,
     onOpenDeviceAdapt: () -> Unit,
     onOpenBrowserSettings: () -> Unit,
-    onOpenAppUpdate: () -> Unit
+    onOpenAppUpdate: () -> Unit,
+    onOpenWebViewDownload: () -> Unit
 ) {
     val context = LocalContext.current
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -282,10 +283,10 @@ fun HomeHubScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             CompactActionPill(
-                                text = "引导下载/安装 WebView",
+                                text = "进入 WebView 独立下载页",
                                 accent = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = onOpenCustomLinks
+                                onClick = onOpenWebViewDownload
                             )
                             CompactActionPill(
                                 text = "暂不安装（纯文本模式）",
@@ -535,6 +536,27 @@ fun HomeHubScreen(
                     badgeColor = WatchPalette.AccentGreen,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenDeviceAdapt
+                )
+            }
+            item(key = "tile_webview_download", contentType = "feature_tile") {
+                val wvSubtitle = when {
+                    webViewInstallProgress.stage == WebViewInstallStage.DOWNLOADING ->
+                        "自主下载中 ${webViewInstallProgress.percent}% · 支持断点续传"
+                    webViewInstallProgress.stage == WebViewInstallStage.PAUSED ->
+                        "已暂停 ${webViewInstallProgress.percent}% · 点此继续续传"
+                    webViewStatus is WebViewHealthStatus.Available -> {
+                        val v = (webViewStatus as WebViewHealthStatus.Available).majorVersion
+                        if (v > 0) "系统 WebView v$v 已就绪 · 独立管理" else "系统 WebView 已就绪 · 独立管理"
+                    }
+                    else -> "后台自主下载校验 · 坏包自动删源重下"
+                }
+                IosFeatureTile(
+                    badge = "网",
+                    title = "WebView 独立下载",
+                    subtitle = wvSubtitle,
+                    badgeColor = if (webViewStatus.isReady) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenWebViewDownload
                 )
             }
             item(key = "tile_browser_settings", contentType = "feature_tile") {

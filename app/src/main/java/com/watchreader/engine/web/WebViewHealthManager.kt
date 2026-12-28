@@ -2,6 +2,7 @@ package com.watchreader.engine.web
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -24,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed class WebViewHealthStatus {
     data object Unknown : WebViewHealthStatus()
@@ -67,6 +70,13 @@ enum class WebViewInstallStage {
     DECLINED
 }
 
+enum class LocalWebViewApkDecision {
+    USE_EXISTING_VALID,
+    DELETE_AND_REDOWNLOAD,
+    RESUME_PARTIAL,
+    FRESH_DOWNLOAD
+}
+
 data class WebViewInstallProgress(
     val stage: WebViewInstallStage = WebViewInstallStage.IDLE,
     val percent: Int = 0,
@@ -76,7 +86,13 @@ data class WebViewInstallProgress(
     val errorReason: String? = null,
     val hasCachedApk: Boolean = false,
     val hasPartialDownload: Boolean = false,
-    val exportedApkPath: String? = null
+    val exportedApkPath: String? = null,
+    // v2.5.0 autonomous service & self-healing state
+    val serviceRunning: Boolean = false,
+    val autoHealAttempt: Int = 0,
+    val lastActionLog: String = "",
+    val cachedApkInfo: String = "",
+    val activeSourceUrl: String = ""
 )
 
 data class SystemInstallEntryResult(
@@ -84,19 +100,31 @@ data class SystemInstallEntryResult(
     val message: String
 )
 
+internal data class AutonomousHealTestResult(
+    val success: Boolean,
+    val usedExistingValid: Boolean,
+    val deletedCorruptSource: Boolean,
+    val finalFile: File?,
+    val chosenUrl: String,
+    val actionLog: List<String>,
+    val errorReason: String? = null
+)
+
 /**
- * Centralized WebView health detection, guided installation (System Store / Settings -> In-App
- * resumable APK download & Huawei-resilient multi-tier install), pause/resume checkpoint recovery,
- * cached-APK retry, manual file export, and safe plain-text fallback signaling.
+ * Centralized WebView health detection, autonomous self-healing download service controller,
+ * HTTP Range pause/resume checkpoint recovery, Huawei-resilient multi-tier installer,
+ * manual APK export, and safe plain-text fallback signaling.
  */
 object WebViewHealthManager {
 
     const val MIN_RECOMMENDED_MAJOR_VERSION = 80
+    const val MAX_AUTO_HEAL_ATTEMPTS = 2
     private const val WEBVIEW_INSTALLER_DIR = "apk_installer"
     private const val LEGACY_CACHE_DIR = "webview_installer"
     private const val WEBVIEW_APK_NAME = "SystemWebView.apk"
     private const val WEBVIEW_PART_NAME = "$WEBVIEW_APK_NAME.part"
     private const val WEBVIEW_META_NAME = "$WEBVIEW_APK_NAME.meta.json"
+    private const val WEBVIEW_VERIFIED_NAME = "$WEBVIEW_APK_NAME.verified"
     private const val MIN_VALID_APK_BYTES = 512L * 1024L // 512 KB sanity floor
     private const val MIN_FREE_SPACE_BYTES = 120L * 1024L * 1024L // 120 MB free floor
 
@@ -124,6 +152,15 @@ object WebViewHealthManager {
     @Volatile
     private var lastInstallLaunchMs: Long = 0L
 
+    @Volatile
+    private var lastOverrideMirrorUrl: String? = null
+
+    @Volatile
+    private var lastDownloadedSourceUrl: String = ""
+
+    private val autoHealCounter = AtomicInteger(0)
+    private val failedInstallSourceUrls = CopyOnWriteArraySet<String>()
+
     fun parseMajorVersion(versionName: String?): Int {
         val raw = versionName?.trim().orEmpty()
         if (raw.isEmpty()) return 0
@@ -147,6 +184,44 @@ object WebViewHealthManager {
             major < minMajor -> WebViewHealthStatus.Outdated(pkg, ver, major, minMajor)
             else -> WebViewHealthStatus.Available(pkg, ver, major)
         }
+    }
+
+    /**
+     * Pure decision engine for autonomous WebView self-healing:
+     * - Local APK exists and passes validation -> USE_EXISTING_VALID (install directly).
+     * - Local APK exists but is corrupt/unusable -> DELETE_AND_REDOWNLOAD.
+     * - Partial `.part` exists -> RESUME_PARTIAL (HTTP Range 206).
+     * - Otherwise -> FRESH_DOWNLOAD.
+     */
+    fun evaluateLocalApkAndDecide(
+        finalApk: File,
+        partFile: File,
+        isApkValid: (File) -> Boolean
+    ): LocalWebViewApkDecision {
+        if (finalApk.exists()) {
+            return if (isApkValid(finalApk)) {
+                LocalWebViewApkDecision.USE_EXISTING_VALID
+            } else {
+                LocalWebViewApkDecision.DELETE_AND_REDOWNLOAD
+            }
+        }
+        if (partFile.exists() && partFile.length() > 0L) {
+            return LocalWebViewApkDecision.RESUME_PARTIAL
+        }
+        return LocalWebViewApkDecision.FRESH_DOWNLOAD
+    }
+
+    /**
+     * Pure rule deciding whether a PackageInstaller failure indicates an unusable/corrupt APK
+     * that should trigger automatic source-file deletion + redownload-and-install.
+     * User cancellation (ABORTED), low storage (STORAGE), and ROM popup blocks (BLOCKED) never
+     * blindly wipe and loop.
+     */
+    fun shouldAutoHealOnInstallFailure(status: Int, currentAttempt: Int): Boolean {
+        if (currentAttempt >= MAX_AUTO_HEAL_ATTEMPTS) return false
+        return status == PackageInstaller.STATUS_FAILURE_INVALID ||
+            status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ||
+            status == PackageInstaller.STATUS_FAILURE_CONFLICT
     }
 
     fun resolveDownloadAssetForAbis(supportedAbis: Array<String>): Pair<String, String> {
@@ -187,6 +262,7 @@ object WebViewHealthManager {
     private fun resolveInstallerApkFile(context: Context): File = File(resolveInstallerDir(context), WEBVIEW_APK_NAME)
     private fun resolvePartFile(context: Context): File = File(resolveInstallerDir(context), WEBVIEW_PART_NAME)
     private fun resolveMetaFile(context: Context): File = File(resolveInstallerDir(context), WEBVIEW_META_NAME)
+    private fun resolveVerifiedFile(context: Context): File = File(resolveInstallerDir(context), WEBVIEW_VERIFIED_NAME)
 
     internal fun readCheckpoint(metaFile: File, partFile: File): ResumableCheckpoint? {
         if (!partFile.exists() || partFile.length() <= 0L) return null
@@ -209,17 +285,54 @@ object WebViewHealthManager {
     private fun clearPartialFiles(context: Context) {
         runCatching { resolvePartFile(context).delete() }
         runCatching { resolveMetaFile(context).delete() }
+        runCatching { resolveVerifiedFile(context).delete() }
+    }
+
+    /**
+     * Deletes all local downloaded WebView source files (complete APK + partial temp + checkpoint).
+     */
+    fun deleteLocalSourceFiles(context: Context) {
+        val appCtx = context.applicationContext
+        pendingInstallApk = null
+        runCatching { resolveInstallerApkFile(appCtx).delete() }
+        clearPartialFiles(appCtx)
+        runCatching { File(appCtx.cacheDir, LEGACY_CACHE_DIR).deleteRecursively() }
+        _installProgressFlow.value = _installProgressFlow.value.copy(
+            hasCachedApk = false,
+            hasPartialDownload = false,
+            cachedApkInfo = "",
+            downloadedBytes = 0L,
+            percent = 0
+        )
     }
 
     fun getCachedApkIfValid(context: Context): File? {
-        val mem = pendingInstallApk
-        if (mem != null && mem.exists() && mem.length() >= MIN_VALID_APK_BYTES) return mem
-        val persisted = resolveInstallerApkFile(context)
-        if (persisted.exists() && persisted.length() >= MIN_VALID_APK_BYTES) {
-            pendingInstallApk = persisted
-            return persisted
+        val appCtx = context.applicationContext
+        val candidate = resolveInstallerApkFile(appCtx)
+        if (!candidate.exists() || candidate.length() < MIN_VALID_APK_BYTES) {
+            pendingInstallApk = null
+            return null
         }
-        return null
+        val check = ApkInstallerHelper.inspectApkCompatibility(appCtx, candidate, MIN_VALID_APK_BYTES)
+        return if (check.valid) {
+            pendingInstallApk = candidate
+            candidate
+        } else {
+            null
+        }
+    }
+
+    private fun describeCachedApk(context: Context): Pair<Boolean, String> {
+        val appCtx = context.applicationContext
+        val file = resolveInstallerApkFile(appCtx)
+        if (!file.exists()) return false to ""
+        val check = ApkInstallerHelper.inspectApkCompatibility(appCtx, file, MIN_VALID_APK_BYTES)
+        return if (check.valid) {
+            val verPart = if (check.versionName.isNotBlank()) " v${check.versionName}" else ""
+            true to "${check.packageName}$verPart · ${formatMb(file.length())} · 校验可用"
+        } else {
+            false to "本地安装包不可用（${check.errorReason ?: "文件损坏"}），启动服务将自动删源重下"
+        }
     }
 
     fun inspect(context: Context): WebViewHealthStatus {
@@ -268,7 +381,7 @@ object WebViewHealthManager {
         }
 
         _statusFlow.value = evaluated
-        val hasCached = getCachedApkIfValid(context) != null
+        val (hasValidCached, cachedInfo) = describeCachedApk(context)
         val restoredCheckpoint = if (activeDownloadJob?.isActive != true) {
             readCheckpoint(resolveMetaFile(context), resolvePartFile(context))
         } else null
@@ -283,15 +396,24 @@ object WebViewHealthManager {
                 cur.stage == WebViewInstallStage.PAUSED
             ) {
                 cleanupCachedApk(context)
+                autoHealCounter.set(0)
+                failedInstallSourceUrls.clear()
                 _installProgressFlow.value = WebViewInstallProgress(
                     stage = WebViewInstallStage.INSTALLED,
                     percent = 100,
-                    message = "WebView 已就绪，页面已自动恢复",
+                    message = "WebView 已就绪，组件已自动恢复",
+                    lastActionLog = "系统 WebView 校验通过并生效",
                     hasCachedApk = false,
                     hasPartialDownload = false
                 )
+            } else if (cur.hasCachedApk != hasValidCached || cur.cachedApkInfo != cachedInfo) {
+                _installProgressFlow.value = cur.copy(
+                    hasCachedApk = hasValidCached,
+                    cachedApkInfo = cachedInfo,
+                    hasPartialDownload = hasPartial
+                )
             }
-        } else if (cur.stage == WebViewInstallStage.IDLE && hasPartial && !hasCached) {
+        } else if (cur.stage == WebViewInstallStage.IDLE && hasPartial && !hasValidCached && restoredCheckpoint != null) {
             val pct = if (restoredCheckpoint.totalBytes > 0L) {
                 ((restoredCheckpoint.downloadedBytes * 100L) / restoredCheckpoint.totalBytes).toInt().coerceIn(0, 100)
             } else 0
@@ -307,46 +429,92 @@ object WebViewHealthManager {
                 totalBytes = restoredCheckpoint.totalBytes,
                 message = progressText,
                 hasCachedApk = false,
-                hasPartialDownload = true
+                hasPartialDownload = true,
+                cachedApkInfo = cachedInfo
             )
-        } else if (cur.hasCachedApk != hasCached || cur.hasPartialDownload != hasPartial) {
+        } else if (cur.hasCachedApk != hasValidCached || cur.hasPartialDownload != hasPartial || cur.cachedApkInfo != cachedInfo) {
             _installProgressFlow.value = cur.copy(
-                hasCachedApk = hasCached,
-                hasPartialDownload = hasPartial
+                hasCachedApk = hasValidCached,
+                hasPartialDownload = hasPartial,
+                cachedApkInfo = cachedInfo
             )
         }
         return evaluated
     }
 
+    /**
+     * Called by [ApkInstallerHelper] when PackageInstaller.Session finishes asynchronously.
+     * If installation fails because the downloaded APK is invalid/incompatible/conflicting,
+     * automatically deletes the unusable source file and triggers autonomous redownload & reinstall!
+     */
     fun onSessionInstallCallback(context: Context, event: ApkInstallerHelper.ApkInstallCallbackEvent) {
-        val hasCached = getCachedApkIfValid(context) != null
+        val appCtx = context.applicationContext
         if (event.isSuccess) {
-            val status = inspect(context)
+            val status = inspect(appCtx)
+            autoHealCounter.set(0)
+            failedInstallSourceUrls.clear()
             if (status.isReady) {
-                cleanupCachedApk(context)
+                cleanupCachedApk(appCtx)
                 _installProgressFlow.value = WebViewInstallProgress(
                     stage = WebViewInstallStage.INSTALLED,
                     percent = 100,
-                    message = "WebView 安装成功，页面已自动恢复",
+                    message = "WebView 安装成功，组件已自动恢复",
+                    lastActionLog = "应用内流式安装成功",
                     hasCachedApk = false,
                     hasPartialDownload = false
                 )
             } else {
+                val (hasValid, info) = describeCachedApk(appCtx)
                 _installProgressFlow.value = WebViewInstallProgress(
                     stage = WebViewInstallStage.SYSTEM_STORE_OPENED,
                     percent = 100,
                     message = "安装包（${event.packageName.ifBlank { "SystemWebView" }}）已安装完成；若仍未生效请点「重新检测」或前往系统 WebView 设置切换",
-                    hasCachedApk = hasCached
+                    lastActionLog = "APK 已安装，等待系统切换启用",
+                    hasCachedApk = hasValid,
+                    cachedApkInfo = info
                 )
             }
-        } else {
-            _installProgressFlow.value = _installProgressFlow.value.copy(
-                stage = WebViewInstallStage.FAILED,
-                message = "应用内流式安装未成功（安装包已缓存，无需重新下载）",
-                errorReason = event.readableMessage,
-                hasCachedApk = hasCached
-            )
+            return
         }
+
+        // Autonomous self-healing: if the downloaded APK itself proved unusable/corrupt/incompatible,
+        // automatically delete the bad source file and re-download + reinstall!
+        val currentAttempt = autoHealCounter.get()
+        if (shouldAutoHealOnInstallFailure(event.status, currentAttempt)) {
+            val nextAttempt = autoHealCounter.incrementAndGet()
+            if (lastDownloadedSourceUrl.isNotBlank()) {
+                failedInstallSourceUrls.add(lastDownloadedSourceUrl)
+            }
+            deleteLocalSourceFiles(appCtx)
+            val healLog = "安装包不可用（${event.readableMessage}）→ 已自动删除损坏源文件，开始第 $nextAttempt/$MAX_AUTO_HEAL_ATTEMPTS 次重新下载安装"
+            _installProgressFlow.value = _installProgressFlow.value.copy(
+                stage = WebViewInstallStage.DOWNLOADING,
+                percent = 0,
+                message = healLog,
+                errorReason = null,
+                autoHealAttempt = nextAttempt,
+                lastActionLog = healLog,
+                hasCachedApk = false,
+                hasPartialDownload = false
+            )
+            WebViewDownloadService.startAutonomous(
+                context = appCtx,
+                overrideDownloadUrl = lastOverrideMirrorUrl,
+                forceRedownload = true
+            )
+            return
+        }
+
+        val (hasValid, info) = describeCachedApk(appCtx)
+        _installProgressFlow.value = _installProgressFlow.value.copy(
+            stage = WebViewInstallStage.FAILED,
+            message = "应用内流式安装未成功（可切换安装通道或删源重下）",
+            errorReason = event.readableMessage,
+            lastActionLog = "安装失败：${event.readableMessage}",
+            hasCachedApk = hasValid,
+            cachedApkInfo = info,
+            serviceRunning = false
+        )
     }
 
     fun onResumeCheckAndRecover(context: Context): WebViewHealthStatus {
@@ -373,7 +541,7 @@ object WebViewHealthManager {
             _installProgressFlow.value = cur.copy(
                 stage = WebViewInstallStage.FAILED,
                 message = "尚未检测到 WebView 生效（安装包已保留，免重下）",
-                errorReason = "若未弹出系统安装框或华为手表拦截了本次通道，请点击下方「改用系统安装器安装」或「导出 APK 手动安装」",
+                errorReason = "若未弹出系统安装框或华为手表拦截了本次通道，请点击「改用系统安装器安装」或「导出 APK 手动安装」；若包不可用可点「删源重下」",
                 hasCachedApk = apk != null
             )
         }
@@ -384,7 +552,7 @@ object WebViewHealthManager {
         pauseDownload()
         _installProgressFlow.value = _installProgressFlow.value.copy(
             stage = WebViewInstallStage.DECLINED,
-            message = "已切换为纯文本展示与复制模式（可随时继续下载或安装 WebView）"
+            message = "已切换为纯文本展示与复制模式（可随时进入 WebView 独立页下载安装）"
         )
     }
 
@@ -395,23 +563,18 @@ object WebViewHealthManager {
         )
     }
 
-    /**
-     * Pauses an active WebView download immediately while keeping `.part` and checkpoint metadata.
-     */
     fun pauseDownload(): Boolean {
         val handle = activeControlHandle ?: return false
         handle.requestPause()
         return true
     }
 
-    /**
-     * Cancels an active or paused WebView download and deletes its temporary `.part` and metadata.
-     */
     fun cancelDownload(context: Context? = null) {
         activeControlHandle?.requestCancel()
         activeControlHandle = null
         activeDownloadJob?.cancel()
         activeDownloadJob = null
+        autoHealCounter.set(0)
         if (context != null) {
             clearPartialFiles(context.applicationContext)
         }
@@ -422,7 +585,8 @@ object WebViewHealthManager {
             totalBytes = -1L,
             message = "已取消下载并清理临时文件",
             errorReason = null,
-            hasPartialDownload = false
+            hasPartialDownload = false,
+            serviceRunning = false
         )
     }
 
@@ -470,7 +634,46 @@ object WebViewHealthManager {
                 }
             }
         }
-        return SystemInstallEntryResult(false, "当前手表无系统应用商店入口，将改用应用内下载安装")
+        return SystemInstallEntryResult(false, "当前手表无系统应用商店入口，将改用自主服务下载安装")
+    }
+
+    /**
+     * Entry invoked by [WebViewDownloadService] to run the autonomous check -> reuse-if-valid /
+     * delete-if-corrupt -> download -> verify -> install workflow in the background.
+     */
+    internal fun runAutonomousFromService(
+        context: Context,
+        overrideDownloadUrl: String? = null,
+        forceRedownload: Boolean = false,
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO,
+        onFinished: () -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext
+        lastOverrideMirrorUrl = overrideDownloadUrl?.trim()?.ifBlank { null }
+        if (activeDownloadJob?.isActive == true) {
+            return
+        }
+        activeDownloadJob = downloadScope.launch {
+            _installProgressFlow.value = _installProgressFlow.value.copy(serviceRunning = true)
+            try {
+                if (forceRedownload) {
+                    deleteLocalSourceFiles(appCtx)
+                    _installProgressFlow.value = _installProgressFlow.value.copy(
+                        lastActionLog = "已删除旧源文件，准备重新下载并安装",
+                        serviceRunning = true
+                    )
+                }
+                downloadAndInstallWebView(
+                    context = appCtx,
+                    overrideDownloadUrl = overrideDownloadUrl,
+                    strategy = strategy,
+                    skipReuseCheck = forceRedownload
+                )
+            } finally {
+                _installProgressFlow.value = _installProgressFlow.value.copy(serviceRunning = false)
+                onFinished()
+            }
+        }
     }
 
     fun startDownloadAndInstall(
@@ -478,11 +681,27 @@ object WebViewHealthManager {
         overrideDownloadUrl: String? = null,
         strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
     ) {
-        val appCtx = context.applicationContext
-        if (activeDownloadJob?.isActive == true) return
-        activeDownloadJob = downloadScope.launch {
-            downloadAndInstallWebView(appCtx, overrideDownloadUrl, strategy)
-        }
+        autoHealCounter.set(0)
+        failedInstallSourceUrls.clear()
+        WebViewDownloadService.startAutonomous(
+            context = context,
+            overrideDownloadUrl = overrideDownloadUrl,
+            forceRedownload = false
+        )
+    }
+
+    fun forceDeleteAndRedownload(
+        context: Context,
+        overrideDownloadUrl: String? = null
+    ) {
+        autoHealCounter.set(0)
+        failedInstallSourceUrls.clear()
+        cancelDownload(context)
+        WebViewDownloadService.startAutonomous(
+            context = context,
+            overrideDownloadUrl = overrideDownloadUrl,
+            forceRedownload = true
+        )
     }
 
     fun retryInstallCachedApk(
@@ -490,32 +709,40 @@ object WebViewHealthManager {
         strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
     ): Boolean {
         val appCtx = context.applicationContext
-        val apk = getCachedApkIfValid(appCtx) ?: return false
-        val check = ApkInstallerHelper.inspectApkCompatibility(appCtx, apk, MIN_VALID_APK_BYTES)
+        val rawFile = resolveInstallerApkFile(appCtx)
+        if (!rawFile.exists()) return false
+        val check = ApkInstallerHelper.inspectApkCompatibility(appCtx, rawFile, MIN_VALID_APK_BYTES)
         if (!check.valid) {
-            apk.delete()
-            pendingInstallApk = null
+            // Corrupt/unusable local APK -> automatically delete & trigger redownload-and-install!
+            deleteLocalSourceFiles(appCtx)
             _installProgressFlow.value = WebViewInstallProgress(
-                stage = WebViewInstallStage.FAILED,
-                message = "本地缓存安装包无效，请重新下载",
-                errorReason = check.errorReason,
+                stage = WebViewInstallStage.DOWNLOADING,
+                percent = 0,
+                message = "检测到本地安装包不可用（${check.errorReason ?: "包体损坏"}），已自动删除源文件并重新下载安装",
+                lastActionLog = "本地包校验失败，自动删源重下",
                 hasCachedApk = false
             )
-            return false
+            WebViewDownloadService.startAutonomous(
+                context = appCtx,
+                overrideDownloadUrl = lastOverrideMirrorUrl,
+                forceRedownload = true
+            )
+            return true
         }
-        ensurePermissionAndLaunchInstall(appCtx, apk, strategy)
+        ensurePermissionAndLaunchInstall(appCtx, rawFile, strategy)
         return true
     }
 
     fun exportCachedApkForManualInstall(context: Context): Result<File> {
         val appCtx = context.applicationContext
         val apk = getCachedApkIfValid(appCtx)
-            ?: return Result.failure(IllegalStateException("尚未下载 WebView 安装包，请先点击应用内下载"))
+            ?: return Result.failure(IllegalStateException("尚未下载可用的 WebView 安装包，请先启动自主下载"))
         val res = ApkInstallerHelper.exportApkForManualInstall(appCtx, apk, WEBVIEW_APK_NAME)
         res.onSuccess { exported ->
             _installProgressFlow.value = _installProgressFlow.value.copy(
                 exportedApkPath = exported.absolutePath,
                 message = "已导出安装包到：${exported.absolutePath}，可在手表「文件管理」点击安装",
+                lastActionLog = "已导出 APK 供文件管理手动安装",
                 errorReason = null,
                 hasCachedApk = true
             )
@@ -530,32 +757,63 @@ object WebViewHealthManager {
     suspend fun downloadAndInstallWebView(
         context: Context,
         overrideDownloadUrl: String? = null,
-        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO,
+        skipReuseCheck: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         activeDownloadJob = coroutineContext[Job]
+        lastOverrideMirrorUrl = overrideDownloadUrl?.trim()?.ifBlank { null }
+
         val (abiLabel, defaultUrl) = resolveDownloadAssetForAbis(Build.SUPPORTED_ABIS)
-        val candidateUrls = buildList {
+        val allCandidates = buildList {
             resolveCustomMirrorUrl(overrideDownloadUrl, Build.SUPPORTED_ABIS)?.let { add(it) }
             add(defaultUrl)
             resolveFallbackDownloadUrl(abiLabel)?.let { add(it) }
         }.distinct()
+        // Prioritize URLs that haven't already produced an incompatible APK in this heal cycle
+        val candidateUrls = (allCandidates.filter { it !in failedInstallSourceUrls } + allCandidates).distinct()
 
         val dir = resolveInstallerDir(appCtx)
         val partFile = resolvePartFile(appCtx)
         val metaFile = resolveMetaFile(appCtx)
         val finalApk = resolveInstallerApkFile(appCtx)
 
-        // Reuse already completed & verified APK immediately unless custom URL explicitly given
-        if (overrideDownloadUrl.isNullOrBlank() &&
-            finalApk.exists() &&
-            ApkInstallerHelper.inspectApkCompatibility(appCtx, finalApk, MIN_VALID_APK_BYTES).valid
-        ) {
-            pendingInstallApk = finalApk
-            withContext(Dispatchers.Main) {
-                ensurePermissionAndLaunchInstall(appCtx, finalApk, strategy)
+        // Autonomous self-check on existing local file:
+        // - If already downloaded & valid -> install directly without re-downloading!
+        // - If already downloaded & UNUSABLE -> delete bad source file and re-download!
+        if (!skipReuseCheck) {
+            val decision = evaluateLocalApkAndDecide(finalApk, partFile) { file ->
+                ApkInstallerHelper.inspectApkCompatibility(appCtx, file, MIN_VALID_APK_BYTES).valid
             }
-            return@withContext
+            when (decision) {
+                LocalWebViewApkDecision.USE_EXISTING_VALID -> {
+                    val (_, info) = describeCachedApk(appCtx)
+                    pendingInstallApk = finalApk
+                    _installProgressFlow.value = _installProgressFlow.value.copy(
+                        message = "已检测到本地可用的 WebView 安装包，直接进入安装（免重下）",
+                        lastActionLog = "本地已有可用包，直接复用安装",
+                        hasCachedApk = true,
+                        cachedApkInfo = info,
+                        errorReason = null
+                    )
+                    withContext(Dispatchers.Main) {
+                        ensurePermissionAndLaunchInstall(appCtx, finalApk, strategy)
+                    }
+                    return@withContext
+                }
+                LocalWebViewApkDecision.DELETE_AND_REDOWNLOAD -> {
+                    deleteLocalSourceFiles(appCtx)
+                    _installProgressFlow.value = _installProgressFlow.value.copy(
+                        message = "检测到本地已下载安装包不可用，已自动删除损坏源文件并重新下载安装...",
+                        lastActionLog = "本地源文件损坏/不兼容 → 已自动删除并重下",
+                        hasCachedApk = false,
+                        hasPartialDownload = false,
+                        errorReason = null
+                    )
+                }
+                LocalWebViewApkDecision.RESUME_PARTIAL,
+                LocalWebViewApkDecision.FRESH_DOWNLOAD -> Unit
+            }
         }
 
         val existingPartialLen = if (partFile.exists()) partFile.length() else 0L
@@ -564,7 +822,7 @@ object WebViewHealthManager {
                 stage = WebViewInstallStage.FAILED,
                 message = "手表剩余存储不足（需至少 120MB）",
                 errorReason = "当前可用空间约 ${formatMb(dir.usableSpace)}，请先在「存储管理」清理缓存后重试",
-                hasCachedApk = finalApk.exists(),
+                hasCachedApk = false,
                 hasPartialDownload = false
             )
             return@withContext
@@ -574,7 +832,7 @@ object WebViewHealthManager {
         val control = DownloadControlHandle()
         activeControlHandle = control
 
-        _installProgressFlow.value = WebViewInstallProgress(
+        _installProgressFlow.value = _installProgressFlow.value.copy(
             stage = WebViewInstallStage.DOWNLOADING,
             percent = if (savedMeta != null && savedMeta.totalBytes > 0L) {
                 ((savedMeta.downloadedBytes * 100L) / savedMeta.totalBytes).toInt().coerceIn(0, 100)
@@ -582,19 +840,21 @@ object WebViewHealthManager {
             downloadedBytes = existingPartialLen,
             totalBytes = savedMeta?.totalBytes ?: -1L,
             message = if (existingPartialLen > 0L) {
-                "正在断点续传 SystemWebView ($abiLabel)..."
+                "自主服务正在断点续传 SystemWebView ($abiLabel)..."
             } else {
-                "正在连接开源 SystemWebView ($abiLabel)..."
+                "自主服务正在下载开源 SystemWebView ($abiLabel)..."
             },
+            errorReason = null,
+            serviceRunning = true,
             hasPartialDownload = existingPartialLen > 0L
         )
 
         try {
             var completedFile: File? = null
+            var completedFromUrl = ""
             var lastFailureMsg: String? = null
 
             for ((idx, targetUrl) in candidateUrls.withIndex()) {
-                // If switching to a different mirror URL than what the .part came from, clear mismatched .part
                 val checkpointForUrl = if (savedMeta != null && savedMeta.url == targetUrl) {
                     savedMeta
                 } else {
@@ -605,14 +865,18 @@ object WebViewHealthManager {
                 }
 
                 if (idx > 0) {
-                    _installProgressFlow.value = WebViewInstallProgress(
+                    _installProgressFlow.value = _installProgressFlow.value.copy(
                         stage = WebViewInstallStage.DOWNLOADING,
                         percent = 0,
-                        message = "当前源不兼容或不可用，自动切换备用下载源 ($abiLabel)..."
+                        activeSourceUrl = targetUrl,
+                        message = "上一个源不可用，自主服务已自动删源并切换备用源 ($abiLabel)...",
+                        lastActionLog = "自动切换备用下载源（第 ${idx + 1}/${candidateUrls.size} 源）"
                     )
+                } else {
+                    _installProgressFlow.value = _installProgressFlow.value.copy(activeSourceUrl = targetUrl)
                 }
 
-                val stagedOutput = File(dir, "$WEBVIEW_APK_NAME.verified")
+                val stagedOutput = resolveVerifiedFile(appCtx)
                 if (stagedOutput.exists()) stagedOutput.delete()
 
                 val outcome = ResumableHttpDownloader.download(
@@ -620,7 +884,7 @@ object WebViewHealthManager {
                     destFile = stagedOutput,
                     tempFile = partFile,
                     checkpoint = checkpointForUrl,
-                    headers = mapOf("User-Agent" to "WatchReader/2.4 (Android ${Build.VERSION.RELEASE}; $abiLabel)"),
+                    headers = mapOf("User-Agent" to "WatchReader/2.5 (Android ${Build.VERSION.RELEASE}; $abiLabel)"),
                     control = control,
                     onProgress = { progress ->
                         writeCheckpoint(
@@ -636,19 +900,21 @@ object WebViewHealthManager {
                         val prefix = when {
                             progress.fellBackToRestart -> "不支持续传，从头下载："
                             progress.resumedFromBytes > 0L -> "断点续传 WebView："
-                            else -> "正在下载 WebView："
+                            else -> "自主下载 WebView："
                         }
                         val progressText = if (progress.totalBytes > 0L) {
                             "$prefix${progress.percent}% (${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)})"
                         } else {
                             "${prefix}已下载 ${formatMb(progress.downloadedBytes)}"
                         }
-                        _installProgressFlow.value = WebViewInstallProgress(
+                        _installProgressFlow.value = _installProgressFlow.value.copy(
                             stage = WebViewInstallStage.DOWNLOADING,
                             percent = progress.percent,
                             downloadedBytes = progress.downloadedBytes,
                             totalBytes = progress.totalBytes,
                             message = progressText,
+                            activeSourceUrl = targetUrl,
+                            serviceRunning = true,
                             hasPartialDownload = true
                         )
                     }
@@ -674,26 +940,30 @@ object WebViewHealthManager {
                         } else {
                             "已暂停下载：已保存 ${formatMb(outcome.downloadedBytes)}，临时文件已保留"
                         }
-                        _installProgressFlow.value = WebViewInstallProgress(
+                        _installProgressFlow.value = _installProgressFlow.value.copy(
                             stage = WebViewInstallStage.PAUSED,
                             percent = pct,
                             downloadedBytes = outcome.downloadedBytes,
                             totalBytes = outcome.totalBytes,
                             message = pausedMsg,
+                            lastActionLog = "手动暂停，已保留断点临时文件",
                             hasCachedApk = finalApk.exists(),
-                            hasPartialDownload = outcome.tempFile.exists() && outcome.tempFile.length() > 0L
+                            hasPartialDownload = outcome.tempFile.exists() && outcome.tempFile.length() > 0L,
+                            serviceRunning = false
                         )
                         return@withContext
                     }
 
                     ResumableDownloadOutcome.Cancelled -> {
                         clearPartialFiles(appCtx)
-                        _installProgressFlow.value = WebViewInstallProgress(
+                        _installProgressFlow.value = _installProgressFlow.value.copy(
                             stage = WebViewInstallStage.IDLE,
                             percent = 0,
                             message = "已取消下载并清理临时文件",
+                            lastActionLog = "用户取消下载",
                             hasCachedApk = finalApk.exists(),
-                            hasPartialDownload = false
+                            hasPartialDownload = false,
+                            serviceRunning = false
                         )
                         return@withContext
                     }
@@ -713,27 +983,28 @@ object WebViewHealthManager {
                             )
                         }
                         lastFailureMsg = outcome.errorMessage
-                        // If we already have partial progress from this URL, stop here so user can resume from breakpoint
                         if (keptPartial) {
                             val pct = if (outcome.totalBytes > 0L) {
                                 ((outcome.downloadedBytes * 100L) / outcome.totalBytes).toInt().coerceIn(0, 100)
                             } else 0
-                            _installProgressFlow.value = WebViewInstallProgress(
+                            _installProgressFlow.value = _installProgressFlow.value.copy(
                                 stage = WebViewInstallStage.FAILED,
                                 percent = pct,
                                 downloadedBytes = outcome.downloadedBytes,
                                 totalBytes = outcome.totalBytes,
                                 message = "下载中断（已保留 ${formatMb(outcome.downloadedBytes)}，点击继续可断点续传）",
                                 errorReason = outcome.errorMessage,
+                                lastActionLog = "下载中断：${outcome.errorMessage}",
                                 hasCachedApk = finalApk.exists(),
-                                hasPartialDownload = true
+                                hasPartialDownload = true,
+                                serviceRunning = false
                             )
                             return@withContext
                         }
                     }
 
                     is ResumableDownloadOutcome.Completed -> {
-                        _installProgressFlow.value = WebViewInstallProgress(
+                        _installProgressFlow.value = _installProgressFlow.value.copy(
                             stage = WebViewInstallStage.VERIFYING,
                             percent = 100,
                             downloadedBytes = outcome.totalBytes,
@@ -746,24 +1017,31 @@ object WebViewHealthManager {
                             MIN_VALID_APK_BYTES
                         )
                         if (!compat.valid) {
+                            // Downloaded package is unusable -> DELETE source file and continue to next source!
                             outcome.destFile.delete()
                             clearPartialFiles(appCtx)
+                            failedInstallSourceUrls.add(targetUrl)
                             lastFailureMsg = compat.errorReason ?: "下载的安装包校验未通过"
+                            _installProgressFlow.value = _installProgressFlow.value.copy(
+                                lastActionLog = "下载包校验不可用（$lastFailureMsg）→ 已自动删除源文件"
+                            )
                             continue
                         }
                         completedFile = outcome.destFile
+                        completedFromUrl = targetUrl
                         break
                     }
                 }
             }
 
             if (completedFile == null) {
-                _installProgressFlow.value = WebViewInstallProgress(
+                _installProgressFlow.value = _installProgressFlow.value.copy(
                     stage = WebViewInstallStage.FAILED,
-                    message = "WebView 下载失败，已保持纯文本与复制模式可用",
-                    errorReason = lastFailureMsg ?: "所有 WebView 下载源均失败",
-                    hasCachedApk = finalApk.exists(),
-                    hasPartialDownload = partFile.exists() && partFile.length() > 0L
+                    message = "WebView 下载或校验失败（已清理损坏源文件）",
+                    errorReason = lastFailureMsg ?: "所有 WebView 下载源均不可用",
+                    hasCachedApk = false,
+                    hasPartialDownload = partFile.exists() && partFile.length() > 0L,
+                    serviceRunning = false
                 )
                 return@withContext
             }
@@ -775,24 +1053,138 @@ object WebViewHealthManager {
             }
             clearPartialFiles(appCtx)
             pendingInstallApk = finalApk
+            lastDownloadedSourceUrl = completedFromUrl
+            val (_, info) = describeCachedApk(appCtx)
+            _installProgressFlow.value = _installProgressFlow.value.copy(
+                hasCachedApk = true,
+                hasPartialDownload = false,
+                cachedApkInfo = info,
+                lastActionLog = "安装包校验可用，自动拉起安装"
+            )
 
             withContext(Dispatchers.Main) {
                 ensurePermissionAndLaunchInstall(appCtx, finalApk, strategy)
             }
         } catch (ce: CancellationException) {
-            // Preserve partial file if paused/background cancelled unexpectedly
             val kept = partFile.exists() && partFile.length() > 0L
-            _installProgressFlow.value = WebViewInstallProgress(
+            _installProgressFlow.value = _installProgressFlow.value.copy(
                 stage = if (kept) WebViewInstallStage.PAUSED else WebViewInstallStage.IDLE,
                 downloadedBytes = if (kept) partFile.length() else 0L,
                 message = if (kept) "下载已暂停并保留进度，点击可继续续传" else "已取消下载",
                 hasCachedApk = finalApk.exists(),
-                hasPartialDownload = kept
+                hasPartialDownload = kept,
+                serviceRunning = false
             )
         } finally {
             activeControlHandle = null
             activeDownloadJob = null
         }
+    }
+
+    /**
+     * Pure-JVM testable replica of the autonomous check -> reuse-if-valid / delete-corrupt ->
+     * multi-source download & validate loop so unit tests can prove every self-healing path
+     * against live local HTTP servers without Android Context.
+     */
+    internal fun runAutonomousHealDownloadForTest(
+        workDir: File,
+        candidateUrls: List<String>,
+        apkValidator: (File) -> Boolean
+    ): AutonomousHealTestResult {
+        workDir.mkdirs()
+        val finalApk = File(workDir, WEBVIEW_APK_NAME)
+        val partFile = File(workDir, WEBVIEW_PART_NAME)
+        val metaFile = File(workDir, WEBVIEW_META_NAME)
+        val stagedFile = File(workDir, WEBVIEW_VERIFIED_NAME)
+        val logs = mutableListOf<String>()
+        var deletedCorrupt = false
+
+        when (evaluateLocalApkAndDecide(finalApk, partFile, apkValidator)) {
+            LocalWebViewApkDecision.USE_EXISTING_VALID -> {
+                logs.add("USE_EXISTING_VALID")
+                return AutonomousHealTestResult(
+                    success = true,
+                    usedExistingValid = true,
+                    deletedCorruptSource = false,
+                    finalFile = finalApk,
+                    chosenUrl = "",
+                    actionLog = logs
+                )
+            }
+            LocalWebViewApkDecision.DELETE_AND_REDOWNLOAD -> {
+                finalApk.delete()
+                partFile.delete()
+                metaFile.delete()
+                stagedFile.delete()
+                deletedCorrupt = true
+                logs.add("DELETED_CORRUPT_LOCAL_SOURCE")
+            }
+            LocalWebViewApkDecision.RESUME_PARTIAL -> logs.add("RESUME_PARTIAL")
+            LocalWebViewApkDecision.FRESH_DOWNLOAD -> logs.add("FRESH_DOWNLOAD")
+        }
+
+        var lastErr: String? = null
+        for (url in candidateUrls) {
+            if (stagedFile.exists()) stagedFile.delete()
+            val checkpoint = readCheckpoint(metaFile, partFile)?.takeIf { it.url == url }
+                ?: ResumableCheckpoint(url = url)
+            val outcome = ResumableHttpDownloader.download(
+                url = url,
+                destFile = stagedFile,
+                tempFile = partFile,
+                checkpoint = checkpoint
+            )
+            when (outcome) {
+                is ResumableDownloadOutcome.Completed -> {
+                    if (apkValidator(outcome.destFile)) {
+                        if (finalApk.exists()) finalApk.delete()
+                        if (!outcome.destFile.renameTo(finalApk)) {
+                            outcome.destFile.copyTo(finalApk, overwrite = true)
+                            outcome.destFile.delete()
+                        }
+                        partFile.delete()
+                        metaFile.delete()
+                        logs.add("DOWNLOADED_AND_VERIFIED:$url")
+                        return AutonomousHealTestResult(
+                            success = true,
+                            usedExistingValid = false,
+                            deletedCorruptSource = deletedCorrupt,
+                            finalFile = finalApk,
+                            chosenUrl = url,
+                            actionLog = logs
+                        )
+                    } else {
+                        outcome.destFile.delete()
+                        partFile.delete()
+                        metaFile.delete()
+                        deletedCorrupt = true
+                        lastErr = "下载的安装包校验不可用，已自动删除源文件"
+                        logs.add("DELETED_UNUSABLE_DOWNLOAD:$url")
+                    }
+                }
+                is ResumableDownloadOutcome.Failed -> {
+                    lastErr = outcome.errorMessage
+                    logs.add("DOWNLOAD_FAILED:$url:${outcome.errorMessage}")
+                }
+                is ResumableDownloadOutcome.Paused -> {
+                    lastErr = "下载已暂停"
+                    logs.add("PAUSED:$url")
+                }
+                ResumableDownloadOutcome.Cancelled -> {
+                    lastErr = "下载已取消"
+                    logs.add("CANCELLED:$url")
+                }
+            }
+        }
+        return AutonomousHealTestResult(
+            success = false,
+            usedExistingValid = false,
+            deletedCorruptSource = deletedCorrupt,
+            finalFile = null,
+            chosenUrl = "",
+            actionLog = logs,
+            errorReason = lastErr ?: "所有候选源均失败"
+        )
     }
 
     private fun ensurePermissionAndLaunchInstall(
@@ -803,7 +1195,7 @@ object WebViewHealthManager {
         if (!canInstallPackages(context)) {
             val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
             if (openedSettings) {
-                _installProgressFlow.value = WebViewInstallProgress(
+                _installProgressFlow.value = _installProgressFlow.value.copy(
                     stage = WebViewInstallStage.NEEDS_INSTALL_PERMISSION,
                     percent = 100,
                     message = "请在系统设置中允许「腕阅」安装未知应用，返回后将自动继续安装",
@@ -836,7 +1228,7 @@ object WebViewHealthManager {
             _installProgressFlow.value = _installProgressFlow.value.copy(
                 stage = WebViewInstallStage.WAITING_INSTALL_CONFIRM,
                 percent = 100,
-                message = "已启动${result.method}，请在弹窗中确认安装；若未弹出可点下方切换安装通道",
+                message = "已启动${result.method}，请在弹窗中确认安装；若包不可用将自动删源重下",
                 errorReason = null,
                 hasCachedApk = true,
                 hasPartialDownload = false

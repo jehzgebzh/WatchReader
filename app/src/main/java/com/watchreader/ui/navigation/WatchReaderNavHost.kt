@@ -26,6 +26,7 @@ import com.watchreader.ui.search.OnlineSearchScreen
 import com.watchreader.ui.sources.SourceManagerScreen
 import com.watchreader.ui.storage.StorageManagerScreen
 import com.watchreader.ui.update.AppUpdateScreen
+import com.watchreader.ui.webview.WebViewDownloadScreen
 import com.watchreader.ui.wifi.WifiTransferScreen
 
 private object Routes {
@@ -44,6 +45,7 @@ private object Routes {
     const val CALIBRATION = "calibration"
     const val DEVICE_ADAPT = "device_adapt"
     const val APP_UPDATE = "app_update"
+    const val WEBVIEW_DOWNLOAD = "webview_download"
 
     fun reader(bookId: Long) = "reader/$bookId"
 }
@@ -86,7 +88,8 @@ fun WatchReaderNavHost(
                 onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
                 onOpenDeviceAdapt = { navController.navigate(Routes.DEVICE_ADAPT) },
                 onOpenBrowserSettings = { navController.navigate(Routes.BROWSER_SETTINGS) },
-                onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) }
+                onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
+                onOpenWebViewDownload = { navController.navigate(Routes.WEBVIEW_DOWNLOAD) }
             )
         }
 
@@ -234,6 +237,14 @@ fun WatchReaderNavHost(
 
         composable(Routes.APP_UPDATE) {
             AppUpdateScreen(
+                readerPreferences = readerPreferences,
+                onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.WEBVIEW_DOWNLOAD) {
+            WebViewDownloadScreen(
                 readerPreferences = readerPreferences,
                 onOpenWifiAssistant = { navController.navigate(Routes.WIFI_TRANSFER) },
                 onBack = { navController.popBackStack() }
