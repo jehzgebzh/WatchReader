@@ -34,8 +34,8 @@ android {
         // Huawei Watch 3/4/4 Pro Android-APK runtime (10-12), and OPPO/Xiaomi/Samsung/Pixel watches
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "2.2.2"
+        versionCode = 28
+        versionName = "2.2.3"
 
         // Strip unused AndroidX locales to keep smartwatch APK compact
         resourceConfigurations += listOf("zh", "zh-rCN", "en")

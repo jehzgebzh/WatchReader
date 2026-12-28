@@ -51,6 +51,29 @@ class OnlineSearchEngine {
     companion object {
         private const val MAX_CONCURRENT_SOURCES = 4
         private const val PER_SOURCE_TIMEOUT_MS = 9_500L
+        /** Protect watch CPU/RAM/battery when user enables dozens or hundreds of sources simultaneously */
+        const val MAX_UNPINNED_SOURCES_PER_SEARCH = 24
+        const val MAX_SIMILAR_SOURCES_PER_SEARCH = 16
+    }
+
+    /**
+     * Selects and prioritizes the sources to query for a single search pass, protecting
+     * resource-constrained smartwatches from unbounded fan-out while never clipping pinned single-source searches.
+     */
+    internal fun selectSourcesForSearch(
+        sources: List<BookSourceEntity>,
+        maxCount: Int = MAX_UNPINNED_SOURCES_PER_SEARCH
+    ): Pair<List<BookSourceEntity>, Boolean> {
+        val ordered = sources.sortedWith(
+            compareBy<BookSourceEntity> { it.hasUnsupportedJs }
+                .thenBy { sourceSpeedPriority(it) }
+                .thenByDescending { it.addedAt }
+        )
+        return if (ordered.size > maxCount) {
+            ordered.take(maxCount) to true
+        } else {
+            ordered to false
+        }
     }
 
     fun searchStreaming(
@@ -72,10 +95,13 @@ class OnlineSearchEngine {
             return@flow
         }
 
-        val orderedSources = sources.sortedBy { sourceSpeedPriority(it) }
+        val (orderedSources, wasCapped) = selectSourcesForSearch(sources, MAX_UNPINNED_SOURCES_PER_SEARCH)
         val queriesToRun = buildSearchQueries(cleanKeyword, filterMode)
         val total = orderedSources.size * queriesToRun.size
-        emit(SearchProgressEvent(emptyList(), 0, total, finished = false))
+        val capNotice = if (wasCapped) {
+            "已启用 ${sources.size} 源，为防手表卡顿优先检索前 ${orderedSources.size} 源（可在书源管理锁定单源）"
+        } else null
+        emit(SearchProgressEvent(emptyList(), 0, total, finished = false, warningMessage = capNotice))
 
         val channel = Channel<SourceSearchBatch>(Channel.UNLIMITED)
         val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
@@ -149,10 +175,10 @@ class OnlineSearchEngine {
                     SearchResultFilter.relevanceScore(it, cleanKeyword, filterMode)
                 }
                 val isDone = completed >= total
-                val warning = if (isDone && sorted.isEmpty() && errors.isNotEmpty()) {
-                    errors.take(2).joinToString("；")
-                } else {
-                    null
+                val warning = when {
+                    isDone && sorted.isEmpty() && errors.isNotEmpty() -> errors.take(2).joinToString("；")
+                    wasCapped -> capNotice
+                    else -> null
                 }
                 emit(
                     SearchProgressEvent(
@@ -181,7 +207,8 @@ class OnlineSearchEngine {
             emit(SearchProgressEvent(emptyList(), 0, 0, finished = true, warningMessage = "暂无可检索书源"))
             return@flow
         }
-        val total = sources.size * queries.size
+        val (cappedSources, _) = selectSourcesForSearch(sources, MAX_SIMILAR_SOURCES_PER_SEARCH)
+        val total = cappedSources.size * queries.size
         emit(SearchProgressEvent(emptyList(), 0, total, finished = false))
 
         val channel = Channel<SourceSearchBatch>(Channel.UNLIMITED)
@@ -192,7 +219,7 @@ class OnlineSearchEngine {
             val producer = launch(Dispatchers.IO) {
                 val jobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
                 for (qTerm in queries) {
-                    for (source in sources) {
+                    for (source in cappedSources) {
                         jobs.add(
                             async {
                                 semaphore.withPermit {

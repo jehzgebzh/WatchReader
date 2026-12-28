@@ -15,6 +15,7 @@ import com.watchreader.engine.source.OpdsConfig
 import com.watchreader.engine.source.OpenLibraryProvider
 import com.watchreader.engine.source.SearchFilterMode
 import com.watchreader.engine.source.SfacgFreeProvider
+import com.watchreader.engine.source.SourceDeduplicator
 import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.source.SourceType
 import com.watchreader.engine.source.SyosetuProvider
@@ -28,7 +29,22 @@ import kotlinx.coroutines.withContext
 data class ImportSourceReport(
     val importedCount: Int,
     val jsWarningCount: Int,
-    val skippedCount: Int
+    val skippedCount: Int,
+    val duplicateSkippedCount: Int = 0
+)
+
+data class SourceDedupReport(
+    val removedCount: Int,
+    val duplicateGroupCount: Int,
+    val remainingCount: Int,
+    val removedIds: Set<Long>
+)
+
+data class SourceAuditReport(
+    val totalChecked: Int,
+    val severeInvalidCount: Int,
+    val webViewWarningCount: Int,
+    val disabledCount: Int
 )
 
 class SourceRepository(private val database: AppDatabase) {
@@ -93,11 +109,55 @@ class SourceRepository(private val database: AppDatabase) {
     }
 
     suspend fun setAllSourcesEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
-        sourceDao.getAllSourcesSnapshot().forEach { src ->
-            if (src.enabled != enabled) {
-                sourceDao.setSourceEnabled(src.id, enabled)
+        sourceDao.setAllEnabled(enabled)
+    }
+
+    /**
+     * Finds and deletes duplicate book sources across the entire database using canonical URL keys,
+     * preserving the highest-quality enabled entry in each duplicate group.
+     */
+    suspend fun deduplicateSources(): SourceDedupReport = withContext(Dispatchers.IO) {
+        val all = sourceDao.getAllSourcesSnapshot()
+        val plan = SourceDeduplicator.planDeduplication(all)
+        if (plan.duplicateIds.isNotEmpty()) {
+            // Chunk SQL IN deletions to stay well below SQLite's 999-parameter limit
+            plan.duplicateIds.chunked(200).forEach { chunk ->
+                sourceDao.deleteSourcesByIds(chunk)
             }
         }
+        SourceDedupReport(
+            removedCount = plan.duplicateIds.size,
+            duplicateGroupCount = plan.duplicateGroups,
+            remainingCount = plan.kept.size,
+            removedIds = plan.duplicateIds.toSet()
+        )
+    }
+
+    /**
+     * Offline structural integrity audit for all stored book sources.
+     * Disables structurally broken or unsupported-WebView sources so searches stay fast and clean.
+     */
+    suspend fun auditAndDisableBrokenSources(): SourceAuditReport = withContext(Dispatchers.IO) {
+        val all = sourceDao.getAllSourcesSnapshot()
+        var severe = 0
+        var webViewWarn = 0
+        var disabled = 0
+        for (src in all) {
+            val issue = SourceDeduplicator.auditSourceIntegrity(src)
+            if (issue != null) {
+                if (issue.severe) severe++ else webViewWarn++
+                if (src.enabled) {
+                    sourceDao.setSourceEnabled(src.id, false)
+                    disabled++
+                }
+            }
+        }
+        SourceAuditReport(
+            totalChecked = all.size,
+            severeInvalidCount = severe,
+            webViewWarningCount = webViewWarn,
+            disabledCount = disabled
+        )
     }
 
     private suspend fun insertMissingBuiltInSources(forceEnable: Boolean): Int {
@@ -422,6 +482,8 @@ class SourceRepository(private val database: AppDatabase) {
 
     /**
      * Imports a single Legado JSON book source object or a JSON array of Legado book sources.
+     * Deduplicates within the batch and merges against existing sources in memory via canonical
+     * URL keys before batch-inserting (fast even for hundreds of user-imported sources).
      */
     suspend fun importLegadoJson(rawJson: String): ImportSourceReport = withContext(Dispatchers.IO) {
         val parsed = runCatching { JsonParser.parseString(rawJson.trim()) }.getOrNull()
@@ -433,9 +495,17 @@ class SourceRepository(private val database: AppDatabase) {
             else -> emptyList()
         }
 
-        var imported = 0
+        val existingByCanonicalKey = HashMap<String, BookSourceEntity>()
+        for (src in sourceDao.getAllSourcesSnapshot()) {
+            if (src.type == SourceType.LEGADO.name) {
+                existingByCanonicalKey[SourceDeduplicator.canonicalSourceKey(src.baseUrl, src.type)] = src
+            }
+        }
+
+        val batchByKey = LinkedHashMap<String, BookSourceEntity>()
         var jsWarn = 0
         var skipped = 0
+        var dupSkipped = 0
 
         for (obj in objects) {
             val name = obj.optStr("bookSourceName").ifBlank { obj.optStr("name") }
@@ -445,30 +515,51 @@ class SourceRepository(private val database: AppDatabase) {
                 skipped++
                 continue
             }
-            val normalizedUrl = url.ifBlank { searchUrl.substringBefore(",{") }
+            val normalizedUrl = url.ifBlank { searchUrl.substringBefore(",{") }.trim()
+            val canonicalKey = SourceDeduplicator.canonicalSourceKey(normalizedUrl, SourceType.LEGADO.name)
             val rawObjStr = gson.toJson(obj)
-            val hasJs = LegadoRuleEvaluator.containsUnsupportedJs(rawObjStr)
-            if (hasJs) jsWarn++
+            val hasUnsupported = LegadoRuleEvaluator.containsUnsupportedJs(rawObjStr)
+            if (hasUnsupported) jsWarn++
 
-            val existing = sourceDao.findByBaseUrlAndType(normalizedUrl, SourceType.LEGADO.name)
-            sourceDao.insertSource(
-                BookSourceEntity(
-                    id = existing?.id ?: 0L,
-                    name = name,
-                    type = SourceType.LEGADO.name,
-                    baseUrl = normalizedUrl,
-                    enabled = existing?.enabled ?: true,
-                    hasUnsupportedJs = hasJs,
-                    configJson = rawObjStr
-                )
+            val prevInBatch = batchByKey[canonicalKey]
+            if (prevInBatch != null) {
+                dupSkipped++
+                // Keep the richer / non-unsupported rule if duplicate appears in the same file
+                if (prevInBatch.hasUnsupportedJs && !hasUnsupported || rawObjStr.length > prevInBatch.configJson.length) {
+                    batchByKey[canonicalKey] = prevInBatch.copy(
+                        name = name,
+                        baseUrl = normalizedUrl,
+                        hasUnsupportedJs = hasUnsupported,
+                        configJson = rawObjStr
+                    )
+                }
+                continue
+            }
+
+            val existing = existingByCanonicalKey[canonicalKey]
+            batchByKey[canonicalKey] = BookSourceEntity(
+                id = existing?.id ?: 0L,
+                name = name,
+                type = SourceType.LEGADO.name,
+                baseUrl = normalizedUrl,
+                enabled = existing?.enabled ?: !hasUnsupported,
+                hasUnsupportedJs = hasUnsupported,
+                configJson = rawObjStr
             )
-            imported++
+        }
+
+        val toPersist = batchByKey.values.toList()
+        if (toPersist.isNotEmpty()) {
+            toPersist.chunked(100).forEach { chunk ->
+                sourceDao.insertSources(chunk)
+            }
         }
 
         ImportSourceReport(
-            importedCount = imported,
+            importedCount = toPersist.size,
             jsWarningCount = jsWarn,
-            skippedCount = skipped
+            skippedCount = skipped,
+            duplicateSkippedCount = dupSkipped
         )
     }
 

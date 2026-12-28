@@ -101,11 +101,20 @@ interface BookSourceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSource(source: BookSourceEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSources(sources: List<BookSourceEntity>)
+
     @Query("UPDATE book_sources SET enabled = :enabled WHERE id = :sourceId")
     suspend fun setSourceEnabled(sourceId: Long, enabled: Boolean)
 
+    @Query("UPDATE book_sources SET enabled = :enabled")
+    suspend fun setAllEnabled(enabled: Boolean)
+
     @Query("DELETE FROM book_sources WHERE id = :sourceId")
     suspend fun deleteSourceById(sourceId: Long)
+
+    @Query("DELETE FROM book_sources WHERE id IN (:sourceIds)")
+    suspend fun deleteSourcesByIds(sourceIds: List<Long>)
 }
 
 @Dao
