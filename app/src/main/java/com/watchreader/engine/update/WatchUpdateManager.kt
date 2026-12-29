@@ -102,10 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.2.5（搜书浏览器新增「自带浏览器」与「手表系统自带浏览器」双选项）\n" +
-            "• 搜书浏览器与浏览器设置页新增「浏览器内核选项」：支持持久化选择「腕阅自带原生浏览器（免 WebView · 省 40-80MB 内存）」、「自动选择」或「系统 WebView」，搜书浏览器菜单与工具抽屉内一键无缝互切且保留当前网址\n" +
-            "• 双模式工具栏同步新增「用手表系统自带浏览器打开当前页」入口（调用系统 ACTION_VIEW，若表型未预装外部浏览器则友好提示不闪退），并在自带原生浏览器内补齐「浏览器设置」快捷入口\n" +
-            "• 补齐浏览器内核模式解析单元测试与 360px 浏览器设置顶栏圆屏安全距适配\n" +
+        "v3.2.6（Android 7.0/7.1 深度修复与专项优化：补齐桌面图标 + 存储/媒体库/旧 WebView/TLS/低内存全修复）\n" +
+            "• 修复 Android 7.0/7.1（API 24/25）桌面图标显示不出问题：此前仅含 Android 8+ 的 mipmap-anydpi-v26 自适应图标，现已补齐全套 5 档分辨率（mdpi/hdpi/xhdpi/xxhdpi/xxxhdpi）方形与圆形 PNG 桌面图标\n" +
+            "• 修复 Android 7 核心兼容缺陷：API 24–28 存储授权补齐同步申请读写权限；修复媒体库扫描 _display_name 为空漏书；修复 Android 7 WebView 运行时崩溃自纠错；预装过旧 WebView（<v80）自动模式智能切入自带原生浏览器防白屏；OkHttp 补齐 COMPATIBLE_TLS 套件兼容\n" +
+            "• Android 7 低配专项流畅与内存优化：Wi-Fi 助手网卡探测/启服/二维码生成全异步下沉（省 63% 二维码内存）；原生网页插图低配改用 RGB_565 + 300px 上限（省 75% 内存）；悬浮校准按钮零重组优化\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**
