@@ -102,11 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.1.8（根治鸿蒙 4 WebView 安装未激活假阳性 + 无权限提示本地 APK 路径 + 全局减负）\n" +
-            "• 根治鸿蒙 4 安装 org.bromite.webview 后误报「已就绪」却不可用的缺陷：API 26+ 严格以系统激活的 WebView.getCurrentWebViewPackage() 为准，精准识别第三方包未被鸿蒙白名单激活并提供一键跳转「WebView 实现」设置\n" +
-            "• 全面升级「无 WebView 极速网页浏览」：鸿蒙 4 零 WebView 依赖即可纯 HTTP 浏览网页、点击站内链接、直链下载书源/APK、管理下载记录与抓正文入架，并补齐表冠单帧合并滚动\n" +
-            "• 全应用 4 处 APK 安装入口（线上更新/WebView 下载/本地文件/搜书浏览器）在鸿蒙 4 无未知来源权限时明确展示本地 APK 完整路径（/sdcard/Download/WatchReader/...）\n" +
-            "• 全局主线程减负：WebView 检测、安装状态恢复、签名证书提取全部异步化/进程级缓存，彻底消除页面进场 IPC 与磁盘 I/O 卡顿\n" +
+        "v3.1.9（全套生动 GPU 动效与性能优化 + 本地书源搜索与本地书源文件搜索）\n" +
+            "• 新增全套生动 UI 动效（WatchMotion）：统一按压弹簧回弹、浮层滑入/缩放、页面转场、Pager/表冠流畅吸附、开关与阅读/翻页交互动效，并自动适配低配 Android 7 流畅降级，严守零逐帧 Shader 与零全屏离屏 FBO 红线\n" +
+            "• 全套底层性能与圆表防裁切优化：修复 360px–480px 圆表 Toast 与表冠指示条裁切，优化表冠事件、分页排版、冷启动、网络/搜书与服务层响应\n" +
+            "• 为本地书源新增搜索能力：书源管理页搜索栏置顶并支持多关键词（名称/域名/类型/启停状态）相关性排序、一键锁定首项与批量启用命中源；「本地压缩包/JSON 导入」弹窗新增本地书源文件搜索与表冠滚动\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

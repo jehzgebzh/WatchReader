@@ -68,6 +68,8 @@ import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.device.WatchPerfProfile
+import com.watchreader.engine.source.LocalSourceFilterCategory
+import com.watchreader.engine.source.LocalSourceSearchHelper
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceType
 import com.watchreader.server.LanAddressResolver
@@ -79,14 +81,6 @@ import kotlinx.coroutines.launch
 
 private val SOURCE_TYPE_BADGES: Map<String, String> =
     SourceType.entries.associate { it.name to it.badge }
-
-private enum class SourceListFilter(val label: String) {
-    ALL("全部书源"),
-    ENABLED("仅已启用"),
-    DISABLED("仅已停用"),
-    LEGADO("自定义 Legado"),
-    PUBLIC("内置公版/开放")
-}
 
 @Composable
 fun SourceManagerScreen(
@@ -112,7 +106,7 @@ fun SourceManagerScreen(
     var loginTargetSource by remember { mutableStateOf<BookSourceEntity?>(null) }
     var loggedInIds by remember { mutableStateOf(SourceCookieStore.getLoggedInSourceIds()) }
     var filterQuery by remember { mutableStateOf("") }
-    var activeFilter by remember { mutableStateOf(SourceListFilter.ALL) }
+    var activeFilter by remember { mutableStateOf(LocalSourceFilterCategory.ALL) }
 
     val activeSourceId = settings.activeSearchSourceId
     val enabledSources = remember(sources) { sources.filter { it.enabled } }
@@ -120,20 +114,13 @@ fun SourceManagerScreen(
         if (activeSourceId > 0L) sources.firstOrNull { it.id == activeSourceId } else null
     }
     val isSingleSourceMode = pinnedSource != null
+    val isSearchingLocal = filterQuery.isNotBlank() || activeFilter != LocalSourceFilterCategory.ALL
     val filteredSources = remember(sources, filterQuery, activeFilter) {
-        val q = filterQuery.trim().lowercase()
-        sources.filter { src ->
-            val matchCat = when (activeFilter) {
-                SourceListFilter.ALL -> true
-                SourceListFilter.ENABLED -> src.enabled
-                SourceListFilter.DISABLED -> !src.enabled
-                SourceListFilter.LEGADO -> src.type == SourceType.LEGADO.name || src.type == SourceType.LEGADO_WEB.name
-                SourceListFilter.PUBLIC -> src.type != SourceType.LEGADO.name && src.type != SourceType.LEGADO_WEB.name
-            }
-            if (!matchCat) return@filter false
-            if (q.isEmpty()) return@filter true
-            src.name.lowercase().contains(q) || src.baseUrl.lowercase().contains(q)
-        }
+        LocalSourceSearchHelper.filterAndRankSources(
+            sources = sources,
+            rawQuery = filterQuery,
+            category = activeFilter
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -216,8 +203,119 @@ fun SourceManagerScreen(
                 }
             }
 
-            // Default Source Quick Switcher Card (Toggle + 1-Tap Cycle Switch)
-            item(key = "default_source_switch_card") {
+            // Pinned top local book-source search & category filter bar
+            item(key = "source_filter_bar") {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WatchPalette.SurfaceDark)
+                            .border(
+                                width = if (filterQuery.isNotBlank()) 1.dp else 0.8.dp,
+                                color = if (filterQuery.isNotBlank()) WatchPalette.AccentBlue else WatchPalette.GlassBorderSubtle,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (filterQuery.isEmpty()) {
+                                Text(
+                                    text = "搜索本地书源（名称/域名/类型）",
+                                    color = WatchPalette.TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = filterQuery,
+                                onValueChange = { filterQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 12.sp),
+                                cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (filterQuery.isNotEmpty()) {
+                            Text(
+                                text = "清空",
+                                color = WatchPalette.AccentBlue,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .watchTactilePress(lowSpec = lowSpec) { filterQuery = "" }
+                                    .padding(start = 6.dp)
+                            )
+                        }
+                    }
+                    CompactActionPill(
+                        text = "分组筛选：${activeFilter.label}（${filteredSources.size}/${sources.size} · 点此切换）",
+                        accent = activeFilter != LocalSourceFilterCategory.ALL,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val all = LocalSourceFilterCategory.entries
+                            activeFilter = all[(all.indexOf(activeFilter) + 1) % all.size]
+                        }
+                    )
+                    if (isSearchingLocal && filteredSources.isNotEmpty()) {
+                        val firstMatch = filteredSources.first()
+                        val disabledMatches = filteredSources.filter { !it.enabled }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CompactActionPill(
+                                text = "锁定首项",
+                                accent = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    scope.launch {
+                                        if (!firstMatch.enabled) {
+                                            sourceRepository.setSourceEnabled(firstMatch.id, true)
+                                        }
+                                        readerPreferences.updateActiveSearchSourceId(firstMatch.id)
+                                        feedbackBanner = "已锁定搜索命中源：${firstMatch.name}"
+                                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                    }
+                                }
+                            )
+                            if (disabledMatches.isNotEmpty()) {
+                                CompactActionPill(
+                                    text = "启用命中(${disabledMatches.size})",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        scope.launch {
+                                            disabledMatches.forEach { src ->
+                                                sourceRepository.setSourceEnabled(src.id, true)
+                                            }
+                                            feedbackBanner = "已批量启用 ${disabledMatches.size} 个命中书源"
+                                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                        }
+                                    }
+                                )
+                            } else if (filterQuery.isNotEmpty() || activeFilter != LocalSourceFilterCategory.ALL) {
+                                CompactActionPill(
+                                    text = "重置搜索",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        filterQuery = ""
+                                        activeFilter = LocalSourceFilterCategory.ALL
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // When actively searching/filtering local sources, jump straight to matching results
+            if (!isSearchingLocal) {
+                // Default Source Quick Switcher Card (Toggle + 1-Tap Cycle Switch)
+                item(key = "default_source_switch_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -413,68 +511,13 @@ fun SourceManagerScreen(
                             scope.launch {
                                 sourceRepository.setAllSourcesEnabled(false)
                                 readerPreferences.updateActiveSearchSourceId(0L)
-                                feedbackBanner = "已停用全部书源，可在下方筛选启用常用源"
+                                feedbackBanner = "已停用全部书源，可在上方搜索启用常用源"
                             }
                         }
                     )
                 }
             }
-
-            // Source search & category filter for fast selection on watch screens
-            item(key = "source_filter_bar") {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WatchPalette.SurfaceDark)
-                            .border(0.8.dp, WatchPalette.BevelBorderBrush, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (filterQuery.isEmpty()) {
-                                Text(
-                                    text = "筛选书源（输名称或域名）",
-                                    color = WatchPalette.TextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = filterQuery,
-                                onValueChange = { filterQuery = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 12.sp),
-                                cursorBrush = SolidColor(WatchPalette.AccentBlue),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (filterQuery.isNotEmpty()) {
-                            Text(
-                                text = "清空",
-                                color = WatchPalette.AccentBlue,
-                                fontSize = 10.sp,
-                                modifier = Modifier
-                                    .watchTactilePress(lowSpec = lowSpec) { filterQuery = "" }
-                                    .padding(start = 6.dp)
-                            )
-                        }
-                    }
-                    CompactActionPill(
-                        text = "分组筛选：${activeFilter.label}（${filteredSources.size}/${sources.size} · 点此切换）",
-                        accent = activeFilter != SourceListFilter.ALL,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val all = SourceListFilter.entries
-                            activeFilter = all[(all.indexOf(activeFilter) + 1) % all.size]
-                        }
-                    )
-                }
-            }
+            } // end if (!isSearchingLocal)
 
             if (feedbackBanner != null) {
                 item(key = "feedback") {
@@ -494,6 +537,7 @@ fun SourceManagerScreen(
                 }
             }
 
+            if (!isSearchingLocal) {
             item(key = "local_archive_cta") {
                 Column(
                     modifier = Modifier
@@ -593,6 +637,7 @@ fun SourceManagerScreen(
                     )
                 }
             }
+            } // end if (!isSearchingLocal)
 
             if (filteredSources.isEmpty()) {
                 item(key = "empty") {

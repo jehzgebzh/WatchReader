@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,18 +50,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
 import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.repo.ArchiveImportReport
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.device.WatchPerfProfile
+import com.watchreader.engine.source.LocalSourceSearchHelper
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceLoginInspector
 import com.watchreader.engine.web.WebViewHealthManager
@@ -93,15 +103,37 @@ fun LocalSourceArchivePickerOverlay(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var scannedFiles by remember { mutableStateOf<List<LocalSourceFileItem>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
     var isScanning by remember { mutableStateOf(true) }
     var isImporting by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var scanNonce by remember { mutableIntStateOf(0) }
+
+    val filteredFiles = remember(scannedFiles, searchQuery) {
+        LocalSourceSearchHelper.filterLocalArchiveItems(
+            items = scannedFiles,
+            rawQuery = searchQuery,
+            displayNameOf = { it.displayName },
+            folderHintOf = { it.folderHint },
+            formatBadgeOf = { it.formatBadge }
+        )
+    }
+
+    LaunchedEffect(listState, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { raw -> raw.deltaPixels * 10f },
+                onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
+            )
+        }
+    }
 
     val hasSafPicker = remember {
         val probe = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -207,6 +239,68 @@ fun LocalSourceArchivePickerOverlay(
                 )
             }
 
+            item(key = "archive_search_bar") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WatchPalette.SurfaceDark)
+                            .border(
+                                width = if (searchQuery.isNotBlank()) 1.dp else 0.8.dp,
+                                color = if (searchQuery.isNotBlank()) WatchPalette.AccentBlue else WatchPalette.GlassBorderSubtle,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "搜索本地书源文件（文件名/目录/zip）",
+                                    color = WatchPalette.TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 12.sp),
+                                cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Text(
+                                text = "清空",
+                                color = WatchPalette.AccentBlue,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .watchTactilePress(lowSpec = lowSpec) { searchQuery = "" }
+                                    .padding(start = 6.dp)
+                            )
+                        }
+                    }
+                    if (!isScanning && scannedFiles.isNotEmpty()) {
+                        Text(
+                            text = if (searchQuery.isBlank()) {
+                                "已扫描到 ${scannedFiles.size} 个本地书源文件"
+                            } else {
+                                "匹配 ${filteredFiles.size} / 共 ${scannedFiles.size} 个本地书源文件"
+                            },
+                            color = WatchPalette.TextSecondary,
+                            fontSize = 9.5.sp
+                        )
+                    }
+                }
+            }
+
             item(key = "actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (hasSafPicker) {
@@ -264,9 +358,27 @@ fun LocalSourceArchivePickerOverlay(
                         )
                     }
                 }
+            } else if (!isScanning && filteredFiles.isEmpty()) {
+                item(key = "no_match") {
+                    IosTactileCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "未找到匹配「$searchQuery」的本地书源文件",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        CompactActionPill(
+                            text = "清空搜索词",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { searchQuery = "" }
+                        )
+                    }
+                }
             } else {
                 items(
-                    items = scannedFiles,
+                    items = filteredFiles,
                     key = { it.file.absolutePath }
                 ) { item ->
                     IosTactileCard(
@@ -337,7 +449,7 @@ fun SourceLoginOverlay(
         SourceLoginInspector.extractLoginSpec(source.configJson, source.baseUrl)
     }
     val existingCreds = remember(source.id) { SourceCookieStore.getCredentials(source.id) }
-    val webViewReady = remember { WebViewHealthManager.inspect(context).isReady }
+    val webViewReady = remember { WebViewHealthManager.statusFlow.value.isReady }
 
     var useWebMode by remember { mutableStateOf(webViewReady && loginSpec.loginUrl.startsWith("http", ignoreCase = true)) }
     var currentWebUrl by remember { mutableStateOf(loginSpec.loginUrl) }
