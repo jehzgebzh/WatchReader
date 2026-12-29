@@ -60,6 +60,7 @@ import com.watchreader.ui.components.Text
 import com.watchreader.ui.theme.ScreenShapeSpec
 import com.watchreader.ui.theme.WatchPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -116,8 +117,10 @@ internal fun NativeWebBrowserView(
     var showAddressTools by remember { mutableStateOf(false) }
     var showSystemNote by remember { mutableStateOf(false) }
     var selectedSearchEngine by remember { mutableStateOf(WebSearchEngine.AUTO) }
+    var lastSearchQuery by remember { mutableStateOf("") }
     var lastMatchedSearchEngine by remember { mutableStateOf<WebSearchEngine?>(null) }
     var lastSkippedSearchEngines by remember { mutableStateOf<List<WebSearchEngine>>(emptyList()) }
+    var activeLoadJob by remember { mutableStateOf<Job?>(null) }
     val backStack = remember { mutableListOf<String>() }
     val formValues = remember { mutableStateMapOf<String, String>() }
     val loadedBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -143,10 +146,17 @@ internal fun NativeWebBrowserView(
     }
 
     fun applyLoadedDocument(loaded: NativeWebDocument) {
+        val isPageSwitch = doc?.url != loaded.url
         doc = loaded
         if (loaded.matchedSearchEngine != null) {
             lastMatchedSearchEngine = loaded.matchedSearchEngine
             lastSkippedSearchEngines = loaded.skippedSearchEngines
+        }
+        if (isPageSwitch) {
+            // Release previous page bitmaps & stale form inputs immediately for low-RAM watches
+            loadedBitmaps.clear()
+            loadingImages.clear()
+            formValues.clear()
         }
         expandFullBody = false
         onlyDownloadLinks = false
@@ -174,6 +184,9 @@ internal fun NativeWebBrowserView(
         if (trimmed.isEmpty()) return
         val currentDocUrl = doc?.url
         val isSearch = forceEngine != null || NativeWebEngine.isLikelySearchQuery(trimmed)
+        if (isSearch) {
+            lastSearchQuery = trimmed
+        }
         val previewUrl = if (isSearch) {
             NativeWebEngine.buildSearchUrl(trimmed, forceEngine ?: selectedSearchEngine)
         } else {
@@ -184,7 +197,9 @@ internal fun NativeWebBrowserView(
             if (backStack.size > 24) backStack.removeAt(0)
         }
         urlInput = if (isSearch) trimmed else previewUrl
-        scope.launch {
+        // Cancel stale in-flight navigation so slow earlier responses never overwrite newer clicks
+        activeLoadJob?.cancel()
+        activeLoadJob = scope.launch {
             isLoading = true
             loadError = null
             runCatching {
@@ -204,7 +219,9 @@ internal fun NativeWebBrowserView(
             }.onSuccess { loaded ->
                 applyLoadedDocument(loaded)
             }.onFailure { err ->
-                loadError = err.message ?: "网页打开失败"
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    loadError = err.message ?: "网页打开失败"
+                }
             }
             isLoading = false
         }
@@ -220,7 +237,8 @@ internal fun NativeWebBrowserView(
             backStack.add(prevUrl)
             if (backStack.size > 24) backStack.removeAt(0)
         }
-        scope.launch {
+        activeLoadJob?.cancel()
+        activeLoadJob = scope.launch {
             isLoading = true
             loadError = null
             runCatching {
@@ -246,7 +264,9 @@ internal fun NativeWebBrowserView(
                     }
                 }
             }.onFailure { err ->
-                loadError = err.message ?: "表单提交失败"
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    loadError = err.message ?: "表单提交失败"
+                }
             }
             isLoading = false
         }
@@ -368,23 +388,58 @@ internal fun NativeWebBrowserView(
                 } else {
                     lastSkippedSearchEngines
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(
-                        WebSearchEngine.AUTO,
-                        WebSearchEngine.BING,
-                        WebSearchEngine.SOGOU,
-                        WebSearchEngine.BAIDU
-                    ).forEach { engine ->
-                        val isAutoHit = selectedSearchEngine == WebSearchEngine.AUTO && activeMatchedEngine == engine
-                        CompactActionPill(
-                            text = if (isAutoHit) "${engine.label}✓" else engine.label,
-                            accent = selectedSearchEngine == engine || isAutoHit,
-                            modifier = Modifier.weight(1f),
-                            onClick = { selectedSearchEngine = engine }
-                        )
+                val engineButtons = listOf(
+                    WebSearchEngine.AUTO,
+                    WebSearchEngine.BING,
+                    WebSearchEngine.SOGOU,
+                    WebSearchEngine.BAIDU
+                )
+                val onPickEngine: (WebSearchEngine) -> Unit = { engine ->
+                    selectedSearchEngine = engine
+                    val reSearchTarget = when {
+                        NativeWebEngine.isLikelySearchQuery(urlInput) -> urlInput.trim()
+                        doc?.matchedSearchEngine != null && lastSearchQuery.isNotBlank() -> lastSearchQuery
+                        else -> ""
+                    }
+                    if (reSearchTarget.isNotBlank() && !isLoading) {
+                        openNativeUrl(reSearchTarget, pushHistory = false, forceEngine = engine)
+                        showAddressTools = false
+                    }
+                }
+                if (isCompactRound) {
+                    // 2x2 layout prevents any text clipping on 360px (180dp) compact round watches
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        engineButtons.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                pair.forEach { engine ->
+                                    val isAutoHit = selectedSearchEngine == WebSearchEngine.AUTO && activeMatchedEngine == engine
+                                    CompactActionPill(
+                                        text = if (isAutoHit) "${engine.label}✓" else engine.label,
+                                        accent = selectedSearchEngine == engine || isAutoHit,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onPickEngine(engine) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        engineButtons.forEach { engine ->
+                            val isAutoHit = selectedSearchEngine == WebSearchEngine.AUTO && activeMatchedEngine == engine
+                            CompactActionPill(
+                                text = if (isAutoHit) "${engine.label}✓" else engine.label,
+                                accent = selectedSearchEngine == engine || isAutoHit,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onPickEngine(engine) }
+                            )
+                        }
                     }
                 }
                 val engineStatusText = NativeWebEngine.formatAutoEngineStatus(
@@ -668,6 +723,9 @@ internal fun NativeWebBrowserView(
                                                             decodeSampledBitmap(bytes, maxDimPx = 420)
                                                         }
                                                         if (decoded != null) {
+                                                            if (loadedBitmaps.size >= 6) {
+                                                                loadedBitmaps.keys.firstOrNull()?.let { loadedBitmaps.remove(it) }
+                                                            }
                                                             loadedBitmaps[block.url] = decoded
                                                         } else {
                                                             onShowToast("图片加载失败或格式不支持", true)

@@ -102,10 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.2.2（网页搜书与抓取全链路可用性加固：多引擎容灾搜书 + 跳转解包 + 带 Cookie/Referer 深层抓取）\n" +
-            "• 多引擎网页搜书与跳转解包：零 WebView 浏览器新增「自动/必应/搜狗/百度」一键多引擎容灾搜书；自动解包必应 /ck/a Base64 与 DuckDuckGo 等跳转链接并过滤搜索页导航杂项，点击搜索结果直达小说站\n" +
-            "• 自动跟随 HTML/JS 跳转壳页：网页打开、表单提交、目录识别与分章抓取全链路支持自动跟随 <meta refresh>、location.href 与必应 var u 跳转页，杜绝白屏空页\n" +
-            "• 网页抓取全链路透传 Cookie 与防盗链 Referer 并启用深层正文兜底：识别目录批量离线、保存本页与章节抢救均自动携带已保存登录 Cookie 及来源页 Referer，并兼容 JSON-LD/内嵌脚本正文提取\n" +
+        "v3.2.3（多引擎命中态可视化 + 零 WebView 浏览器内存/并发防竞态与 360px 小圆表适配优化）\n" +
+            "• 多引擎自动模式实时显示命中引擎：切换栏标出「必应✓/搜狗✓/百度✓」，同步提示当前命中及自动跳过的限流引擎，搜索结果页点击切换引擎一键直达重搜，无需重复输入书名\n" +
+            "• 360px 小圆表防裁切与低内存优化：窄圆屏自动切换 2×2 引擎排布；翻页自动释放上一页插图位图并上限 6 张，同步回收旧表单状态与取消过期并发加载任务，防弱网乱序覆盖\n" +
+            "• RFC 6265 Cookie 日期解析改为 ThreadLocal 复用零临时对象分配，降低手表端 GC 抖动\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

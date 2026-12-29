@@ -231,17 +231,24 @@ object NativeWebEngine {
         return req == dom || req.endsWith(".$dom")
     }
 
-    internal fun parseHttpDateToEpochMs(rawDate: String): Long? {
-        val trimmed = rawDate.trim()
-        if (trimmed.isEmpty()) return null
-        val gmt = TimeZone.getTimeZone("GMT")
-        for (pattern in COOKIE_DATE_PATTERNS) {
-            val parsed = runCatching {
+    private val COOKIE_DATE_FORMATTERS = object : ThreadLocal<List<SimpleDateFormat>>() {
+        override fun initialValue(): List<SimpleDateFormat> {
+            val gmt = TimeZone.getTimeZone("GMT")
+            return COOKIE_DATE_PATTERNS.map { pattern ->
                 SimpleDateFormat(pattern, Locale.US).apply {
                     timeZone = gmt
                     isLenient = true
-                }.parse(trimmed)?.time
-            }.getOrNull()
+                }
+            }
+        }
+    }
+
+    internal fun parseHttpDateToEpochMs(rawDate: String): Long? {
+        val trimmed = rawDate.trim()
+        if (trimmed.isEmpty()) return null
+        val formatters = COOKIE_DATE_FORMATTERS.get() ?: return null
+        for (fmt in formatters) {
+            val parsed = runCatching { fmt.parse(trimmed)?.time }.getOrNull()
             if (parsed != null) return parsed
         }
         return null
