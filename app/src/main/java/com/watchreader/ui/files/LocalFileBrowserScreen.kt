@@ -648,6 +648,13 @@ fun LocalFileBrowserScreen(
         // Interactive APK Install / Export / Delete overlay for locally saved APK packages
         val apkItem = pendingApkFile
         if (apkItem != null && apkItem.file != null) {
+            val hasInstallPerm = remember(apkItem.key) {
+                ApkInstallerHelper.canRequestPackageInstalls(context)
+            }
+            val isHuawei = remember { ApkInstallerHelper.isHuaweiOrHonorDevice() }
+            val hasDedicatedToggle = remember(apkItem.key) {
+                ApkInstallerHelper.hasDedicatedUnknownSourcesSettings(context)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -659,7 +666,7 @@ fun LocalFileBrowserScreen(
                 contentAlignment = Alignment.Center
             ) {
                 IosTactileCard(
-                    accentGlow = WatchPalette.AccentGreen,
+                    accentGlow = if (hasInstallPerm) WatchPalette.AccentGreen else WatchPalette.AccentAmber,
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
@@ -680,14 +687,28 @@ fun LocalFileBrowserScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = apkItem.file.absolutePath,
-                        color = WatchPalette.TextSecondary,
+                        text = "本地 APK 路径：${apkItem.file.absolutePath}",
+                        color = if (hasInstallPerm) WatchPalette.TextSecondary else WatchPalette.AccentAmber,
                         fontSize = 9.5.sp,
+                        fontWeight = if (hasInstallPerm) FontWeight.Normal else FontWeight.SemiBold,
                         lineHeight = 13.5.sp
                     )
+                    if (!hasInstallPerm) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+                                localApkPath = apkItem.file.absolutePath,
+                                isHuaweiOrHonor = isHuawei,
+                                hasDedicatedSettingsUi = hasDedicatedToggle
+                            ),
+                            color = WatchPalette.DangerRed,
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.5.sp
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     CompactActionPill(
-                        text = "直接安装此 APK",
+                        text = if (hasInstallPerm) "直接安装此 APK" else "尝试安装（无权限将提示本地路径）",
                         accent = true,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -697,7 +718,7 @@ fun LocalFileBrowserScreen(
                             statusMessage = if (res.launched) {
                                 "已调起${res.method}：${f.name}"
                             } else {
-                                "安装未启动：${res.errorReason ?: "请尝试切换安装器"}"
+                                res.errorReason ?: "无未知来源安装权限，本地 APK 路径：${f.absolutePath}"
                             }
                             isError = !res.launched
                         }
@@ -714,11 +735,16 @@ fun LocalFileBrowserScreen(
                             } else {
                                 ApkInstallerHelper.InstallStrategy.PREFER_SESSION
                             }
-                            val res = WatchUpdateManager.installSavedLocalApk(context, f, alt)
+                            val res = WatchUpdateManager.installSavedLocalApk(
+                                context = context,
+                                apkFile = f,
+                                strategy = alt,
+                                bypassPermissionGate = true
+                            )
                             statusMessage = if (res.launched) {
                                 "已切换至${res.method}：${f.name}"
                             } else {
-                                "切换安装器失败：${res.errorReason ?: "请到文件管理安装"}"
+                                "切换安装器失败：${res.errorReason ?: "本地路径：${f.absolutePath}"}"
                             }
                             isError = !res.launched
                         }

@@ -97,20 +97,22 @@ fun CustomLinksScreen(
     var showAddOverlay by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
-    // Initial check on entering Link Memo page
+    // Initial check on entering Link Memo page (off main thread)
     LaunchedEffect(Unit) {
-        WebViewHealthManager.inspect(context)
+        WebViewHealthManager.inspectAsync(context)
     }
 
     // Automatic recovery check whenever returning from System Store / Package Installer / Settings
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val recovered = WebViewHealthManager.onResumeCheckAndRecover(context)
-                if (recovered.isReady &&
-                    WebViewHealthManager.installProgressFlow.value.stage == WebViewInstallStage.INSTALLED
-                ) {
-                    toastMessage = "WebView 已就绪，页面已自动恢复"
+                scope.launch {
+                    val recovered = WebViewHealthManager.onResumeCheckAndRecoverAsync(context)
+                    if (recovered.isReady &&
+                        WebViewHealthManager.installProgressFlow.value.stage == WebViewInstallStage.INSTALLED
+                    ) {
+                        toastMessage = "WebView 已就绪，页面已自动恢复"
+                    }
                 }
             }
         }
@@ -217,26 +219,30 @@ fun CustomLinksScreen(
                             }
                         },
                         onRetryIntentInstall = {
-                            val ok = WebViewHealthManager.retryInstallCachedApk(
-                                context = context,
-                                strategy = ApkInstallerHelper.InstallStrategy.PREFER_INTENT
-                            )
-                            if (!ok) {
-                                WebViewHealthManager.startDownloadAndInstall(
+                            scope.launch {
+                                val ok = WebViewHealthManager.retryInstallCachedApkAsync(
                                     context = context,
-                                    overrideDownloadUrl = latestSettings.webviewDownloadUrl,
                                     strategy = ApkInstallerHelper.InstallStrategy.PREFER_INTENT
                                 )
+                                if (!ok) {
+                                    WebViewHealthManager.startDownloadAndInstall(
+                                        context = context,
+                                        overrideDownloadUrl = latestSettings.webviewDownloadUrl,
+                                        strategy = ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                                    )
+                                }
                             }
                         },
                         onExportApkManual = {
-                            WebViewHealthManager.exportCachedApkForManualInstall(context)
-                                .onSuccess { file ->
-                                    toastMessage = "已导出：${file.name}（请在文件管理点击安装）"
-                                }
-                                .onFailure { err ->
-                                    toastMessage = err.message ?: "导出失败"
-                                }
+                            scope.launch {
+                                WebViewHealthManager.exportCachedApkForManualInstallAsync(context)
+                                    .onSuccess { file ->
+                                        toastMessage = "已导出：${file.name}（请在文件管理点击安装）"
+                                    }
+                                    .onFailure { err ->
+                                        toastMessage = err.message ?: "导出失败"
+                                    }
+                            }
                         },
                         onPauseDownload = { WebViewHealthManager.pauseDownload() },
                         onCancelDownload = { WebViewHealthManager.cancelDownload(context) },
@@ -246,11 +252,13 @@ fun CustomLinksScreen(
                         },
                         onReopenPrompt = { WebViewHealthManager.resetInstallState() },
                         onRecheck = {
-                            val st = WebViewHealthManager.inspect(context)
-                            toastMessage = if (st.isReady) {
-                                "检测通过：WebView 已恢复可用"
-                            } else {
-                                "仍未检测到可用 WebView，保持纯文本模式"
+                            scope.launch {
+                                val st = WebViewHealthManager.inspectAsync(context)
+                                toastMessage = if (st.isReady) {
+                                    "检测通过：WebView 已恢复可用"
+                                } else {
+                                    "仍未检测到已激活的系统 WebView，保持纯文本模式"
+                                }
                             }
                         }
                     )

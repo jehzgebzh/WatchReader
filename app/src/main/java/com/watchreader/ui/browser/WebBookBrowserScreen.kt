@@ -81,10 +81,12 @@ import com.watchreader.engine.web.BrowserDownloadManager
 import com.watchreader.engine.web.BrowserDownloadPolicy
 import com.watchreader.engine.web.BrowserDownloadRecord
 import com.watchreader.engine.web.BrowserDownloadStatus
+import com.watchreader.engine.web.LiteWebPage
 import com.watchreader.engine.web.WebBookExtractor
 import com.watchreader.engine.web.WebDownloadProgress
 import com.watchreader.engine.web.WebPageAnalysis
 import com.watchreader.engine.web.WebViewHealthManager
+import com.watchreader.engine.web.WebViewHealthStatus
 import com.watchreader.engine.web.WebViewInstallStage
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosProgressBar
@@ -268,10 +270,22 @@ fun WebBookBrowserScreen(
         showToast("已开始下载：$fileName（支持暂停与断点续传）")
     }
 
-    // Create WebView safely once with unrestricted DownloadListener + Download & Browsing History tracking
+    // Create WebView safely once; short-circuit immediately if WebViewHealthManager already proved
+    // HarmonyOS/ROM has no activated system WebView provider (zero wasted main-thread IPC/crash),
+    // and report any unexpected runtime init crash back to WebViewHealthManager to eliminate false positives.
     val webView = remember(context) {
-        runCatching {
-            WebView(context).apply {
+        val knownStatus = WebViewHealthManager.statusFlow.value
+        if (knownStatus is WebViewHealthStatus.Missing) {
+            webViewInitError = knownStatus.reason
+            null
+        } else if (knownStatus is WebViewHealthStatus.Unusable &&
+            (knownStatus.isWhitelistBlocked || !knownStatus.disabledPackageName.isNullOrBlank())
+        ) {
+            webViewInitError = knownStatus.reason
+            null
+        } else {
+            runCatching {
+                WebView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -363,11 +377,13 @@ fun WebBookBrowserScreen(
                         }
                     }
                 }
-                loadUrl(currentUrl)
-            }
-        }.onFailure { err ->
-            webViewInitError = err.message ?: "当前手表未安装系统 WebView 组件"
-        }.getOrNull()
+                    loadUrl(currentUrl)
+                }
+            }.onFailure { err ->
+                WebViewHealthManager.reportRuntimeWebViewFailure(err)
+                webViewInitError = err.message ?: "当前手表未激活可用的系统 WebView 组件"
+            }.getOrNull()
+        }
     }
 
     LaunchedEffect(webView) { webViewRef.value = webView }
@@ -608,6 +624,57 @@ fun WebBookBrowserScreen(
             var httpUrlInput by remember { mutableStateOf(currentUrl) }
             LaunchedEffect(currentUrl) { httpUrlInput = currentUrl }
             val fallbackScroll = rememberScrollState()
+            var litePage by remember { mutableStateOf<LiteWebPage?>(null) }
+            var liteLoading by remember { mutableStateOf(false) }
+            var liteError by remember { mutableStateOf<String?>(null) }
+            val liteBackStack = remember { mutableListOf<String>() }
+
+            // Coalesced rotary crown scrolling inside zero-WebView browser mode
+            LaunchedEffect(fallbackScroll, lifecycleOwner) {
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    CrownEventBus.collectCoalescedScrollDeltas(
+                        transform = { raw ->
+                            if (activeOverlay != BrowserOverlay.NONE || analysisResult != null) 0f
+                            else latestSettings.applyCrownDirection(raw.deltaPixels) * latestSettings.crownScrollSpeed
+                        },
+                        onFrameDelta = { delta ->
+                            fallbackScroll.dispatchRawDelta(delta)
+                        }
+                    )
+                }
+            }
+
+            fun openLitePage(targetUrl: String, pushHistory: Boolean = true) {
+                val normalized = WebBookExtractor.normalizeInputUrl(targetUrl)
+                if (pushHistory && litePage != null && !litePage!!.url.equals(normalized, ignoreCase = true)) {
+                    liteBackStack.add(litePage!!.url)
+                    if (liteBackStack.size > 20) liteBackStack.removeAt(0)
+                }
+                currentUrl = normalized
+                httpUrlInput = normalized
+                scope.launch {
+                    liteLoading = true
+                    liteError = null
+                    runCatching {
+                        WebBookExtractor.browseLiteUrl(normalized)
+                    }.onSuccess { page ->
+                        litePage = page
+                        currentTitle = page.title
+                        bookRepository.recordBrowserVisit(page.url, page.title.ifBlank { page.url })
+                        fallbackScroll.scrollTo(0)
+                    }.onFailure { err ->
+                        liteError = err.message ?: "网页打开失败"
+                    }
+                    liteLoading = false
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                if (currentUrl.startsWith("http://", true) || currentUrl.startsWith("https://", true)) {
+                    openLitePage(currentUrl, pushHistory = false)
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -622,7 +689,7 @@ fun WebBookBrowserScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "极速网页抓书",
+                        text = "极速网页浏览",
                         color = WatchPalette.TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
@@ -630,17 +697,17 @@ fun WebBookBrowserScreen(
                     CompactActionPill(text = "返回", onClick = onBack)
                 }
 
-                // Pure-HTTP no-WebView book extractor (keeps 100% browser features working on Huawei watches without WebView!)
+                // Pure-HTTP no-WebView full interactive browser (works on Huawei HarmonyOS 4 even when third-party WebViews are blocked!)
                 IosTactileCard(accentGlow = WatchPalette.AccentBlue, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "无 WebView 极速模式（全功能可用）",
+                        text = "无 WebView 极速模式（鸿蒙 4 全功能可用）",
                         color = WatchPalette.AccentBlue,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "当前手表缺少系统 WebView，已自动启用纯 HTTP 抓书引擎。输入小说网址或目录页链接，即可解析正文、识别章节并离线入架：",
+                        text = "不依赖系统 WebView，纯 HTTP 极速打开网页、点击站内链接、识别章节入架或直链下载书源/APK：",
                         color = WatchPalette.TextSecondary,
                         fontSize = 9.5.sp,
                         lineHeight = 13.5.sp
@@ -671,6 +738,48 @@ fun WebBookBrowserScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactActionPill(
+                            text = if (liteLoading) "加载中..." else "打开网页",
+                            accent = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (!liteLoading && httpUrlInput.isNotBlank()) {
+                                    openLitePage(httpUrlInput)
+                                }
+                            }
+                        )
+                        if (liteBackStack.isNotEmpty()) {
+                            CompactActionPill(
+                                text = "上一页",
+                                modifier = Modifier.weight(0.8f),
+                                onClick = {
+                                    val prev = liteBackStack.removeAt(liteBackStack.lastIndex)
+                                    openLitePage(prev, pushHistory = false)
+                                }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactActionPill(
+                            text = "下载记录(${downloads.size})",
+                            modifier = Modifier.weight(1f),
+                            onClick = { activeOverlay = BrowserOverlay.DOWNLOADS }
+                        )
+                        CompactActionPill(
+                            text = "直链下载",
+                            modifier = Modifier.weight(1f),
+                            onClick = { activeOverlay = BrowserOverlay.PROACTIVE_DOWNLOAD }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
                     if (isChapterRescueMode) {
                         CompactActionPill(
                             text = if (isExtracting) "正在强制抓取..." else "强制提取本章正文回阅读器",
@@ -685,8 +794,7 @@ fun WebBookBrowserScreen(
                         Spacer(modifier = Modifier.height(5.dp))
                     }
                     CompactActionPill(
-                        text = if (isExtracting) "正在抓取解析..." else "抓取并识别章节目录",
-                        accent = true,
+                        text = if (isExtracting) "正在抓取解析..." else "识别章节目录并批量离线",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             if (!isExtracting && httpUrlInput.isNotBlank()) {
@@ -747,6 +855,93 @@ fun WebBookBrowserScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { activeOverlay = BrowserOverlay.HISTORY }
                         )
+                    }
+                }
+
+                // Rendered Pure-HTTP page preview + clickable links / direct downloads
+                if (!liteError.isNullOrBlank()) {
+                    IosTactileCard(accentGlow = WatchPalette.DangerRed, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "页面加载失败：${liteError.orEmpty()}",
+                            color = WatchPalette.DangerRed,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
+                val loadedLite = litePage
+                if (loadedLite != null) {
+                    IosTactileCard(accentGlow = WatchPalette.AccentGreen, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = loadedLite.title,
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (loadedLite.detectedChaptersCount > 0) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "已识别约 ${loadedLite.detectedChaptersCount} 条章节链接（点上方「识别章节目录」可批量离线）",
+                                color = WatchPalette.AccentGreen,
+                                fontSize = 9.sp
+                            )
+                        }
+                        if (loadedLite.isAccessBlocked) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = loadedLite.blockReason,
+                                color = WatchPalette.AccentAmber,
+                                fontSize = 9.5.sp
+                            )
+                        } else if (loadedLite.previewText.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = loadedLite.previewText,
+                                color = WatchPalette.TextSecondary,
+                                fontSize = 10.sp,
+                                lineHeight = 14.5.sp,
+                                maxLines = 12,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (loadedLite.links.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "页内链接（点此继续浏览或下载，共 ${loadedLite.links.size} 条）",
+                                color = WatchPalette.AccentBlue,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                loadedLite.links.take(24).forEach { link ->
+                                    val label = if (link.isDownloadableFile) {
+                                        "⬇ [${link.fileExt.uppercase()}] ${link.title}"
+                                    } else {
+                                        "› ${link.title}"
+                                    }
+                                    CompactActionPill(
+                                        text = label,
+                                        accent = link.isDownloadableFile,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            if (link.isDownloadableFile) {
+                                                val decision = BrowserDownloadPolicy.evaluateDownload(
+                                                    url = link.url,
+                                                    contentDisposition = null,
+                                                    mimeType = null
+                                                )
+                                                downloadBrowserFile(link.url, decision, loadedLite.url)
+                                            } else {
+                                                openLitePage(link.url)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -846,16 +1041,18 @@ fun WebBookBrowserScreen(
                                     accent = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        if (!WebViewHealthManager.retryInstallCachedApk(
+                                        scope.launch {
+                                            val ok = WebViewHealthManager.retryInstallCachedApkAsync(
                                                 context,
                                                 ApkInstallerHelper.InstallStrategy.PREFER_SESSION
                                             )
-                                        ) {
-                                            WebViewHealthManager.startDownloadAndInstall(
-                                                context = context,
-                                                overrideDownloadUrl = latestSettings.webviewDownloadUrl,
-                                                strategy = ApkInstallerHelper.InstallStrategy.PREFER_SESSION
-                                            )
+                                            if (!ok) {
+                                                WebViewHealthManager.startDownloadAndInstall(
+                                                    context = context,
+                                                    overrideDownloadUrl = latestSettings.webviewDownloadUrl,
+                                                    strategy = ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                                                )
+                                            }
                                         }
                                     }
                                 )
@@ -863,19 +1060,23 @@ fun WebBookBrowserScreen(
                                     text = "改用系统安装器安装（免重下）",
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        WebViewHealthManager.retryInstallCachedApk(
-                                            context,
-                                            ApkInstallerHelper.InstallStrategy.PREFER_INTENT
-                                        )
+                                        scope.launch {
+                                            WebViewHealthManager.retryInstallCachedApkAsync(
+                                                context,
+                                                ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                                            )
+                                        }
                                     }
                                 )
                                 CompactActionPill(
                                     text = "导出 APK 到下载目录手动安装",
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        WebViewHealthManager.exportCachedApkForManualInstall(context)
-                                            .onSuccess { showToast("已导出：${it.name}，请在文件管理点击安装") }
-                                            .onFailure { showToast(it.message ?: "导出失败", danger = true) }
+                                        scope.launch {
+                                            WebViewHealthManager.exportCachedApkForManualInstallAsync(context)
+                                                .onSuccess { showToast("已导出：${it.name}，请在文件管理点击安装") }
+                                                .onFailure { showToast(it.message ?: "导出失败", danger = true) }
+                                        }
                                     }
                                 )
                             } else {
@@ -1612,11 +1813,26 @@ fun WebBookBrowserScreen(
                                                             return@CompactActionPill
                                                         }
                                                         if (!ApkInstallerHelper.canRequestPackageInstalls(context)) {
-                                                            val opened = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
-                                                            if (opened) {
-                                                                showToast("请先开启「允许安装未知应用」后返回再点安装")
-                                                                return@CompactActionPill
+                                                            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(
+                                                                context,
+                                                                localFile,
+                                                                rec.fileName
+                                                            )
+                                                            val hasDedicated = ApkInstallerHelper.hasDedicatedUnknownSourcesSettings(context)
+                                                            val guidance = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+                                                                localApkPath = readablePath,
+                                                                isHuaweiOrHonor = ApkInstallerHelper.isHuaweiOrHonorDevice(),
+                                                                hasDedicatedSettingsUi = hasDedicated
+                                                            )
+                                                            BrowserDownloadHistoryStore.upsert(
+                                                                rec.copy(note = guidance)
+                                                            )
+                                                            if (hasDedicated && ApkInstallerHelper.tryOpenDedicatedUnknownSourcesSettings(context)) {
+                                                                showToast("请先开启「允许安装未知应用」；本地路径：$readablePath")
+                                                            } else {
+                                                                showToast(guidance, danger = true)
                                                             }
+                                                            return@CompactActionPill
                                                         }
                                                         val res = ApkInstallerHelper.launchApkInstall(
                                                             context = context,
@@ -1627,7 +1843,12 @@ fun WebBookBrowserScreen(
                                                         if (res.launched) {
                                                             showToast("已启动${res.method}，请确认安装")
                                                         } else {
-                                                            showToast("安装失败：${res.errorReason ?: "系统限制"}", danger = true)
+                                                            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(
+                                                                context,
+                                                                localFile,
+                                                                rec.fileName
+                                                            )
+                                                            showToast("安装失败，本地 APK 路径：$readablePath", danger = true)
                                                         }
                                                     }
                                                 )
@@ -1635,6 +1856,23 @@ fun WebBookBrowserScreen(
                                                     text = "用系统安装器安装 APK",
                                                     modifier = Modifier.fillMaxWidth(),
                                                     onClick = {
+                                                        if (!ApkInstallerHelper.canRequestPackageInstalls(context) &&
+                                                            !ApkInstallerHelper.hasDedicatedUnknownSourcesSettings(context)
+                                                        ) {
+                                                            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(
+                                                                context,
+                                                                localFile,
+                                                                rec.fileName
+                                                            )
+                                                            val guidance = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+                                                                localApkPath = readablePath,
+                                                                isHuaweiOrHonor = ApkInstallerHelper.isHuaweiOrHonorDevice(),
+                                                                hasDedicatedSettingsUi = false
+                                                            )
+                                                            BrowserDownloadHistoryStore.upsert(rec.copy(note = guidance))
+                                                            showToast(guidance, danger = true)
+                                                            return@CompactActionPill
+                                                        }
                                                         val res = ApkInstallerHelper.launchApkInstall(
                                                             context = context,
                                                             apkFile = localFile,
@@ -1644,7 +1882,12 @@ fun WebBookBrowserScreen(
                                                         if (res.launched) {
                                                             showToast("已调起${res.method}")
                                                         } else {
-                                                            showToast("调起失败：${res.errorReason ?: "可点下方导出"}", danger = true)
+                                                            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(
+                                                                context,
+                                                                localFile,
+                                                                rec.fileName
+                                                            )
+                                                            showToast("调起失败，本地 APK 路径：$readablePath", danger = true)
                                                         }
                                                     }
                                                 )

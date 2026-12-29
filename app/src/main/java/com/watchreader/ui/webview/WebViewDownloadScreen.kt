@@ -89,23 +89,32 @@ fun WebViewDownloadScreen(
     }
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
+    var canInstallUnknownSources by remember { mutableStateOf(true) }
     var showMirrorEditor by remember { mutableStateOf(false) }
     var mirrorInput by remember(settings.webviewDownloadUrl) {
         mutableStateOf(settings.webviewDownloadUrl)
     }
 
     LaunchedEffect(Unit) {
-        WebViewHealthManager.inspect(context)
+        canInstallUnknownSources = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            ApkInstallerHelper.canRequestPackageInstalls(context)
+        }
+        WebViewHealthManager.inspectAsync(context)
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val recovered = WebViewHealthManager.onResumeCheckAndRecover(context)
-                if (recovered.isReady &&
-                    WebViewHealthManager.installProgressFlow.value.stage == WebViewInstallStage.INSTALLED
-                ) {
-                    toastMessage = "WebView 已安装并生效"
+                scope.launch {
+                    canInstallUnknownSources = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        ApkInstallerHelper.canRequestPackageInstalls(context)
+                    }
+                    val recovered = WebViewHealthManager.onResumeCheckAndRecoverAsync(context)
+                    if (recovered.isReady &&
+                        WebViewHealthManager.installProgressFlow.value.stage == WebViewInstallStage.INSTALLED
+                    ) {
+                        toastMessage = "WebView 已安装并生效"
+                    }
                 }
             }
         }
@@ -177,9 +186,13 @@ fun WebViewDownloadScreen(
                         WatchPalette.AccentAmber
                     )
                     is WebViewHealthStatus.Unusable -> Triple(
-                        "系统 WebView 暂不可用",
+                        if (st.isWhitelistBlocked) {
+                            "第三方 WebView 未被系统激活"
+                        } else {
+                            "系统 WebView 暂不可用"
+                        },
                         "${st.reason}\n架构：$abiLabel · API ${Build.VERSION.SDK_INT}",
-                        WatchPalette.DangerRed
+                        if (st.isWhitelistBlocked) WatchPalette.AccentAmber else WatchPalette.DangerRed
                     )
                     is WebViewHealthStatus.Missing -> Triple(
                         "未检测到系统 WebView",
@@ -209,6 +222,7 @@ fun WebViewDownloadScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     val disabledPkg = (webViewStatus as? WebViewHealthStatus.Unusable)?.disabledPackageName
+                    val whitelistBlocked = (webViewStatus as? WebViewHealthStatus.Unusable)?.isWhitelistBlocked == true
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         if (!disabledPkg.isNullOrBlank()) {
                             CompactActionPill(
@@ -221,12 +235,30 @@ fun WebViewDownloadScreen(
                                 }
                             )
                         }
+                        if (whitelistBlocked) {
+                            CompactActionPill(
+                                text = "打开系统「WebView 实现」设置",
+                                accent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val res = WebViewHealthManager.tryOpenWebViewImplementationSettings(context)
+                                    toastMessage = res.message
+                                }
+                            )
+                        }
                         CompactActionPill(
                             text = "重新检测系统 WebView",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                val st = WebViewHealthManager.inspect(context)
-                                toastMessage = if (st.isReady) "检测通过：系统 WebView 可用" else "当前仍缺少可用 WebView"
+                                scope.launch {
+                                    val st = WebViewHealthManager.inspectAsync(context)
+                                    toastMessage = when {
+                                        st.isReady -> "检测通过：系统 WebView 已激活可用"
+                                        st is WebViewHealthStatus.Unusable && st.isWhitelistBlocked ->
+                                            "第三方包未被系统白名单激活，已启用无 WebView 极速网页模式"
+                                        else -> "当前仍缺少已激活的系统 WebView"
+                                    }
+                                }
                             }
                         )
                     }
@@ -321,6 +353,20 @@ fun WebViewDownloadScreen(
                         )
                     }
 
+                    if (!progress.exportedApkPath.isNullOrBlank() &&
+                        (progress.stage == WebViewInstallStage.NEEDS_INSTALL_PERMISSION ||
+                            !canInstallUnknownSources)
+                    ) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "本地 APK 路径（鸿蒙 4 无权限时可直接读取/ADB 安装）：\n${progress.exportedApkPath}",
+                            color = WatchPalette.AccentAmber,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 13.5.sp
+                        )
+                    }
+
                     if (progress.stage == WebViewInstallStage.DOWNLOADING ||
                         progress.stage == WebViewInstallStage.VERIFYING ||
                         progress.stage == WebViewInstallStage.PAUSED ||
@@ -410,29 +456,35 @@ fun WebViewDownloadScreen(
                                     text = "流式安装已下载包（华为推荐）",
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        WebViewHealthManager.retryInstallCachedApk(
-                                            context,
-                                            ApkInstallerHelper.InstallStrategy.PREFER_SESSION
-                                        )
+                                        scope.launch {
+                                            WebViewHealthManager.retryInstallCachedApkAsync(
+                                                context,
+                                                ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                                            )
+                                        }
                                     }
                                 )
                                 CompactActionPill(
                                     text = "改用系统安装器安装（免重下）",
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        WebViewHealthManager.retryInstallCachedApk(
-                                            context,
-                                            ApkInstallerHelper.InstallStrategy.PREFER_INTENT
-                                        )
+                                        scope.launch {
+                                            WebViewHealthManager.retryInstallCachedApkAsync(
+                                                context,
+                                                ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                                            )
+                                        }
                                     }
                                 )
                                 CompactActionPill(
                                     text = "导出 APK 到下载目录手动安装",
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        WebViewHealthManager.exportCachedApkForManualInstall(context)
-                                            .onSuccess { toastMessage = "已导出到：${it.name}，可在文件管理点击安装" }
-                                            .onFailure { toastMessage = it.message ?: "导出失败" }
+                                        scope.launch {
+                                            WebViewHealthManager.exportCachedApkForManualInstallAsync(context)
+                                                .onSuccess { toastMessage = "已导出到：${it.name}，可在文件管理点击安装" }
+                                                .onFailure { toastMessage = it.message ?: "导出失败" }
+                                        }
                                     }
                                 )
                             }

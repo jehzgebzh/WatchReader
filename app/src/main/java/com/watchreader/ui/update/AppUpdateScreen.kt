@@ -90,14 +90,7 @@ fun AppUpdateScreen(
     var showConfigOverlay by remember { mutableStateOf(false) }
     var savedApks by remember { mutableStateOf<List<ApkInstallerHelper.SavedApkEntry>>(emptyList()) }
     var localActionNotice by remember { mutableStateOf<String?>(null) }
-    val signerShort = remember(context) {
-        WatchUpdateManager.getInstalledAppSignerSha256(context)
-            ?.take(12)
-            ?.uppercase()
-            ?.chunked(2)
-            ?.joinToString(":")
-            ?: "未知"
-    }
+    var signerShort by remember { mutableStateOf("读取中...") }
 
     suspend fun refreshSavedApks() {
         savedApks = withContext(Dispatchers.IO) {
@@ -105,10 +98,22 @@ fun AppUpdateScreen(
         }
     }
 
-    // Restore any paused/interrupted OTA download checkpoint on entry & scan local saved APKs
+    // Load signer fingerprint, restore paused OTA checkpoint, and scan local APKs off main thread
     LaunchedEffect(Unit) {
-        WatchUpdateManager.restorePausedStateIfPresent(context)
-        refreshSavedApks()
+        withContext(Dispatchers.IO) {
+            val signer = WatchUpdateManager.getInstalledAppSignerSha256(context)
+                ?.take(12)
+                ?.uppercase()
+                ?.chunked(2)
+                ?.joinToString(":")
+                ?: "未知"
+            WatchUpdateManager.restorePausedStateIfPresent(context)
+            val apks = ApkInstallerHelper.listSavedLocalApks(context)
+            withContext(Dispatchers.Main) {
+                signerShort = signer
+                savedApks = apks
+            }
+        }
     }
 
     LaunchedEffect(updateState.stage, updateState.savedApkPath) {
@@ -216,7 +221,7 @@ fun AppUpdateScreen(
                 val glow = when (updateState.stage) {
                     UpdateStage.UPDATE_AVAILABLE -> WatchPalette.AccentBlue
                     UpdateStage.UP_TO_DATE, UpdateStage.SAVED_LOCAL -> WatchPalette.AccentGreen
-                    UpdateStage.PAUSED -> WatchPalette.AccentAmber
+                    UpdateStage.PAUSED, UpdateStage.NEEDS_INSTALL_PERMISSION -> WatchPalette.AccentAmber
                     UpdateStage.FAILED -> WatchPalette.DangerRed
                     UpdateStage.DOWNLOADING, UpdateStage.VERIFYING -> WatchPalette.AccentPurple
                     else -> null
@@ -231,7 +236,7 @@ fun AppUpdateScreen(
                         UpdateStage.PAUSED -> "已暂停 ${updateState.percent}%"
                         UpdateStage.VERIFYING -> "三重校验中..."
                         UpdateStage.SAVED_LOCAL -> "已存本地"
-                        UpdateStage.NEEDS_INSTALL_PERMISSION -> "等待安装授权"
+                        UpdateStage.NEEDS_INSTALL_PERMISSION -> "无安装权限"
                         UpdateStage.WAITING_INSTALL_CONFIRM -> "等待系统安装"
                         UpdateStage.FAILED -> "更新失败"
                     }
@@ -345,7 +350,40 @@ fun AppUpdateScreen(
                             )
                         }
                         Spacer(modifier = Modifier.height(7.dp))
-                        if (remote != null && (updateState.stage == UpdateStage.UPDATE_AVAILABLE ||
+                        if (updateState.stage == UpdateStage.NEEDS_INSTALL_PERMISSION) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                if (!updateState.savedApkPath.isNullOrBlank()) {
+                                    Text(
+                                        text = "已保存本地 APK（文件管理 / 无线 ADB 可直接读取）：\n${updateState.savedApkPath}",
+                                        color = WatchPalette.AccentAmber,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 13.5.sp
+                                    )
+                                }
+                                CompactActionPill(
+                                    text = "打开应用设置检查安装权限",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        val opened = ApkInstallerHelper.tryOpenUnknownSourcesSettings(context)
+                                        localActionNotice = if (opened) {
+                                            "若鸿蒙 4 设置内无「允许未知应用」开关，请按上方本地 APK 路径手动/ADB 安装"
+                                        } else {
+                                            "当前系统无授权页，本地 APK 路径：${updateState.savedApkPath.orEmpty()}"
+                                        }
+                                    }
+                                )
+                                if (WatchUpdateManager.hasReadyVerifiedApk(context)) {
+                                    CompactActionPill(
+                                        text = "仍尝试调起系统安装器",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { WatchUpdateManager.retryInstallWithAlternateStrategy(context) }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(5.dp))
+                        } else if (remote != null && (updateState.stage == UpdateStage.UPDATE_AVAILABLE ||
                                 updateState.stage == UpdateStage.PAUSED ||
                                 updateState.stage == UpdateStage.SAVED_LOCAL ||
                                 updateState.stage == UpdateStage.UP_TO_DATE ||

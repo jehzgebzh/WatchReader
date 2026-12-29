@@ -22,6 +22,23 @@ data class WebChapterLink(
     val url: String
 )
 
+data class LiteWebLink(
+    val title: String,
+    val url: String,
+    val isDownloadableFile: Boolean = false,
+    val fileExt: String = ""
+)
+
+data class LiteWebPage(
+    val url: String,
+    val title: String,
+    val previewText: String,
+    val links: List<LiteWebLink>,
+    val detectedChaptersCount: Int,
+    val isAccessBlocked: Boolean = false,
+    val blockReason: String = ""
+)
+
 data class WebPageAnalysis(
     val pageUrl: String,
     val title: String,
@@ -90,6 +107,83 @@ object WebBookExtractor {
         "滑块验证",
         "captcha"
     )
+
+    private val LITE_DOWNLOAD_EXTS = setOf("txt", "epub", "zip", "json", "apk", "pdf", "rar", "7z")
+
+    /**
+     * Pure-HTTP zero-WebView interactive page fetcher for watches where the OS has no active
+     * system WebView provider (e.g. Huawei HarmonyOS 4 watches blocking third-party WebViews).
+     * Extracts clean readable preview text + clickable navigable/downloadable links.
+     */
+    suspend fun browseLiteUrl(url: String): LiteWebPage = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeInputUrl(url)
+        val resp = SourceHttpClient.getText(cleanUrl)
+        val finalUrl = resp.finalUrl.ifBlank { cleanUrl }
+        if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
+            return@withContext LiteWebPage(
+                url = finalUrl,
+                title = "访问受限 (HTTP ${resp.code})",
+                previewText = "",
+                links = emptyList(),
+                detectedChaptersCount = 0,
+                isAccessBlocked = true,
+                blockReason = "该网站返回 HTTP ${resp.code}（需要登录或存在访问限制）"
+            )
+        }
+        if (resp.code !in 200..299 || resp.bodyText.isBlank()) {
+            throw IllegalStateException("网页打开失败 (HTTP ${resp.code})")
+        }
+        parseLiteWebPage(finalUrl, resp.bodyText)
+    }
+
+    internal fun parseLiteWebPage(pageUrl: String, html: String): LiteWebPage {
+        val analysis = analyzeHtml(html, pageUrl)
+        val doc = Jsoup.parse(html, pageUrl)
+        val seenUrls = LinkedHashSet<String>()
+        val links = mutableListOf<LiteWebLink>()
+
+        for (a in doc.select("a[href]")) {
+            val absUrl = a.absUrl("href").trim()
+            if (!(absUrl.startsWith("http://", true) || absUrl.startsWith("https://", true))) continue
+            if (absUrl.equals(pageUrl, ignoreCase = true)) continue
+            val cleanTitle = a.text().replace(Regex("\\s+"), " ").trim()
+            if (cleanTitle.length < 2 || cleanTitle.length > 60) continue
+            if (!seenUrls.add(absUrl)) continue
+
+            val pathPart = absUrl.substringBefore('?').substringBefore('#')
+            val ext = pathPart.substringAfterLast('/', "").substringAfterLast('.', "").lowercase(Locale.US)
+            val isDownloadable = ext in LITE_DOWNLOAD_EXTS
+            links.add(
+                LiteWebLink(
+                    title = cleanTitle,
+                    url = absUrl,
+                    isDownloadableFile = isDownloadable,
+                    fileExt = if (isDownloadable) ext else ""
+                )
+            )
+            if (links.size >= 36) break
+        }
+
+        // Prioritize downloadable resource links first, then chapter/article links
+        val orderedLinks = links.sortedByDescending { it.isDownloadableFile }
+        val preview = analysis.singlePageText
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(18)
+            .joinToString("\n")
+            .take(900)
+
+        return LiteWebPage(
+            url = analysis.pageUrl.ifBlank { pageUrl },
+            title = analysis.title.ifBlank { pageUrl },
+            previewText = preview.ifBlank { analysis.summary },
+            links = orderedLinks,
+            detectedChaptersCount = analysis.detectedChapters.size,
+            isAccessBlocked = analysis.isAccessBlocked,
+            blockReason = analysis.blockReason
+        )
+    }
 
     suspend fun analyzeUrl(url: String): WebPageAnalysis = withContext(Dispatchers.IO) {
         val cleanUrl = normalizeInputUrl(url)

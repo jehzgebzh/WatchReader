@@ -183,4 +183,128 @@ class WebViewAutonomousServiceTest {
         assertFalse(WebViewHealthManager.shouldAutoHealOnInstallFailure(PackageInstaller.STATUS_FAILURE_STORAGE, 0))
         assertFalse(WebViewHealthManager.shouldAutoHealOnInstallFailure(PackageInstaller.STATUS_FAILURE_BLOCKED, 0))
     }
+
+    @Test
+    fun harmonyOs4InstalledThirdPartyWebViewNotActivatedIsNeverReportedAvailable() {
+        // Exact HarmonyOS 4 (API 29) scenario from watch screenshot:
+        // org.bromite.webview 108.0.5359.156 is installed on disk, but WebView.getCurrentWebViewPackage() == null
+        val status = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 29,
+            activePackageName = null,
+            activeVersionName = null,
+            installedCandidates = listOf(
+                WebViewHealthManager.InstalledProviderCandidate(
+                    packageName = "org.bromite.webview",
+                    versionName = "108.0.5359.156",
+                    enabled = true
+                )
+            ),
+            isHuaweiOrHonor = true
+        )
+        assertTrue("Installed-but-unactivated Bromite must be Unusable, got $status", status is WebViewHealthStatus.Unusable)
+        val unusable = status as WebViewHealthStatus.Unusable
+        assertFalse(unusable.isReady)
+        assertTrue(unusable.isWhitelistBlocked)
+        assertEquals("org.bromite.webview", unusable.installedInactivePackage)
+        assertTrue(unusable.reason.contains("白名单"))
+
+        // When system actually activates a provider, report Available
+        val activeStatus = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 29,
+            activePackageName = "com.huawei.webview",
+            activeVersionName = "112.0.5615.136",
+            installedCandidates = emptyList(),
+            isHuaweiOrHonor = true
+        )
+        assertTrue(activeStatus is WebViewHealthStatus.Available)
+        assertTrue(activeStatus.isReady)
+
+        // Disabled preinstalled system WebView surfaces actionable enable prompt
+        val disabledStatus = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 29,
+            activePackageName = null,
+            activeVersionName = null,
+            installedCandidates = listOf(
+                WebViewHealthManager.InstalledProviderCandidate(
+                    packageName = "com.huawei.webview",
+                    versionName = "100.0.0.1",
+                    enabled = false
+                )
+            ),
+            isHuaweiOrHonor = true
+        )
+        assertTrue(disabledStatus is WebViewHealthStatus.Unusable)
+        assertEquals("com.huawei.webview", (disabledStatus as WebViewHealthStatus.Unusable).disabledPackageName)
+
+        // Android 7.0 (API 24) without getCurrentWebViewPackage() still detects enabled package
+        val android7Status = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 24,
+            activePackageName = null,
+            activeVersionName = null,
+            installedCandidates = listOf(
+                WebViewHealthManager.InstalledProviderCandidate(
+                    packageName = "com.android.chrome",
+                    versionName = "95.0.4638.74",
+                    enabled = true
+                )
+            ),
+            isHuaweiOrHonor = false
+        )
+        assertTrue(android7Status is WebViewHealthStatus.Available)
+    }
+
+    @Test
+    fun liteZeroWebViewPageParserExtractsPreviewAndPrioritizesDownloadableLinks() {
+        val html = """
+            <html><head><title>测试小说资源页</title></head>
+            <body>
+              <article>
+                <h1>测试小说资源页</h1>
+                <p>第一段测试正文内容，确保无 WebView 极速浏览模式可以清晰提取标题、正文预览与站内链接。</p>
+                <p>第二段测试正文内容，支持点击目录链接继续浏览，也支持直链下载书源与电子书。</p>
+                <a href="/book/1001.html">第一章 初入江湖</a>
+                <a href="/files/sources.json">下载最新书源配置</a>
+                <a href="/files/demo.apk">下载工具包</a>
+                <a href="/book/1002.html">第二章 风云再起</a>
+              </article>
+            </body></html>
+        """.trimIndent()
+        val page = WebBookExtractor.parseLiteWebPage("https://novel.example.com/index.html", html)
+        assertEquals("测试小说资源页", page.title)
+        assertTrue(page.previewText.contains("第一段测试正文内容"))
+        assertEquals(4, page.links.size)
+        // Downloadable links (.json, .apk) must be prioritized at top
+        assertTrue(page.links[0].isDownloadableFile)
+        assertTrue(page.links[1].isDownloadableFile)
+        assertFalse(page.links[2].isDownloadableFile)
+        assertEquals("https://novel.example.com/book/1001.html", page.links[2].url)
+    }
+
+    @Test
+    fun runtimeWebViewInitFailurePreventsRepeatedFalsePositiveUntilProviderChanges() {
+        // Even if a modified ROM returns a non-null activePackageName, once real WebView(context)
+        // failed for that exact package@version, evaluateProviderState must keep returning Unusable.
+        val crashed = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 29,
+            activePackageName = "org.bromite.webview",
+            activeVersionName = "108.0.5359.156",
+            installedCandidates = emptyList(),
+            isHuaweiOrHonor = true,
+            priorRuntimeFailure = "org.bromite.webview@108.0.5359.156" to "UnsatisfiedLinkError"
+        )
+        assertTrue("Previously crashed provider must stay Unusable, got $crashed", crashed is WebViewHealthStatus.Unusable)
+        assertFalse(crashed.isReady)
+
+        // Once the ROM switches or upgrades to a different provider/version, it becomes Available again
+        val upgraded = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 29,
+            activePackageName = "com.huawei.webview",
+            activeVersionName = "114.0.5735.196",
+            installedCandidates = emptyList(),
+            isHuaweiOrHonor = true,
+            priorRuntimeFailure = "org.bromite.webview@108.0.5359.156" to "UnsatisfiedLinkError"
+        )
+        assertTrue("Upgraded/switched provider must recover to Available", upgraded is WebViewHealthStatus.Available)
+        assertTrue(upgraded.isReady)
+    }
 }

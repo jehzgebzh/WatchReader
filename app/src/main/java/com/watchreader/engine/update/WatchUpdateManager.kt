@@ -101,10 +101,11 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.1.7（手表端安装包本地可读保存 + 本地文件直接读取/安装 APK）\n" +
-            "• 线上更新支持「仅下载保存安装包到本地目录」：下载并三重校验后自动按版本号保存至手表公共下载目录 Download/WatchReader/（Android 10-14 免权限 MediaStore 写入）并同步备份至应用外部免权限目录，文件管理器与 ADB 均可直接读取\n" +
-            "• 线上更新页新增「本地已保存安装包」管理列表，实时展示已保存 APK 路径与大小，支持一键安装、切换安装器或删除；当前已是最新版时也可下载当前版本包备份到本地\n" +
-            "• 打通 WebView 下载页与搜书浏览器 APK 下载自动同步到本地可读目录；「本地文件」新增「已存安装包」免权限快捷页签并支持直接点击 APK 安装、切换安装器、导出或删除\n" +
+        "v3.1.8（根治鸿蒙 4 WebView 安装未激活假阳性 + 无权限提示本地 APK 路径 + 全局减负）\n" +
+            "• 根治鸿蒙 4 安装 org.bromite.webview 后误报「已就绪」却不可用的缺陷：API 26+ 严格以系统激活的 WebView.getCurrentWebViewPackage() 为准，精准识别第三方包未被鸿蒙白名单激活并提供一键跳转「WebView 实现」设置\n" +
+            "• 全面升级「无 WebView 极速网页浏览」：鸿蒙 4 零 WebView 依赖即可纯 HTTP 浏览网页、点击站内链接、直链下载书源/APK、管理下载记录与抓正文入架，并补齐表冠单帧合并滚动\n" +
+            "• 全应用 4 处 APK 安装入口（线上更新/WebView 下载/本地文件/搜书浏览器）在鸿蒙 4 无未知来源权限时明确展示本地 APK 完整路径（/sdcard/Download/WatchReader/...）\n" +
+            "• 全局主线程减负：WebView 检测、安装状态恢复、签名证书提取全部异步化/进程级缓存，彻底消除页面进场 IPC 与磁盘 I/O 卡顿\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**
@@ -150,6 +151,9 @@ object WatchUpdateManager {
 
     @Volatile
     private var pendingInstallApk: File? = null
+
+    @Volatile
+    private var cachedInstalledSigners: Set<String>? = null
 
     private data class UpdateCheckpointPayload(
         val manifest: ReleaseUpdateManifest,
@@ -365,6 +369,7 @@ object WatchUpdateManager {
      * can return null signingInfo.
      */
     fun getInstalledAppSignersSha256(context: Context): Set<String> {
+        cachedInstalledSigners?.let { return it }
         val fromPm = runCatching {
             val pm = context.packageManager
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -381,14 +386,21 @@ object WatchUpdateManager {
             }
             extractAllSignerSha256s(pkgInfo)
         }.getOrDefault(emptySet())
-        if (fromPm.isNotEmpty()) return fromPm
+        if (fromPm.isNotEmpty()) {
+            cachedInstalledSigners = fromPm
+            return fromPm
+        }
 
         // Fallback: read the installed APK's own JAR signing certificate directly
         val sourceDir = runCatching { context.applicationInfo?.sourceDir }.getOrNull()
         if (!sourceDir.isNullOrBlank()) {
             val apk = File(sourceDir)
             if (apk.exists() && apk.canRead()) {
-                return extractSignerSha256sFromApkJar(apk)
+                val fromJar = extractSignerSha256sFromApkJar(apk)
+                if (fromJar.isNotEmpty()) {
+                    cachedInstalledSigners = fromJar
+                    return fromJar
+                }
             }
         }
         return emptySet()
@@ -681,20 +693,12 @@ object WatchUpdateManager {
                     savedToPublicDownloads = savedResult?.publicDownloadSaved == true
                 )
                 withContext(Dispatchers.Main) {
-                    if (!canInstallPackages(appCtx)) {
-                        val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(appCtx)
-                        if (openedSettings) {
-                            _stateFlow.value = _stateFlow.value.copy(
-                                stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
-                                statusMessage = "安装包已存本地；请允许「腕阅」安装更新，授权返回后将自动继续安装",
-                                errorReason = null
-                            )
-                        } else {
-                            launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
-                        }
-                    } else {
-                        launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
-                    }
+                    handlePermissionAndLaunchInstall(
+                        context = appCtx,
+                        apkFile = pendingInstallApk ?: finalApk,
+                        preferredFileName = savedFileName,
+                        strategy = ApkInstallerHelper.InstallStrategy.AUTO
+                    )
                 }
                 return@withContext
             } catch (_: Exception) {
@@ -931,20 +935,12 @@ object WatchUpdateManager {
             )
 
             withContext(Dispatchers.Main) {
-                if (!canInstallPackages(appCtx)) {
-                    val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(appCtx)
-                    if (openedSettings) {
-                        _stateFlow.value = _stateFlow.value.copy(
-                            stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
-                            statusMessage = "安装包已保存到 $savedDisplayPath；请允许「腕阅」安装更新，授权返回后自动继续",
-                            errorReason = null
-                        )
-                    } else {
-                        launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
-                    }
-                } else {
-                    launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
-                }
+                handlePermissionAndLaunchInstall(
+                    context = appCtx,
+                    apkFile = pendingInstallApk ?: finalApk,
+                    preferredFileName = savedFileName,
+                    strategy = ApkInstallerHelper.InstallStrategy.AUTO
+                )
             }
         } catch (ce: CancellationException) {
             val kept = partFile.exists() && partFile.length() > 0L
@@ -1099,28 +1095,49 @@ object WatchUpdateManager {
     }
 
     /**
-     * Installs a locally saved APK file directly (with permission check + selectable strategy).
+     * Installs a locally saved APK file directly (with HarmonyOS 4 no-permission local-path guidance
+     * + selectable strategy).
      */
     fun installSavedLocalApk(
         context: Context,
         apkFile: File,
-        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO,
+        bypassPermissionGate: Boolean = false
     ): ApkInstallerHelper.InstallLaunchResult {
         val appCtx = context.applicationContext
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             return ApkInstallerHelper.InstallLaunchResult(false, "FileCheck", "本地安装包不存在或已被删除")
         }
         pendingInstallApk = apkFile
-        if (!canInstallPackages(appCtx)) {
-            val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(appCtx)
-            if (openedSettings) {
-                _stateFlow.value = _stateFlow.value.copy(
-                    stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
-                    statusMessage = "请允许「腕阅」安装应用，授权返回后将自动继续安装 ${apkFile.name}",
-                    errorReason = null
-                )
-                return ApkInstallerHelper.InstallLaunchResult(true, "安装授权设置")
-            }
+        if (!bypassPermissionGate && !canInstallPackages(appCtx)) {
+            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(appCtx, apkFile, apkFile.name)
+            val hasDedicated = ApkInstallerHelper.hasDedicatedUnknownSourcesSettings(appCtx)
+            val isHuawei = ApkInstallerHelper.isHuaweiOrHonorDevice()
+            val guidance = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+                localApkPath = readablePath,
+                isHuaweiOrHonor = isHuawei,
+                hasDedicatedSettingsUi = hasDedicated
+            )
+            val openedDedicated = if (hasDedicated) {
+                ApkInstallerHelper.tryOpenDedicatedUnknownSourcesSettings(appCtx)
+            } else false
+            _stateFlow.value = _stateFlow.value.copy(
+                stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
+                percent = 100,
+                savedApkPath = readablePath,
+                savedApkFileName = apkFile.name,
+                statusMessage = if (openedDedicated) {
+                    "请开启「允许安装未知应用」后返回继续；本地 APK：$readablePath"
+                } else {
+                    "当前无未知来源安装权限，本地 APK 路径：$readablePath"
+                },
+                errorReason = if (openedDedicated) null else guidance
+            )
+            return ApkInstallerHelper.InstallLaunchResult(
+                launched = openedDedicated,
+                method = if (openedDedicated) "安装授权设置" else "PermissionBlocked",
+                errorReason = if (openedDedicated) null else guidance
+            )
         }
         val result = ApkInstallerHelper.launchApkInstall(
             context = appCtx,
@@ -1136,13 +1153,50 @@ object WatchUpdateManager {
                 errorReason = null
             )
         } else {
+            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(appCtx, apkFile, apkFile.name)
             _stateFlow.value = _stateFlow.value.copy(
                 stage = UpdateStage.FAILED,
-                statusMessage = "无法拉起系统安装器（安装包已完好保存在本地目录）",
-                errorReason = result.errorReason ?: "请通过手表文件管理器点击已保存的 APK 安装"
+                savedApkPath = readablePath,
+                statusMessage = "无法拉起系统安装器（安装包已保存至 $readablePath）",
+                errorReason = result.errorReason ?: "请通过手表文件管理器或无线 ADB 安装：$readablePath"
             )
         }
         return result
+    }
+
+    private fun handlePermissionAndLaunchInstall(
+        context: Context,
+        apkFile: File,
+        preferredFileName: String,
+        strategy: ApkInstallerHelper.InstallStrategy
+    ) {
+        if (!canInstallPackages(context)) {
+            val readablePath = ApkInstallerHelper.ensureReadableLocalApkPath(context, apkFile, preferredFileName)
+            val hasDedicated = ApkInstallerHelper.hasDedicatedUnknownSourcesSettings(context)
+            val isHuawei = ApkInstallerHelper.isHuaweiOrHonorDevice()
+            val guidance = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+                localApkPath = readablePath,
+                isHuaweiOrHonor = isHuawei,
+                hasDedicatedSettingsUi = hasDedicated
+            )
+            val openedDedicated = if (hasDedicated) {
+                ApkInstallerHelper.tryOpenDedicatedUnknownSourcesSettings(context)
+            } else false
+            _stateFlow.value = _stateFlow.value.copy(
+                stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
+                percent = 100,
+                savedApkPath = readablePath,
+                savedApkFileName = ApkInstallerHelper.buildReadableApkFileName(preferredName = preferredFileName),
+                statusMessage = if (openedDedicated) {
+                    "请允许「腕阅」安装未知应用，返回后将自动继续；本地路径：$readablePath"
+                } else {
+                    "无未知来源安装权限，安装包已保存至：$readablePath"
+                },
+                errorReason = if (openedDedicated) null else guidance
+            )
+            return
+        }
+        launchApkInstaller(context, apkFile, strategy)
     }
 
     /**
@@ -1252,11 +1306,16 @@ object WatchUpdateManager {
         }
     }
 
-    private fun launchApkInstaller(context: Context, apkFile: File) {
+    private fun launchApkInstaller(
+        context: Context,
+        apkFile: File,
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
+    ) {
         val result = ApkInstallerHelper.launchApkInstall(
             context = context,
             apkFile = apkFile,
-            installTag = ApkInstallerHelper.TAG_APP_UPDATE
+            installTag = ApkInstallerHelper.TAG_APP_UPDATE,
+            strategy = strategy
         )
         if (result.launched) {
             _stateFlow.value = _stateFlow.value.copy(
@@ -1266,10 +1325,13 @@ object WatchUpdateManager {
                 errorReason = null
             )
         } else {
+            val readablePath = _stateFlow.value.savedApkPath?.takeIf { it.isNotBlank() }
+                ?: ApkInstallerHelper.ensureReadableLocalApkPath(context, apkFile, apkFile.name)
             _stateFlow.value = _stateFlow.value.copy(
                 stage = UpdateStage.FAILED,
-                statusMessage = "无法拉起系统安装器（现有数据完好）",
-                errorReason = result.errorReason ?: "当前手表系统限制应用内调起安装"
+                savedApkPath = readablePath,
+                statusMessage = "无法拉起系统安装器（本地 APK 已保存：$readablePath）",
+                errorReason = result.errorReason ?: "当前手表系统限制应用内调起安装，请从本地路径读取安装：$readablePath"
             )
         }
     }

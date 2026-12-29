@@ -185,6 +185,96 @@ object ApkInstallerHelper {
         }
     }
 
+    /**
+     * Checks whether the watch ROM actually exposes Android's dedicated "Install unknown apps"
+     * settings screen (`ACTION_MANAGE_UNKNOWN_APP_SOURCES`).
+     * HarmonyOS 4 watches typically strip this screen while keeping generic App Details.
+     */
+    fun hasDedicatedUnknownSourcesSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        )
+        return runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+    }
+
+    /**
+     * Pure JVM-testable detector for watches (especially Huawei HarmonyOS 4) where the app has no
+     * unknown-sources install permission and the ROM provides no dedicated permission toggle UI.
+     */
+    fun isUnknownSourcesBlockedWithoutSettings(
+        canRequestInstalls: Boolean,
+        hasDedicatedSettingsUi: Boolean
+    ): Boolean = !canRequestInstalls && !hasDedicatedSettingsUi
+
+    /**
+     * Pure JVM-testable user-facing guidance when unknown-sources install permission is missing.
+     * Always includes the exact readable local APK path so HarmonyOS 4 users immediately know where
+     * to read or install the saved package.
+     */
+    fun buildNoInstallPermissionGuidance(
+        localApkPath: String,
+        isHuaweiOrHonor: Boolean,
+        hasDedicatedSettingsUi: Boolean
+    ): String {
+        val cleanPath = localApkPath.trim().ifBlank { "/sdcard/Download/$PUBLIC_SUBDIR/" }
+        return when {
+            isHuaweiOrHonor && !hasDedicatedSettingsUi ->
+                "鸿蒙/华为手表系统限制「不允许安装未知来源应用」，已将安装包保存至本地路径：$cleanPath（可通过文件管理或无线 ADB 安装）"
+            !hasDedicatedSettingsUi ->
+                "当前手表系统无未知来源安装权限开关，已将安装包保存至本地路径：$cleanPath（请通过文件管理或 ADB 安装）"
+            else ->
+                "请先开启「允许安装未知应用」后返回继续；本地安装包路径：$cleanPath"
+        }
+    }
+
+    /**
+     * Ensures [apkFile] is mirrored to the watch's readable local directory and returns a clear,
+     * user-readable absolute path (preferring `/sdcard/Download/WatchReader/<name>` when saved to
+     * public Downloads, otherwise the permission-free app-external file path).
+     */
+    fun ensureReadableLocalApkPath(
+        context: Context,
+        apkFile: File,
+        preferredFileName: String = apkFile.name
+    ): String {
+        val appCtx = context.applicationContext
+        val cleanName = buildReadableApkFileName(preferredName = preferredFileName)
+        val saved = saveApkToReadableLocalDir(appCtx, apkFile, cleanName).getOrNull()
+        return when {
+            saved?.publicDownloadSaved == true -> {
+                val pubDir = getPublicDownloadsWatchReaderDir()
+                if (pubDir != null) File(pubDir, saved.fileName).absolutePath
+                else "/sdcard/Download/$PUBLIC_SUBDIR/${saved.fileName}"
+            }
+            saved?.appExternalFile != null -> saved.appExternalFile.absolutePath
+            else -> apkFile.absolutePath
+        }
+    }
+
+    /**
+     * Opens ONLY Android's dedicated "Install unknown apps" toggle screen (never silently falling
+     * back to a generic App Details screen that lacks the toggle on HarmonyOS 4 watches).
+     */
+    fun tryOpenDedicatedUnknownSourcesSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            if (intent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(intent)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     fun openAppDetailsSettings(context: Context, packageName: String): Boolean {
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

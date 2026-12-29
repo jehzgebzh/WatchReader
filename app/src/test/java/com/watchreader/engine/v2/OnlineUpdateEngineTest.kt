@@ -532,6 +532,51 @@ class OnlineUpdateEngineTest {
         assertEquals(sourceApk.length(), saved.appExternalFile!!.length())
     }
 
+    @Test
+    fun harmonyOs4NoInstallPermissionGuidanceExplicitlyDisplaysLocalApkPath() {
+        assertTrue(
+            ApkInstallerHelper.isUnknownSourcesBlockedWithoutSettings(
+                canRequestInstalls = false,
+                hasDedicatedSettingsUi = false
+            )
+        )
+        assertFalse(
+            ApkInstallerHelper.isUnknownSourcesBlockedWithoutSettings(
+                canRequestInstalls = true,
+                hasDedicatedSettingsUi = false
+            )
+        )
+        assertFalse(
+            ApkInstallerHelper.isUnknownSourcesBlockedWithoutSettings(
+                canRequestInstalls = false,
+                hasDedicatedSettingsUi = true
+            )
+        )
+
+        val expectedPath = "/sdcard/Download/WatchReader/WatchReader-v3.1.8-code60.apk"
+        val huaweiNoToggle = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+            localApkPath = expectedPath,
+            isHuaweiOrHonor = true,
+            hasDedicatedSettingsUi = false
+        )
+        assertTrue("Must mention HarmonyOS/Huawei restriction: $huaweiNoToggle", huaweiNoToggle.contains("鸿蒙") && huaweiNoToggle.contains("不允许安装未知来源应用"))
+        assertTrue("Must explicitly include exact local APK path: $huaweiNoToggle", huaweiNoToggle.contains(expectedPath))
+
+        val genericNoToggle = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+            localApkPath = expectedPath,
+            isHuaweiOrHonor = false,
+            hasDedicatedSettingsUi = false
+        )
+        assertTrue("Generic no-toggle guidance must include exact path: $genericNoToggle", genericNoToggle.contains(expectedPath))
+
+        val withToggle = ApkInstallerHelper.buildNoInstallPermissionGuidance(
+            localApkPath = expectedPath,
+            isHuaweiOrHonor = true,
+            hasDedicatedSettingsUi = true
+        )
+        assertTrue("Dedicated settings guidance must also include local APK path: $withToggle", withToggle.contains(expectedPath))
+    }
+
     private fun postJson(urlStr: String, json: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
