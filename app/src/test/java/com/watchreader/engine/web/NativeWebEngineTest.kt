@@ -2,6 +2,7 @@ package com.watchreader.engine.web
 
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.server.LanNetworkInfo
 import com.watchreader.server.LanNetworkKind
 import com.watchreader.server.WifiAssistantServer
@@ -34,12 +35,14 @@ class NativeWebEngineTest {
 
     @Before
     fun setUp() {
-        NativeWebEngine.clearSessionCookies()
+        NativeWebEngine.resetInMemoryForTest()
+        SourceCookieStore.resetForTest()
     }
 
     @After
     fun tearDown() {
-        NativeWebEngine.clearSessionCookies()
+        NativeWebEngine.resetInMemoryForTest()
+        SourceCookieStore.resetForTest()
     }
 
     @Test
@@ -363,6 +366,451 @@ class NativeWebEngineTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun loginFormWithoutHiddenCsrfField_submitsCleanlyAndAuthenticates() = runBlocking {
+        var capturedBodyParams: Map<String, String> = emptyMap()
+        val (serverSocket, running, serverThread) = startTestHttpServer { method, path, _, headers, bodyText, send ->
+            when (path) {
+                "/simple-login" -> {
+                    if (method.equals("GET", ignoreCase = true)) {
+                        // Login form deliberately contains ZERO hidden CSRF fields
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """
+                            <html><head><title>无CSRF简洁登录</title></head>
+                            <body>
+                              <form action="/simple-login" method="post">
+                                <input type="text" name="account" placeholder="用户名" />
+                                <input type="password" name="pwd" placeholder="密码" />
+                                <button type="submit">登录</button>
+                              </form>
+                            </body></html>
+                            """.trimIndent()
+                        )
+                    } else {
+                        capturedBodyParams = parseQueryParams(bodyText)
+                        if (capturedBodyParams["account"] == "alice" && capturedBodyParams["pwd"] == "pw123") {
+                            send(
+                                "302 Found",
+                                listOf(
+                                    "Set-Cookie: simple_sid=no_csrf_ok; Path=/; Max-Age=3600",
+                                    "Location: /bookshelf"
+                                ),
+                                ""
+                            )
+                        } else {
+                            send("401 Unauthorized", emptyList(), "认证失败")
+                        }
+                    }
+                }
+
+                "/bookshelf" -> {
+                    val cookie = headers["cookie"].orEmpty()
+                    if (cookie.contains("simple_sid=no_csrf_ok")) {
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            "<html><head><title>个人书架</title></head><body><article><p>无 CSRF 表单鉴权通过，已进入会员书架正文页，无需任何隐藏令牌字段即可读取受保护章节内容。</p></article></body></html>"
+                        )
+                    } else {
+                        send("401 Unauthorized", emptyList(), "未登录")
+                    }
+                }
+
+                else -> send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            val loginPage = NativeWebEngine.openUrl("$base/simple-login")
+            val loginForm = loginPage.forms.firstOrNull { it.isLoginForm }
+            assertNotNull("Login form without CSRF must still be detected", loginForm)
+            assertTrue("hiddenFields must be empty when form has no CSRF", loginForm!!.hiddenFields.isEmpty())
+            assertEquals(listOf("account", "pwd"), loginForm.fields.map { it.name })
+
+            val result = NativeWebEngine.submitLoginForm(
+                form = loginForm,
+                userFieldValues = mapOf("account" to "alice", "pwd" to "pw123"),
+                refererUrl = "$base/simple-login"
+            )
+            assertTrue("Login without CSRF should succeed: ${result.message}", result.success)
+            assertEquals(setOf("account", "pwd"), capturedBodyParams.keys)
+            assertTrue(result.cookieHeader.contains("simple_sid=no_csrf_ok"))
+
+            val shelf = NativeWebEngine.openUrl("$base/bookshelf")
+            assertFalse(shelf.isAccessBlocked)
+            assertTrue(shelf.fullPlainText.contains("无 CSRF 表单鉴权通过"))
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun redirectChain302_parsesSetCookiePathAndExpirationAccurately() = runBlocking {
+        var lastVipCookieHeader = ""
+        var lastVip2CookieHeader = ""
+        var lastPublicCookieHeader = ""
+        var lastAuthCookieHeader = ""
+
+        val (serverSocket, running, serverThread) = startTestHttpServer { method, path, _, headers, _, send ->
+            when (path) {
+                "/auth/login" -> {
+                    if (method.equals("GET", ignoreCase = true)) {
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """
+                            <html><head><title>登录</title></head>
+                            <body>
+                              <form action="/auth/login" method="post">
+                                <input type="text" name="u" />
+                                <input type="password" name="p" />
+                                <button type="submit">登录</button>
+                              </form>
+                            </body></html>
+                            """.trimIndent()
+                        )
+                    } else {
+                        // Hop 1 (302): sets Path=/vip future cookie + revokes old cookies via Max-Age=0 & past Expires
+                        send(
+                            "302 Found",
+                            listOf(
+                                "Set-Cookie: vip_sid=ok_vip; Path=/vip; Max-Age=3600; HttpOnly",
+                                "Set-Cookie: revoked_maxage=should_drop; Path=/; Max-Age=0",
+                                "Set-Cookie: revoked_expires=should_drop; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+                                "Location: /auth/bridge"
+                            ),
+                            ""
+                        )
+                    }
+                }
+
+                "/auth/bridge" -> {
+                    // Hop 2 (302): sets root cookie with future RFC 1123 Expires + no-Path cookie (RFC 6265 default path = /auth)
+                    send(
+                        "302 Found",
+                        listOf(
+                            "Set-Cookie: global_uid=42; Path=/; Expires=Wed, 21 Oct 2035 07:28:00 GMT",
+                            "Set-Cookie: auth_only=scoped_default",
+                            "Location: /member"
+                        ),
+                        ""
+                    )
+                }
+
+                "/member" -> {
+                    send("200 OK", emptyList(), "<html><head><title>会员中心</title></head><body><p>欢迎</p></body></html>")
+                }
+
+                "/vip/chapter1" -> {
+                    lastVipCookieHeader = headers["cookie"].orEmpty()
+                    send("200 OK", emptyList(), "<html><head><title>VIP章</title></head><body><article><p>VIP内容</p></article></body></html>")
+                }
+
+                "/vip2/other" -> {
+                    lastVip2CookieHeader = headers["cookie"].orEmpty()
+                    send("200 OK", emptyList(), "<html><head><title>VIP2</title></head><body><p>公开页</p></body></html>")
+                }
+
+                "/public/home" -> {
+                    lastPublicCookieHeader = headers["cookie"].orEmpty()
+                    send("200 OK", emptyList(), "<html><head><title>首页</title></head><body><p>首页</p></body></html>")
+                }
+
+                "/auth/profile" -> {
+                    lastAuthCookieHeader = headers["cookie"].orEmpty()
+                    send("200 OK", emptyList(), "<html><head><title>鉴权资料</title></head><body><p>资料页</p></body></html>")
+                }
+
+                else -> send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            // Pre-seed cookies that MUST be revoked by Max-Age=0 and past Expires during 302 redirect
+            NativeWebEngine.recordSetCookies(
+                "$base/",
+                listOf(
+                    "revoked_maxage=old_val; Path=/; Max-Age=3600",
+                    "revoked_expires=old_val; Path=/; Max-Age=3600"
+                )
+            )
+            val preHeader = NativeWebEngine.getCookieHeaderForUrl("$base/public/home")
+            assertTrue(preHeader.contains("revoked_maxage=old_val"))
+            assertTrue(preHeader.contains("revoked_expires=old_val"))
+
+            val loginPage = NativeWebEngine.openUrl("$base/auth/login")
+            val loginForm = loginPage.forms.first { it.isLoginForm }
+            val result = NativeWebEngine.submitLoginForm(
+                form = loginForm,
+                userFieldValues = mapOf("u" to "reader", "p" to "pass"),
+                refererUrl = "$base/auth/login"
+            )
+            assertTrue(result.success)
+
+            // 1. /vip/chapter1 receives vip_sid + global_uid, NEVER revoked or /auth-scoped cookies
+            NativeWebEngine.openUrl("$base/vip/chapter1")
+            assertTrue("vip_sid must match /vip/chapter1: $lastVipCookieHeader", lastVipCookieHeader.contains("vip_sid=ok_vip"))
+            assertTrue("global_uid must match /vip/chapter1: $lastVipCookieHeader", lastVipCookieHeader.contains("global_uid=42"))
+            assertFalse("Max-Age=0 cookie must be revoked: $lastVipCookieHeader", lastVipCookieHeader.contains("revoked_maxage"))
+            assertFalse("Past Expires cookie must be revoked: $lastVipCookieHeader", lastVipCookieHeader.contains("revoked_expires"))
+            assertFalse("/auth default-path cookie must NOT leak to /vip: $lastVipCookieHeader", lastVipCookieHeader.contains("auth_only"))
+
+            // 2. /vip2/other must NOT match Path=/vip (RFC 6265 boundary check!)
+            NativeWebEngine.openUrl("$base/vip2/other")
+            assertFalse("Path=/vip must NOT match /vip2/other: $lastVip2CookieHeader", lastVip2CookieHeader.contains("vip_sid"))
+            assertTrue(lastVip2CookieHeader.contains("global_uid=42"))
+
+            // 3. /public/home receives only global_uid
+            NativeWebEngine.openUrl("$base/public/home")
+            assertFalse(lastPublicCookieHeader.contains("vip_sid"))
+            assertFalse(lastPublicCookieHeader.contains("auth_only"))
+            assertTrue(lastPublicCookieHeader.contains("global_uid=42"))
+
+            // 4. /auth/profile receives default-path /auth cookie + global_uid, NOT /vip
+            NativeWebEngine.openUrl("$base/auth/profile")
+            assertTrue("Default-path /auth cookie must match /auth/profile: $lastAuthCookieHeader", lastAuthCookieHeader.contains("auth_only=scoped_default"))
+            assertTrue(lastAuthCookieHeader.contains("global_uid=42"))
+            assertFalse(lastAuthCookieHeader.contains("vip_sid"))
+
+            // 5. Clock-based expiry verification: Max-Age=3600 expires when nowMs advances 2 hours, while 2035 Expires remains valid
+            val twoHoursLaterMs = System.currentTimeMillis() + 2 * 3600_000L
+            val futureVipHeader = NativeWebEngine.getCookieHeaderForUrl("$base/vip/chapter1", nowMs = twoHoursLaterMs)
+            assertFalse("Max-Age=3600 cookie must expire after 2h: $futureVipHeader", futureVipHeader.contains("vip_sid"))
+            assertTrue("2035 Expires cookie must still be active after 2h: $futureVipHeader", futureVipHeader.contains("global_uid=42"))
+
+            // 6. Max-Age takes precedence over Expires per RFC 6265 §5.3
+            val fixedNow = 1_700_000_000_000L
+            val parsedPrecedence = NativeWebEngine.parseSetCookie(
+                "https://read.example.com/book/1",
+                "pref=1; Path=/; Expires=Wed, 21 Oct 2035 07:28:00 GMT; Max-Age=0",
+                nowMs = fixedNow
+            )
+            assertNotNull(parsedPrecedence)
+            assertTrue("Max-Age=0 must override future Expires", parsedPrecedence!!.isExpiredAt(fixedNow))
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun cookiePersistence_survivesWatchAppRestartForBothBrowserAndBookSource() = runBlocking {
+        val browserCookieFile = File(tempFolder.root, "native_web_cookies.json")
+        val sourceCookieFile = File(tempFolder.root, "source_auth_cookies.json")
+        val baseNowMs = System.currentTimeMillis()
+
+        val (serverSocket, running, serverThread) = startTestHttpServer { method, path, _, headers, _, send ->
+            when (path) {
+                "/login" -> {
+                    if (method.equals("GET", ignoreCase = true)) {
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """
+                            <html><head><title>持久登录</title></head>
+                            <body>
+                              <form action="/login" method="post">
+                                <input type="text" name="user" />
+                                <input type="password" name="pass" />
+                                <button type="submit">登录</button>
+                              </form>
+                            </body></html>
+                            """.trimIndent()
+                        )
+                    } else {
+                        send(
+                            "302 Found",
+                            listOf(
+                                "Set-Cookie: persist_vip=watch_keep_alive; Path=/vip; Max-Age=86400",
+                                "Set-Cookie: short_lived=soon_gone; Path=/; Max-Age=10",
+                                "Location: /member"
+                            ),
+                            ""
+                        )
+                    }
+                }
+
+                "/member" -> send("200 OK", emptyList(), "<html><body>已登录</body></html>")
+
+                "/vip/chapter2" -> {
+                    val cookie = headers["cookie"].orEmpty()
+                    if (cookie.contains("persist_vip=watch_keep_alive")) {
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            "<html><head><title>VIP 第二章</title></head><body><article><p>手表重启后会员凭证仍有效，成功读取 VIP 第二章正文内容，无需重新输入账号密码即可持续追更。</p></article></body></html>"
+                        )
+                    } else {
+                        send("401 Unauthorized", emptyList(), "登录已失效")
+                    }
+                }
+
+                else -> send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+
+            // Session 1 (before app restart): initialize disk stores, perform login & save source cookie
+            NativeWebEngine.initWithStateFile(browserCookieFile, nowMs = baseNowMs)
+            SourceCookieStore.initWithStateFile(sourceCookieFile)
+
+            val loginForm = NativeWebEngine.openUrl("$base/login").forms.first { it.isLoginForm }
+            val loginResult = NativeWebEngine.submitLoginForm(
+                form = loginForm,
+                userFieldValues = mapOf("user" to "watch_user", "pass" to "watch_pass"),
+                refererUrl = "$base/login"
+            )
+            assertTrue(loginResult.success)
+            assertTrue(browserCookieFile.exists())
+
+            SourceCookieStore.saveLoginCredentials(
+                sourceId = 88L,
+                urlOrDomain = "https://vip-source.example.com",
+                cookieHeader = loginResult.cookieHeader
+            )
+            assertTrue(sourceCookieFile.exists())
+
+            // Simulate full watch app kill / reboot: wipe all in-memory cookie caches
+            NativeWebEngine.resetInMemoryForTest()
+            SourceCookieStore.resetForTest()
+            assertEquals("", NativeWebEngine.getCookieHeaderForUrl("$base/vip/chapter2"))
+            assertFalse(SourceCookieStore.hasSavedLogin(88L))
+
+            // Session 2 (after watch restart, 60s later): reload persisted cookies from disk
+            val afterRestartMs = baseNowMs + 60_000L
+            NativeWebEngine.initWithStateFile(browserCookieFile, nowMs = afterRestartMs)
+            SourceCookieStore.initWithStateFile(sourceCookieFile)
+
+            // 1. Native browser keeps persistent Path=/vip login cookie across restart and purges expired short_lived cookie
+            val restoredVipHeader = NativeWebEngine.getCookieHeaderForUrl("$base/vip/chapter2", nowMs = afterRestartMs)
+            assertTrue("Persistent VIP cookie must survive restart: $restoredVipHeader", restoredVipHeader.contains("persist_vip=watch_keep_alive"))
+            assertFalse("Expired 10s cookie must be pruned on restart: $restoredVipHeader", restoredVipHeader.contains("short_lived"))
+            assertFalse(
+                "Path=/vip scoping must remain enforced after restart",
+                NativeWebEngine.getCookieHeaderForUrl("$base/public/page", nowMs = afterRestartMs).contains("persist_vip")
+            )
+
+            // 2. Real HTTP request to VIP chapter after restart succeeds without re-login
+            val authedDoc = NativeWebEngine.openUrl("$base/vip/chapter2")
+            assertFalse(authedDoc.isAccessBlocked)
+            assertTrue(authedDoc.fullPlainText.contains("手表重启后会员凭证仍有效"))
+
+            // 3. Book-source persisted login credentials survive restart (including Path=/vip cookie captured during login)
+            assertTrue(SourceCookieStore.hasSavedLogin(88L))
+            val sourceReqHeaders = SourceCookieStore.buildRequestHeaders(
+                88L,
+                "https://vip-source.example.com/vip/chapter2",
+                "https://vip-source.example.com"
+            )
+            assertTrue(
+                "Persisted source Cookie must survive restart: $sourceReqHeaders",
+                sourceReqHeaders["Cookie"].orEmpty().contains("persist_vip=watch_keep_alive")
+            )
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    private fun parseQueryParams(raw: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        raw.split('&').forEach { pair ->
+            if (pair.isBlank()) return@forEach
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    private fun startTestHttpServer(
+        handler: (
+            method: String,
+            path: String,
+            query: String,
+            headers: Map<String, String>,
+            bodyText: String,
+            send: (status: String, extraHeaders: List<String>, body: String) -> Unit
+        ) -> Unit
+    ): Triple<ServerSocket, AtomicBoolean, Thread> {
+        val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val running = AtomicBoolean(true)
+        val thread = Thread {
+            while (running.get()) {
+                val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.use { client ->
+                        client.soTimeout = 5_000
+                        val input = BufferedInputStream(client.getInputStream())
+                        val headerBuf = ByteArrayOutputStream()
+                        var prev3 = 0; var prev2 = 0; var prev1 = 0
+                        while (true) {
+                            val b = input.read()
+                            if (b < 0) break
+                            headerBuf.write(b)
+                            if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) break
+                            prev3 = prev2; prev2 = prev1; prev1 = b
+                        }
+                        val headerText = headerBuf.toString(StandardCharsets.ISO_8859_1.name())
+                        val lines = headerText.split("\r\n").filter { it.isNotBlank() }
+                        if (lines.isEmpty()) return@use
+                        val reqParts = lines[0].split(' ')
+                        val method = reqParts.getOrElse(0) { "GET" }
+                        val target = reqParts.getOrElse(1) { "/" }
+                        val path = target.substringBefore('?')
+                        val query = target.substringAfter('?', "")
+                        val reqHeaders = LinkedHashMap<String, String>()
+                        for (i in 1 until lines.size) {
+                            val colon = lines[i].indexOf(':')
+                            if (colon > 0) {
+                                reqHeaders[lines[i].substring(0, colon).trim().lowercase()] =
+                                    lines[i].substring(colon + 1).trim()
+                            }
+                        }
+                        val contentLen = reqHeaders["content-length"]?.toIntOrNull() ?: 0
+                        val bodyBytes = ByteArray(contentLen)
+                        var readSoFar = 0
+                        while (readSoFar < contentLen) {
+                            val n = input.read(bodyBytes, readSoFar, contentLen - readSoFar)
+                            if (n <= 0) break
+                            readSoFar += n
+                        }
+                        val bodyText = String(bodyBytes, 0, readSoFar, StandardCharsets.UTF_8)
+                        val send: (String, List<String>, String) -> Unit = { status, extraHeaders, body ->
+                            val payload = body.toByteArray(StandardCharsets.UTF_8)
+                            val sb = StringBuilder()
+                            sb.append("HTTP/1.1 ").append(status).append("\r\n")
+                            sb.append("Content-Type: text/html; charset=utf-8\r\n")
+                            sb.append("Content-Length: ").append(payload.size).append("\r\n")
+                            sb.append("Connection: close\r\n")
+                            extraHeaders.forEach { sb.append(it).append("\r\n") }
+                            sb.append("\r\n")
+                            val out = client.getOutputStream()
+                            out.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
+                            out.write(payload)
+                            out.flush()
+                        }
+                        handler(method, path, query, reqHeaders, bodyText, send)
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        return Triple(serverSocket, running, thread)
     }
 
     private fun postJson(urlStr: String, json: String): String {

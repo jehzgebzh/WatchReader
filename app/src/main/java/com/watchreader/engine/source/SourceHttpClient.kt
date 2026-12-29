@@ -4,6 +4,8 @@ import android.os.Looper
 import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.download.ResumableDownloadOutcome
 import com.watchreader.engine.download.ResumableHttpDownloader
+import com.watchreader.engine.web.NativeWebEngine
+import com.watchreader.engine.web.StoredWebCookie
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,12 +23,18 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
+data class CapturedSetCookie(
+    val responseUrl: String,
+    val headerValue: String
+)
+
 data class HttpTextResponse(
     val code: Int,
     val finalUrl: String,
     val bodyText: String,
     val contentType: String,
-    val setCookies: List<String> = emptyList()
+    val setCookies: List<String> = emptyList(),
+    val setCookieEntries: List<CapturedSetCookie> = emptyList()
 )
 
 object SourceHttpClient {
@@ -179,7 +187,51 @@ object SourceHttpClient {
     }
 
     private fun executeText(request: Request, charsetHint: String?): HttpTextResponse {
-        client.newCall(request).execute().use { resp ->
+        val inFlightCookies = LinkedHashMap<String, StoredWebCookie>()
+        val callClient = client.newBuilder()
+            .addNetworkInterceptor { chain ->
+                val origReq = chain.request()
+                val reqUrl = origReq.url.toString()
+                val nowMs = System.currentTimeMillis()
+                val reqToSend = if (inFlightCookies.isNotEmpty()) {
+                    val reqHost = NativeWebEngine.hostKey(reqUrl)
+                    val reqPath = NativeWebEngine.extractRequestPath(reqUrl)
+                    val matched = inFlightCookies.values
+                        .filter { !it.isExpiredAt(nowMs) && NativeWebEngine.domainMatches(reqHost, it) && NativeWebEngine.pathMatches(reqPath, it.path) }
+                        .sortedBy { it.path.length }
+                    if (matched.isNotEmpty()) {
+                        val merged = LinkedHashMap<String, String>()
+                        origReq.header("Cookie")?.let { existing ->
+                            SourceCookieStore.parseCookiePairs(existing).forEach { (k, v) -> merged[k] = v }
+                        }
+                        matched.forEach { c -> merged[c.name] = c.value }
+                        val headerVal = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                        origReq.newBuilder().header("Cookie", headerVal).build()
+                    } else {
+                        origReq
+                    }
+                } else {
+                    origReq
+                }
+                val hopResp = chain.proceed(reqToSend)
+                val hopSetCookies = hopResp.headers("Set-Cookie")
+                if (hopSetCookies.isNotEmpty()) {
+                    val hopNow = System.currentTimeMillis()
+                    for (raw in hopSetCookies) {
+                        val parsed = NativeWebEngine.parseSetCookie(reqUrl, raw, hopNow) ?: continue
+                        val key = "${parsed.domain}|${parsed.path}|${parsed.name}"
+                        if (parsed.isExpiredAt(hopNow)) {
+                            inFlightCookies.remove(key)
+                        } else {
+                            inFlightCookies[key] = parsed
+                        }
+                    }
+                }
+                hopResp
+            }
+            .build()
+
+        callClient.newCall(request).execute().use { resp ->
             val bytes = resp.body?.bytes() ?: ByteArray(0)
             val contentType = resp.header("Content-Type").orEmpty()
             val charset = resolveCharset(charsetHint, contentType, bytes)
@@ -190,15 +242,22 @@ object SourceHttpClient {
                 cur = cur.priorResponse
             }
             val setCookies = ArrayList<String>()
+            val setCookieEntries = ArrayList<CapturedSetCookie>()
             for (r in responseChain.asReversed()) {
-                setCookies.addAll(r.headers("Set-Cookie"))
+                val hopUrl = r.request.url.toString()
+                val hopCookies = r.headers("Set-Cookie")
+                setCookies.addAll(hopCookies)
+                hopCookies.forEach { raw ->
+                    setCookieEntries.add(CapturedSetCookie(responseUrl = hopUrl, headerValue = raw))
+                }
             }
             return HttpTextResponse(
                 code = resp.code,
                 finalUrl = resp.request.url.toString(),
                 bodyText = String(bytes, charset),
                 contentType = contentType,
-                setCookies = setCookies
+                setCookies = setCookies,
+                setCookieEntries = setCookieEntries
             )
         }
     }

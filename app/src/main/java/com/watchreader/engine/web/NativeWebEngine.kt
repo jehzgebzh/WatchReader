@@ -1,6 +1,11 @@
 package com.watchreader.engine.web
 
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.watchreader.engine.source.CapturedSetCookie
 import com.watchreader.engine.source.HttpTextResponse
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceHttpClient
@@ -10,11 +15,14 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.File
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
@@ -76,6 +84,19 @@ data class NativeWebDocument(
     val fullPlainText: String = ""
 )
 
+@Immutable
+data class StoredWebCookie(
+    val name: String,
+    val value: String,
+    val domain: String,
+    val hostOnly: Boolean = true,
+    val path: String = "/",
+    val expiresAtMs: Long = Long.MAX_VALUE,
+    val persistent: Boolean = false
+) {
+    fun isExpiredAt(nowMs: Long): Boolean = expiresAtMs <= nowMs
+}
+
 data class NativeLoginSubmitResult(
     val success: Boolean,
     val finalUrl: String,
@@ -93,6 +114,10 @@ data class NativeLoginSubmitResult(
  */
 object NativeWebEngine {
 
+    private const val PREF_NAME = "watchreader_native_web_cookies"
+    private const val KEY_COOKIES = "native_web_cookies_v1"
+    private const val MAX_STORED_COOKIES = 256
+
     private val DOWNLOAD_EXTS = setOf("txt", "epub", "zip", "json", "apk", "pdf", "rar", "7z")
     private val SKIP_INPUT_TYPES = setOf("hidden", "submit", "button", "image", "reset", "file", "checkbox", "radio")
     private val SEARCH_HINTS = listOf("search", "query", "keyword", "q", "wd", "word", "key", "s", "搜", "查", "找")
@@ -101,43 +126,260 @@ object NativeWebEngine {
     private val TOC_TEXT_PATTERNS = listOf("目录", "章节目录", "返回目录", "书页", "返回书页", "章节列表")
     private val NOISE_SELECTORS = "script, style, noscript, iframe, svg, canvas, footer, nav, .ad, .ads, .advert, #comment, .comment, .comments"
 
-    // Domain-scoped in-memory Cookie jar for zero-WebView browsing sessions
-    private val domainCookies = ConcurrentHashMap<String, MutableMap<String, String>>()
+    private val COOKIE_DATE_PATTERNS = listOf(
+        "EEE, dd MMM yyyy HH:mm:ss zzz",
+        "EEE, dd-MMM-yyyy HH:mm:ss zzz",
+        "EEE, dd MMM yy HH:mm:ss zzz",
+        "EEE, dd-MMM-yy HH:mm:ss zzz",
+        "EEEE, dd-MMM-yy HH:mm:ss zzz",
+        "EEE MMM d HH:mm:ss yyyy"
+    )
+
+    private val gson = Gson()
+    private val cookieLock = Any()
+    private var prefs: SharedPreferences? = null
+    private var backingFile: File? = null
+
+    // Keyed by "$domain|$path|$name" (RFC 6265 uniqueness tuple)
+    private val storedCookies = ConcurrentHashMap<String, StoredWebCookie>()
+
+    /**
+     * Initializes disk persistence for zero-WebView browser cookies so login sessions survive
+     * watch app restarts / background process kills while automatically pruning expired cookies.
+     */
+    fun init(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        synchronized(cookieLock) {
+            prefs = sp
+            backingFile = null
+            loadCookiesFromJsonLocked(sp.getString(KEY_COOKIES, null), nowMs)
+        }
+    }
+
+    /** File-backed initialization for pure-JVM restart persistence unit tests. */
+    internal fun initWithStateFile(stateFile: File, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(cookieLock) {
+            prefs = null
+            backingFile = stateFile
+            storedCookies.clear()
+            val raw = if (stateFile.exists()) {
+                runCatching { stateFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+            } else null
+            loadCookiesFromJsonLocked(raw, nowMs)
+        }
+    }
+
+    /** Simulates process death in tests by clearing RAM state without deleting disk state. */
+    internal fun resetInMemoryForTest() {
+        synchronized(cookieLock) {
+            prefs = null
+            backingFile = null
+            storedCookies.clear()
+        }
+    }
 
     fun clearSessionCookies() {
-        domainCookies.clear()
+        synchronized(cookieLock) {
+            storedCookies.clear()
+            persistCookiesLocked()
+        }
     }
 
     internal fun hostKey(url: String): String {
         return runCatching { URI(url.trim()).host?.lowercase(Locale.US).orEmpty() }
             .getOrDefault("")
-            .removePrefix("www.")
     }
 
-    fun recordSetCookies(url: String, setCookies: List<String>): Int {
-        if (setCookies.isEmpty()) return 0
-        val host = hostKey(url)
-        if (host.isBlank()) return 0
-        val jar = domainCookies.computeIfAbsent(host) { ConcurrentHashMap() }
-        var added = 0
-        for (raw in setCookies) {
-            val firstPair = raw.substringBefore(';').trim()
-            val eq = firstPair.indexOf('=')
-            if (eq <= 0) continue
-            val name = firstPair.substring(0, eq).trim()
-            val value = firstPair.substring(eq + 1).trim()
-            if (name.isBlank()) continue
-            if (value.equals("deleted", ignoreCase = true) || value.isEmpty()) {
-                jar.remove(name)
-            } else {
-                jar[name] = value
-                added++
+    internal fun extractRequestPath(url: String): String {
+        val rawPath = runCatching { URI(url.trim()).rawPath }.getOrNull().orEmpty()
+        return if (rawPath.startsWith("/")) rawPath else "/"
+    }
+
+    internal fun defaultCookiePath(url: String): String {
+        val reqPath = extractRequestPath(url)
+        if (reqPath.isEmpty() || !reqPath.startsWith("/")) return "/"
+        val lastSlash = reqPath.lastIndexOf('/')
+        return if (lastSlash <= 0) "/" else reqPath.substring(0, lastSlash)
+    }
+
+    internal fun pathMatches(requestPath: String, cookiePath: String): Boolean {
+        val normReq = if (requestPath.startsWith("/")) requestPath else "/$requestPath"
+        val normCookie = if (cookiePath.startsWith("/")) cookiePath else "/$cookiePath"
+        if (normReq == normCookie) return true
+        if (normReq.startsWith(normCookie)) {
+            if (normCookie.endsWith("/")) return true
+            if (normReq.length > normCookie.length && normReq[normCookie.length] == '/') return true
+        }
+        return false
+    }
+
+    internal fun domainMatches(requestHost: String, cookie: StoredWebCookie): Boolean {
+        val req = requestHost.lowercase(Locale.US)
+        val dom = cookie.domain.lowercase(Locale.US)
+        if (req.isBlank() || dom.isBlank()) return false
+        if (cookie.hostOnly) return req == dom
+        return req == dom || req.endsWith(".$dom")
+    }
+
+    internal fun parseHttpDateToEpochMs(rawDate: String): Long? {
+        val trimmed = rawDate.trim()
+        if (trimmed.isEmpty()) return null
+        val gmt = TimeZone.getTimeZone("GMT")
+        for (pattern in COOKIE_DATE_PATTERNS) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = gmt
+                    isLenient = true
+                }.parse(trimmed)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    /**
+     * Parses a single RFC 6265 `Set-Cookie` header against the exact response URL that emitted it,
+     * resolving `Domain`, `Path` (including RFC 6265 default-path), `Max-Age` (takes precedence over
+     * `Expires`), and `Expires`.
+     */
+    fun parseSetCookie(
+        responseUrl: String,
+        rawSetCookie: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): StoredWebCookie? {
+        val reqHost = hostKey(responseUrl)
+        if (reqHost.isBlank()) return null
+
+        val segments = rawSetCookie.split(';')
+        val firstPair = segments.firstOrNull()?.trim().orEmpty()
+        val eq = firstPair.indexOf('=')
+        if (eq <= 0) return null
+        val name = firstPair.substring(0, eq).trim()
+        val value = firstPair.substring(eq + 1).trim()
+        if (name.isBlank()) return null
+
+        var domainAttr: String? = null
+        var pathAttr: String? = null
+        var maxAgeSec: Long? = null
+        var expiresMs: Long? = null
+
+        for (i in 1 until segments.size) {
+            val part = segments[i].trim()
+            if (part.isEmpty()) continue
+            val aEq = part.indexOf('=')
+            if (aEq <= 0) continue
+            val attrName = part.substring(0, aEq).trim().lowercase(Locale.US)
+            val attrVal = part.substring(aEq + 1).trim()
+            when (attrName) {
+                "path" -> if (attrVal.startsWith("/")) pathAttr = attrVal
+                "domain" -> {
+                    val cleaned = attrVal.removePrefix(".").lowercase(Locale.US)
+                    if (cleaned.isNotBlank()) domainAttr = cleaned
+                }
+                "max-age" -> {
+                    val sec = attrVal.toLongOrNull()
+                    if (sec != null) maxAgeSec = sec
+                }
+                "expires" -> {
+                    val parsed = parseHttpDateToEpochMs(attrVal)
+                    if (parsed != null) expiresMs = parsed
+                }
             }
         }
-        return added
+
+        val effectiveDomain: String
+        val hostOnly: Boolean
+        if (domainAttr != null) {
+            val isIp = reqHost.all { it.isDigit() || it == '.' || it == ':' }
+            val validDomain = if (isIp) {
+                reqHost == domainAttr
+            } else {
+                reqHost == domainAttr || reqHost.endsWith(".$domainAttr")
+            }
+            if (!validDomain) return null
+            effectiveDomain = domainAttr
+            hostOnly = isIp
+        } else {
+            effectiveDomain = reqHost
+            hostOnly = true
+        }
+
+        val effectivePath = pathAttr ?: defaultCookiePath(responseUrl)
+
+        val (finalExpiresAt, persistent) = when {
+            value.equals("deleted", ignoreCase = true) || value.isEmpty() -> 0L to true
+            maxAgeSec != null -> {
+                if (maxAgeSec <= 0L) 0L to true
+                else {
+                    val deltaMs = if (maxAgeSec > Long.MAX_VALUE / 1000L) Long.MAX_VALUE - nowMs else maxAgeSec * 1000L
+                    val target = if (nowMs > Long.MAX_VALUE - deltaMs) Long.MAX_VALUE else nowMs + deltaMs
+                    target to true
+                }
+            }
+            expiresMs != null -> expiresMs to true
+            else -> Long.MAX_VALUE to false
+        }
+
+        return StoredWebCookie(
+            name = name,
+            value = value,
+            domain = effectiveDomain,
+            hostOnly = hostOnly,
+            path = effectivePath,
+            expiresAtMs = finalExpiresAt,
+            persistent = persistent
+        )
     }
 
-    fun getCookieHeaderForUrl(url: String, sourceId: Long = 0L): String {
+    fun recordSetCookies(
+        url: String,
+        setCookies: List<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        if (setCookies.isEmpty()) return 0
+        return recordCapturedSetCookies(
+            entries = setCookies.map { CapturedSetCookie(responseUrl = url, headerValue = it) },
+            nowMs = nowMs
+        )
+    }
+
+    fun recordCapturedSetCookies(
+        entries: List<CapturedSetCookie>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        if (entries.isEmpty()) return 0
+        var activeAdded = 0
+        var mutated = false
+        synchronized(cookieLock) {
+            for (entry in entries) {
+                val parsed = parseSetCookie(entry.responseUrl, entry.headerValue, nowMs) ?: continue
+                val key = cookieStorageKey(parsed.domain, parsed.path, parsed.name)
+                if (parsed.isExpiredAt(nowMs)) {
+                    if (storedCookies.remove(key) != null) {
+                        mutated = true
+                    }
+                } else {
+                    storedCookies[key] = parsed
+                    activeAdded++
+                    mutated = true
+                }
+            }
+            if (storedCookies.size > MAX_STORED_COOKIES) {
+                pruneOverflowCookiesLocked(nowMs)
+                mutated = true
+            }
+            if (mutated) {
+                persistCookiesLocked()
+            }
+        }
+        return activeAdded
+    }
+
+    fun getCookieHeaderForUrl(
+        url: String,
+        sourceId: Long = 0L,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
         val merged = LinkedHashMap<String, String>()
         if (sourceId > 0L) {
             val saved = SourceCookieStore.getCredentials(sourceId)?.cookieHeader.orEmpty()
@@ -146,11 +388,100 @@ object NativeWebEngine {
             val domainSaved = SourceCookieStore.buildRequestHeaders(0L, url, url)["Cookie"].orEmpty()
             SourceCookieStore.parseCookiePairs(domainSaved).forEach { (k, v) -> merged[k] = v }
         }
-        val host = hostKey(url)
-        if (host.isNotBlank()) {
-            domainCookies[host]?.forEach { (k, v) -> merged[k] = v }
+        val reqHost = hostKey(url)
+        val reqPath = extractRequestPath(url)
+        if (reqHost.isNotBlank()) {
+            var prunedExpired = false
+            val matching = ArrayList<StoredWebCookie>()
+            synchronized(cookieLock) {
+                val iter = storedCookies.entries.iterator()
+                while (iter.hasNext()) {
+                    val cookie = iter.next().value
+                    if (cookie.isExpiredAt(nowMs)) {
+                        iter.remove()
+                        prunedExpired = true
+                    } else if (domainMatches(reqHost, cookie) && pathMatches(reqPath, cookie.path)) {
+                        matching.add(cookie)
+                    }
+                }
+                if (prunedExpired) {
+                    persistCookiesLocked()
+                }
+            }
+            // Shorter paths first so more specific paths override if the same cookie name exists
+            matching.sortBy { it.path.length }
+            matching.forEach { c -> merged[c.name] = c.value }
         }
         return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun getAllActiveCookiesForDomain(
+        url: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val reqHost = hostKey(url)
+        if (reqHost.isBlank()) return ""
+        val merged = LinkedHashMap<String, String>()
+        val matching = ArrayList<StoredWebCookie>()
+        synchronized(cookieLock) {
+            storedCookies.values.forEach { c ->
+                if (!c.isExpiredAt(nowMs) && domainMatches(reqHost, c)) {
+                    matching.add(c)
+                }
+            }
+        }
+        matching.sortBy { it.path.length }
+        matching.forEach { c -> merged[c.name] = c.value }
+        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun cookieStorageKey(domain: String, path: String, name: String): String {
+        return "${domain.lowercase(Locale.US)}|$path|$name"
+    }
+
+    private fun pruneOverflowCookiesLocked(nowMs: Long) {
+        val expiredKeys = storedCookies.entries.filter { it.value.isExpiredAt(nowMs) }.map { it.key }
+        expiredKeys.forEach { storedCookies.remove(it) }
+        while (storedCookies.size > MAX_STORED_COOKIES) {
+            val oldest = storedCookies.entries.minByOrNull { it.value.expiresAtMs }?.key ?: break
+            storedCookies.remove(oldest)
+        }
+    }
+
+    private fun loadCookiesFromJsonLocked(raw: String?, nowMs: Long) {
+        if (raw.isNullOrBlank()) return
+        var pruned = false
+        runCatching {
+            val type = object : TypeToken<List<StoredWebCookie>>() {}.type
+            val list: List<StoredWebCookie> = gson.fromJson(raw, type) ?: emptyList()
+            for (c in list) {
+                if (c.name.isBlank() || c.domain.isBlank()) continue
+                if (c.isExpiredAt(nowMs)) {
+                    pruned = true
+                } else {
+                    storedCookies[cookieStorageKey(c.domain, c.path, c.name)] = c
+                }
+            }
+        }
+        if (pruned) {
+            persistCookiesLocked()
+        }
+    }
+
+    private fun persistCookiesLocked() {
+        val sp = prefs
+        val file = backingFile
+        if (sp == null && file == null) return
+        runCatching {
+            val json = gson.toJson(storedCookies.values.toList())
+            if (sp != null) {
+                sp.edit().putString(KEY_COOKIES, json).apply()
+            }
+            if (file != null) {
+                file.parentFile?.mkdirs()
+                file.writeText(json, StandardCharsets.UTF_8)
+            }
+        }
     }
 
     suspend fun openUrl(
@@ -214,8 +545,11 @@ object NativeWebEngine {
             refererUrl = refererUrl,
             sourceId = sourceId
         )
-        val cookieHeader = getCookieHeaderForUrl(doc.url, sourceId)
-        val cookiePairs = SourceCookieStore.parseCookiePairs(cookieHeader)
+        val mergedPairs = LinkedHashMap<String, String>()
+        SourceCookieStore.parseCookiePairs(getAllActiveCookiesForDomain(doc.url)).forEach { (k, v) -> mergedPairs[k] = v }
+        SourceCookieStore.parseCookiePairs(getCookieHeaderForUrl(doc.url, sourceId)).forEach { (k, v) -> mergedPairs[k] = v }
+        val cookieHeader = mergedPairs.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val cookiePairs = mergedPairs
         when {
             doc.isAccessBlocked -> NativeLoginSubmitResult(
                 success = false,
@@ -293,7 +627,11 @@ object NativeWebEngine {
 
     private fun processHttpResponse(requestUrl: String, resp: HttpTextResponse): NativeWebDocument {
         val finalUrl = resp.finalUrl.ifBlank { requestUrl }
-        val capturedCount = recordSetCookies(finalUrl, resp.setCookies)
+        val capturedCount = if (resp.setCookieEntries.isNotEmpty()) {
+            recordCapturedSetCookies(resp.setCookieEntries)
+        } else {
+            recordSetCookies(finalUrl, resp.setCookies)
+        }
         if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
             return NativeWebDocument(
                 url = finalUrl,

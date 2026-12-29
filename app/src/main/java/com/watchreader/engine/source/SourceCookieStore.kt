@@ -5,7 +5,10 @@ import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
+import com.watchreader.engine.web.NativeWebEngine
+import java.io.File
 import java.net.URI
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
 data class SourceLoginCredentials(
@@ -92,20 +95,41 @@ object SourceCookieStore {
     private val gson = Gson()
     private val persistLock = Any()
     private var prefs: SharedPreferences? = null
+    private var backingFile: File? = null
     private val bySourceId = ConcurrentHashMap<Long, SourceLoginCredentials>()
     private val byDomainCookies = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
 
     fun init(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs = sp
-        loadFromPrefs(sp)
+        synchronized(persistLock) {
+            prefs = sp
+            backingFile = null
+            loadFromJson(sp.getString(KEY_CREDS_MAP, null))
+        }
+    }
+
+    /** File-backed initialization for pure-JVM restart persistence unit tests. */
+    internal fun initWithStateFile(stateFile: File) {
+        synchronized(persistLock) {
+            prefs = null
+            backingFile = stateFile
+            bySourceId.clear()
+            byDomainCookies.clear()
+            val raw = if (stateFile.exists()) {
+                runCatching { stateFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+            } else null
+            loadFromJson(raw)
+        }
     }
 
     /** Clears in-memory state (useful for unit tests). */
     internal fun resetForTest() {
-        prefs = null
-        bySourceId.clear()
-        byDomainCookies.clear()
+        synchronized(persistLock) {
+            prefs = null
+            backingFile = null
+            bySourceId.clear()
+            byDomainCookies.clear()
+        }
     }
 
     fun getCredentials(sourceId: Long): SourceLoginCredentials? = bySourceId[sourceId]
@@ -162,26 +186,51 @@ object SourceCookieStore {
     }
 
     /**
-     * Captures HTTP `Set-Cookie` response headers and merges them into the source/domain store.
+     * Captures HTTP `Set-Cookie` response headers and merges them into the source/domain store,
+     * honoring RFC 6265 Max-Age / Expires revocation semantics.
      */
-    fun absorbSetCookies(sourceId: Long, requestUrl: String, setCookieHeaders: List<String>) {
+    fun absorbSetCookies(
+        sourceId: Long,
+        requestUrl: String,
+        setCookieHeaders: List<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         if (setCookieHeaders.isEmpty()) return
         val host = extractHost(requestUrl)
         val parsedNew = LinkedHashMap<String, String>()
+        val removedNames = LinkedHashSet<String>()
         for (raw in setCookieHeaders) {
-            val firstPair = raw.substringBefore(';').trim()
-            val eqIdx = firstPair.indexOf('=')
-            if (eqIdx <= 0) continue
-            val name = firstPair.substring(0, eqIdx).trim()
-            val value = firstPair.substring(eqIdx + 1).trim()
-            if (name.isNotEmpty()) {
-                parsedNew[name] = value
+            val parsed = NativeWebEngine.parseSetCookie(requestUrl, raw, nowMs)
+            if (parsed != null) {
+                if (parsed.isExpiredAt(nowMs)) {
+                    parsedNew.remove(parsed.name)
+                    removedNames.add(parsed.name)
+                } else {
+                    removedNames.remove(parsed.name)
+                    parsedNew[parsed.name] = parsed.value
+                }
+            } else {
+                val firstPair = raw.substringBefore(';').trim()
+                val eqIdx = firstPair.indexOf('=')
+                if (eqIdx <= 0) continue
+                val name = firstPair.substring(0, eqIdx).trim()
+                val value = firstPair.substring(eqIdx + 1).trim()
+                if (name.isNotEmpty()) {
+                    if (value.isEmpty() || value.equals("deleted", ignoreCase = true)) {
+                        parsedNew.remove(name)
+                        removedNames.add(name)
+                    } else {
+                        removedNames.remove(name)
+                        parsedNew[name] = value
+                    }
+                }
             }
         }
-        if (parsedNew.isEmpty()) return
+        if (parsedNew.isEmpty() && removedNames.isEmpty()) return
 
         if (host.isNotBlank()) {
             val domainMap = byDomainCookies.computeIfAbsent(host) { ConcurrentHashMap() }
+            removedNames.forEach { domainMap.remove(it) }
             domainMap.putAll(parsedNew)
         }
 
@@ -191,6 +240,7 @@ object SourceCookieStore {
                 if (prev != null && prev.cookieHeader.isNotBlank()) {
                     merged.putAll(parseCookiePairs(prev.cookieHeader))
                 }
+                removedNames.forEach { merged.remove(it) }
                 merged.putAll(parsedNew)
                 val mergedStr = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
                 SourceLoginCredentials(
@@ -293,8 +343,8 @@ object SourceCookieStore {
         }.getOrDefault("")
     }
 
-    private fun loadFromPrefs(sp: SharedPreferences) {
-        val raw = sp.getString(KEY_CREDS_MAP, null) ?: return
+    private fun loadFromJson(raw: String?) {
+        if (raw.isNullOrBlank()) return
         runCatching {
             val type = object : TypeToken<List<SourceLoginCredentials>>() {}.type
             val list: List<SourceLoginCredentials> = gson.fromJson(raw, type) ?: emptyList()
@@ -309,11 +359,19 @@ object SourceCookieStore {
     }
 
     private fun persistToPrefs() {
-        val sp = prefs ?: return
         synchronized(persistLock) {
+            val sp = prefs
+            val file = backingFile
+            if (sp == null && file == null) return
             runCatching {
-                val snapshot = bySourceId.values.toList()
-                sp.edit().putString(KEY_CREDS_MAP, gson.toJson(snapshot)).apply()
+                val json = gson.toJson(bySourceId.values.toList())
+                if (sp != null) {
+                    sp.edit().putString(KEY_CREDS_MAP, json).apply()
+                }
+                if (file != null) {
+                    file.parentFile?.mkdirs()
+                    file.writeText(json, StandardCharsets.UTF_8)
+                }
             }
         }
     }
