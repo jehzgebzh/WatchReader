@@ -285,4 +285,100 @@ class BookPageTurnAndFeaturePagerTest {
         assertTrue("Checksum finite: $checksum", checksum.isFinite())
         assertTrue("10,000 zero-alloc book-turn frame evaluations must stay ultra-fast (<50ms), was ${elapsedMs}ms", elapsedMs < 50.0)
     }
+
+    @Test
+    fun roundWatch360To480_bezelIndicatorToastOverlaysAndCrownBarNeverClip() {
+        val roundDials = listOf(
+            360 to 180,
+            390 to 195,
+            416 to 208,
+            454 to 227,
+            466 to 233,
+            480 to 240
+        )
+
+        for ((px, dp) in roundDials) {
+            val diameter = dp.toFloat()
+            val detected = WatchDeviceDetector.detectRaw(
+                manufacturer = "HUAWEI",
+                brand = "HUAWEI",
+                model = "WATCH-$px",
+                device = "watch_$px",
+                systemIsRound = true,
+                widthDp = dp,
+                heightDp = dp,
+                densityDpi = 320,
+                widthPx = px,
+                heightPx = px
+            )
+
+            // 1. Curved bottom bezel dot/arc indicator bounds under maximum swipe stretch (13.5 deg)
+            val indicator = RoundScreenGeometry.evaluateBottomBezelIndicatorBounds(
+                diameterDp = diameter,
+                pageCount = HomeHorizontalPage.entries.size
+            )
+            assertTrue(
+                "Bezel indicator must stay strictly inside ${px}px circle (clearance=${indicator.outerRadialClearanceDp}dp)",
+                indicator.fitsInsideCircle && indicator.outerRadialClearanceDp >= 5.0f
+            )
+            assertTrue(
+                "Stretched active arc must stay inside 40dp Canvas strip on ${px}px (minTopY=${indicator.minCanvasTopYDp}dp)",
+                indicator.fitsInsideCanvasStrip && indicator.minCanvasTopYDp >= 10.0f
+            )
+
+            for (marginMode in RoundMarginMode.entries) {
+                val spec = RoundScreenGeometry.buildSpec(
+                    detected = detected,
+                    presetId = WatchBrandPreset.AUTO.id,
+                    shapeOverrideId = ScreenShapeOverride.AUTO.id,
+                    roundMarginModeId = marginMode.id
+                )
+
+                // 2. Non-overlap between Home Hub content bottom and curved bezel indicator peak
+                val gapToContent = spec.homeContentBottomDp.value - indicator.highestPointFromBottomDp
+                assertTrue(
+                    "Home content bottom (${spec.homeContentBottomDp}) must clear bezel indicator peak (${indicator.highestPointFromBottomDp}dp) on ${px}px (${marginMode.id}), gap=${gapToContent}dp",
+                    gapToContent >= 5.0f
+                )
+
+                // 3. Settled WatchToastBanner (top = listVerticalEdgeDp, horizontal = modalHorizontalDp) fits inside circle
+                val toastInside = RoundScreenGeometry.isRectInsideCircle(
+                    diameterDp = diameter,
+                    horizontalInsetDp = spec.modalHorizontalDp.value,
+                    topInsetDp = spec.listVerticalEdgeDp.value,
+                    bottomInsetDp = spec.listVerticalEdgeDp.value
+                )
+                assertTrue(
+                    "Settled WatchToastBanner must not clip on ${px}px (${marginMode.id})",
+                    toastInside
+                )
+
+                // 4. Settled WatchOverlayEntrance modal card fits inside circle
+                val modalInside = RoundScreenGeometry.isRectInsideCircle(
+                    diameterDp = diameter,
+                    horizontalInsetDp = spec.modalHorizontalDp.value,
+                    topInsetDp = spec.modalVerticalDp.value,
+                    bottomInsetDp = spec.modalVerticalDp.value
+                )
+                assertTrue(
+                    "Settled WatchOverlayEntrance modal must not clip on ${px}px (${marginMode.id})",
+                    modalInside
+                )
+
+                // 5. Reader CrownAngleProgressBar (just above bottom status bar, contracted by 0.6x readerHeaderInsetDp)
+                val crownBarHInset = spec.readerHorizontalBaseDp.value + spec.readerHeaderInsetDp.value * 0.6f
+                val crownBarBottomOffset = spec.readerBottomDp.value + 16f
+                val crownBarInside = RoundScreenGeometry.isRectInsideCircle(
+                    diameterDp = diameter,
+                    horizontalInsetDp = crownBarHInset,
+                    topInsetDp = crownBarBottomOffset,
+                    bottomInsetDp = crownBarBottomOffset
+                )
+                assertTrue(
+                    "CrownAngleProgressBar (hInset=${crownBarHInset}dp, bottom=${crownBarBottomOffset}dp) must not clip on ${px}px (${marginMode.id})",
+                    crownBarInside
+                )
+            }
+        }
+    }
 }

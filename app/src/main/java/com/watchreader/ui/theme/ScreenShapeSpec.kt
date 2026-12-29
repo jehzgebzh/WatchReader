@@ -105,6 +105,57 @@ object RoundScreenGeometry {
         return (halfW * halfW + topY * topY <= rSq) && (halfW * halfW + bottomY * bottomY <= rSq)
     }
 
+    /**
+     * Geometry verification result for the curved bottom bezel page indicator on round watches.
+     */
+    data class BezelIndicatorBounds(
+        val outerRadialClearanceDp: Float,
+        val highestPointFromBottomDp: Float,
+        val minCanvasTopYDp: Float,
+        val maxHorizontalOffsetFromCenterDp: Float,
+        val fitsInsideCircle: Boolean,
+        val fitsInsideCanvasStrip: Boolean
+    )
+
+    /**
+     * Exact trigonometric bounds of [com.watchreader.ui.home.HomeHubScreen]'s curved bottom
+     * circular-bezel indicator (`HorizontalPageDotIndicator`) across all swipe offsets.
+     */
+    fun evaluateBottomBezelIndicatorBounds(
+        diameterDp: Float,
+        pageCount: Int = 5,
+        stripHeightDp: Float = 40f,
+        bezelInsetDp: Float = 9f,
+        stepDeg: Float = 8.2f,
+        maxActiveSweepDeg: Float = 13.5f,
+        strokeWidthDp: Float = 3.8f,
+        maxDotRadiusDp: Float = 2.2f * 1.45f
+    ): BezelIndicatorBounds {
+        val fullRadius = diameterDp / 2f
+        val arcRadius = (diameterDp - bezelInsetDp * 2f).coerceAtLeast(30f) / 2f
+        val halfVisualThickness = maxOf(strokeWidthDp / 2f, maxDotRadiusDp)
+        val outerRadialClearance = fullRadius - (arcRadius + halfVisualThickness)
+
+        val maxAngleFromBottomPoleDeg = stepDeg * (pageCount - 1) / 2f + maxActiveSweepDeg / 2f
+        val maxRad = maxAngleFromBottomPoleDeg * (Math.PI / 180.0)
+        val lowestYFromCenter = (arcRadius * kotlin.math.cos(maxRad)).toFloat()
+        val highestFromBottom = (fullRadius - lowestYFromCenter) + halfVisualThickness
+        val minCanvasTopY = stripHeightDp - highestFromBottom
+        val maxHorizontalFromCenter = (arcRadius * kotlin.math.sin(maxRad)).toFloat() + halfVisualThickness
+
+        val cornerDistSq = (maxHorizontalFromCenter * maxHorizontalFromCenter) +
+            ((lowestYFromCenter - halfVisualThickness) * (lowestYFromCenter - halfVisualThickness))
+        val fitsCircle = outerRadialClearance >= 2f && cornerDistSq <= fullRadius * fullRadius
+        return BezelIndicatorBounds(
+            outerRadialClearanceDp = outerRadialClearance,
+            highestPointFromBottomDp = highestFromBottom,
+            minCanvasTopYDp = minCanvasTopY,
+            maxHorizontalOffsetFromCenterDp = maxHorizontalFromCenter,
+            fitsInsideCircle = fitsCircle,
+            fitsInsideCanvasStrip = minCanvasTopY >= 1f
+        )
+    }
+
     fun buildSpec(
         detected: DetectedWatchDevice,
         presetId: String,

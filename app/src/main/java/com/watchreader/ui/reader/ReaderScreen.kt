@@ -801,11 +801,16 @@ fun ReaderScreen(
                         }
                     }
 
-                    // Draw-phase-only crown turn angle bar
+                    // Draw-phase-only crown turn angle bar (horizontally contracted on round dials to stay inside chord)
                     if (settings.crownMode == CrownMode.PAGE_TURN) {
                         CrownAngleProgressBar(
                             progressState = crownProgressState,
-                            lowSpec = lowSpec
+                            lowSpec = lowSpec,
+                            modifier = if (shapeSpec.isRound) {
+                                Modifier.padding(horizontal = shapeSpec.readerHeaderInsetDp * 0.6f)
+                            } else {
+                                Modifier
+                            }
                         )
                     }
 
@@ -1102,7 +1107,8 @@ fun ReaderScreen(
 @Composable
 private fun CrownAngleProgressBar(
     progressState: State<Float>,
-    lowSpec: Boolean
+    lowSpec: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val displayProgress = remember { Animatable(0f) }
     LaunchedEffect(progressState, lowSpec) {
@@ -1128,7 +1134,7 @@ private fun CrownAngleProgressBar(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(3.dp)
             .padding(top = 1.dp)

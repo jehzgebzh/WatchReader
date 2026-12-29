@@ -1165,9 +1165,9 @@ fun WebBookBrowserScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(
-                            start = shapeSpec.listHorizontalDp,
-                            end = shapeSpec.listHorizontalDp,
-                            top = shapeSpec.readerTopDp + 4.dp
+                            start = if (shapeSpec.isRound) shapeSpec.modalHorizontalDp else shapeSpec.listHorizontalDp,
+                            end = if (shapeSpec.isRound) shapeSpec.modalHorizontalDp else shapeSpec.listHorizontalDp,
+                            top = if (shapeSpec.isRound) shapeSpec.listVerticalEdgeDp else shapeSpec.readerTopDp + 4.dp
                         )
                 )
             }

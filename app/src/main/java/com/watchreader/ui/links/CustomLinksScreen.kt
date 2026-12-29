@@ -396,7 +396,11 @@ fun CustomLinksScreen(
                 lowSpec = lowSpec,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = shapeSpec.listVerticalEdgeDp, start = 14.dp, end = 14.dp)
+                    .padding(
+                        top = shapeSpec.listVerticalEdgeDp,
+                        start = shapeSpec.modalHorizontalDp,
+                        end = shapeSpec.modalHorizontalDp
+                    )
             )
         }
 

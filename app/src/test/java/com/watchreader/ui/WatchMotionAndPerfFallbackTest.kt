@@ -459,4 +459,76 @@ class WatchMotionAndPerfFallbackTest {
         )
         assertTrue("Similar matches should be returned", finalEvent.results.isNotEmpty())
     }
+
+    @Test
+    fun lowSpecWatch_sustained120HzCrownScrollBenchmarkAndMotionDegradationSmoothness() = runTest {
+        // Activate low-spec Android 7 / 512MB RAM profile
+        val lowSpecProfile = WatchPerfProfile.resolveProfile(
+            sdkInt = 24,
+            isLowRamDevice = true,
+            totalMemMb = 512L
+        )
+        WatchPerfProfile.overrideForTest(lowSpecProfile)
+        assertTrue(WatchPerfProfile.current.isLowSpecSmoothMode)
+
+        // Verify ALL WatchMotion tokens gracefully downgrade to short deterministic tweens & zero ambient pulse
+        assertFalse(WatchMotion.allowAmbientPulse())
+        assertEquals(WatchMotion.PRESS_SCALE_LOW_SPEC, WatchMotion.pressScale(), 0.0001f)
+        assertEquals(WatchMotion.OVERLAY_SCALE_START_LOW_SPEC, WatchMotion.overlayScaleStart(), 0.0001f)
+        assertTrue(WatchMotion.pressScaleSpec() is TweenSpec)
+        assertTrue(WatchMotion.overlayEnterSpec() is TweenSpec)
+        assertTrue(WatchMotion.navCancelSpring() is TweenSpec)
+        assertTrue(WatchMotion.pagerSnapSpec() is TweenSpec)
+        assertTrue(WatchMotion.pagerCrownSpec() is TweenSpec)
+        assertTrue(WatchMotion.progressSpec() is TweenSpec)
+        assertTrue(WatchMotion.switchThumbSpec() is TweenSpec)
+        assertTrue(WatchMotion.navSlideDurationMs() <= 110)
+
+        // Benchmark 10 seconds of sustained 120Hz optical crown scrolling (600 vsync frames, 1,200 raw events)
+        val frameClock = TestMonotonicFrameClock()
+        val dispatched = ArrayList<Float>(600)
+        var maxWaitersObserved = 0
+
+        val collectorJob = launch(frameClock) {
+            CrownEventBus.collectCoalescedScrollDeltas(
+                transform = { it.deltaPixels * 1.25f },
+                onFrameDelta = { dispatched.add(it) }
+            )
+        }
+        runCurrent()
+
+        val startNs = System.nanoTime()
+        var expectedTotal = 0.0
+        for (frame in 0 until 600) {
+            val dir = if (frame < 400) 1f else -1f
+            val baseT = 10_000L + frame * 16L
+            // Two 120Hz optical ticks arriving within a single 16.6ms frame
+            CrownEventBus.emitFromActivity(dir * 9.5f, -dir * 9.5f, baseT, "LowSpecOptical120Hz")
+            CrownEventBus.emitFromActivity(dir * 10.5f, -dir * 10.5f, baseT + 8L, "LowSpecOptical120Hz")
+            expectedTotal += (dir * 20.0) * 1.25
+            runCurrent()
+            val waiters = frameClock.pendingWaiterCount
+            if (waiters > maxWaitersObserved) maxWaitersObserved = waiters
+            frameClock.stepFrame((frame + 1) * 16_666_667L)
+            runCurrent()
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+
+        assertEquals("Exactly 1 coalesced layout dispatch per vsync frame (50% event compression)", 600, dispatched.size)
+        assertEquals("Persistent frame-drain loop must never spawn extra frame waiters", 1, maxWaitersObserved)
+        assertEquals(
+            "Zero scroll distance drift across 1,200 high-frequency ticks",
+            expectedTotal,
+            dispatched.sumOf { it.toDouble() },
+            0.05
+        )
+        assertTrue(
+            "600-frame / 1,200-event coalesced crown pipeline must stay smooth (< 500ms on JVM, was ${elapsedMs}ms)",
+            elapsedMs < 500.0
+        )
+
+        collectorJob.cancel()
+        runCurrent()
+        assertEquals("Zero leaked frame waiters after screen exit", 0, frameClock.pendingWaiterCount)
+    }
 }
