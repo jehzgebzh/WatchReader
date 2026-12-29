@@ -81,7 +81,9 @@ data class NativeWebDocument(
     val isAccessBlocked: Boolean = false,
     val blockReason: String = "",
     val capturedCookieCount: Int = 0,
-    val fullPlainText: String = ""
+    val fullPlainText: String = "",
+    val matchedSearchEngine: WebSearchEngine? = null,
+    val skippedSearchEngines: List<WebSearchEngine> = emptyList()
 )
 
 @Immutable
@@ -652,21 +654,56 @@ object NativeWebEngine {
         }
 
         var lastDoc: NativeWebDocument? = null
+        var lastEngine: WebSearchEngine? = null
         var lastError: Throwable? = null
+        val skippedEngines = mutableListOf<WebSearchEngine>()
         for (engine in engines) {
             val searchUrl = urlBuilder(query, engine)
             val attempt = runCatching { openUrl(searchUrl, sourceId = sourceId) }
             val doc = attempt.getOrNull()
             if (doc != null) {
                 lastDoc = doc
+                lastEngine = engine
                 if (!doc.isAccessBlocked && doc.links.isNotEmpty()) {
-                    return@withContext doc
+                    return@withContext doc.copy(
+                        matchedSearchEngine = engine,
+                        skippedSearchEngines = skippedEngines.toList()
+                    )
                 }
             } else {
                 lastError = attempt.exceptionOrNull()
             }
+            skippedEngines.add(engine)
         }
-        lastDoc ?: throw (lastError ?: IllegalStateException("多引擎搜书均失败，请检查手表网络或直接输入小说站网址"))
+        lastDoc?.copy(
+            matchedSearchEngine = lastEngine,
+            skippedSearchEngines = skippedEngines.filter { it != lastEngine }
+        ) ?: throw (lastError ?: IllegalStateException("多引擎搜书均失败，请检查手表网络或直接输入小说站网址"))
+    }
+
+    /**
+     * Formats a concise status badge showing which search engine actually matched in AUTO
+     * (or failover) mode so watch users can see engine switching clearly on small screens.
+     */
+    fun formatAutoEngineStatus(
+        selected: WebSearchEngine,
+        matched: WebSearchEngine?,
+        skipped: List<WebSearchEngine> = emptyList()
+    ): String {
+        if (matched == null) return ""
+        return when {
+            selected == WebSearchEngine.AUTO -> {
+                if (skipped.isEmpty()) {
+                    "自动模式 · 当前命中：${matched.label}"
+                } else {
+                    "自动模式 · 当前命中：${matched.label}（已自动跳过 ${skipped.joinToString("/") { it.label }}）"
+                }
+            }
+            matched != selected -> {
+                "已从 ${selected.label} 容灾切换至：${matched.label}"
+            }
+            else -> "当前引擎：${matched.label}"
+        }
     }
 
     suspend fun openUrl(

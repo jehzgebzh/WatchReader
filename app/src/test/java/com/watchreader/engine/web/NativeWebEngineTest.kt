@@ -952,6 +952,20 @@ class NativeWebEngineTest {
             )
             assertEquals(listOf("BING", "SOGOU", "BAIDU"), hitEngines)
             assertFalse("Failover result must not be blocked", doc.isAccessBlocked)
+            assertEquals(WebSearchEngine.BAIDU, doc.matchedSearchEngine)
+            assertEquals(listOf(WebSearchEngine.BING, WebSearchEngine.SOGOU), doc.skippedSearchEngines)
+            assertEquals(
+                "自动模式 · 当前命中：百度（已自动跳过 必应/搜狗）",
+                NativeWebEngine.formatAutoEngineStatus(
+                    WebSearchEngine.AUTO,
+                    doc.matchedSearchEngine,
+                    doc.skippedSearchEngines
+                )
+            )
+            assertEquals(
+                "自动模式 · 当前命中：必应",
+                NativeWebEngine.formatAutoEngineStatus(WebSearchEngine.AUTO, WebSearchEngine.BING, emptyList())
+            )
             assertTrue("Failover must return real novel link: ${doc.links}", doc.links.any { it.url == "$base/novel/daogui/index.html" })
         } finally {
             running.set(false)

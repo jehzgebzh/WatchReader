@@ -116,6 +116,8 @@ internal fun NativeWebBrowserView(
     var showAddressTools by remember { mutableStateOf(false) }
     var showSystemNote by remember { mutableStateOf(false) }
     var selectedSearchEngine by remember { mutableStateOf(WebSearchEngine.AUTO) }
+    var lastMatchedSearchEngine by remember { mutableStateOf<WebSearchEngine?>(null) }
+    var lastSkippedSearchEngines by remember { mutableStateOf<List<WebSearchEngine>>(emptyList()) }
     val backStack = remember { mutableListOf<String>() }
     val formValues = remember { mutableStateMapOf<String, String>() }
     val loadedBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -142,6 +144,10 @@ internal fun NativeWebBrowserView(
 
     fun applyLoadedDocument(loaded: NativeWebDocument) {
         doc = loaded
+        if (loaded.matchedSearchEngine != null) {
+            lastMatchedSearchEngine = loaded.matchedSearchEngine
+            lastSkippedSearchEngines = loaded.skippedSearchEngines
+        }
         expandFullBody = false
         onlyDownloadLinks = false
         urlInput = loaded.url
@@ -356,6 +362,12 @@ internal fun NativeWebBrowserView(
                     )
                 }
                 Spacer(modifier = Modifier.height(5.dp))
+                val activeMatchedEngine = doc?.matchedSearchEngine ?: lastMatchedSearchEngine
+                val activeSkippedEngines = if (doc?.matchedSearchEngine != null) {
+                    doc?.skippedSearchEngines.orEmpty()
+                } else {
+                    lastSkippedSearchEngines
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -366,13 +378,30 @@ internal fun NativeWebBrowserView(
                         WebSearchEngine.SOGOU,
                         WebSearchEngine.BAIDU
                     ).forEach { engine ->
+                        val isAutoHit = selectedSearchEngine == WebSearchEngine.AUTO && activeMatchedEngine == engine
                         CompactActionPill(
-                            text = engine.label,
-                            accent = selectedSearchEngine == engine,
+                            text = if (isAutoHit) "${engine.label}✓" else engine.label,
+                            accent = selectedSearchEngine == engine || isAutoHit,
                             modifier = Modifier.weight(1f),
                             onClick = { selectedSearchEngine = engine }
                         )
                     }
+                }
+                val engineStatusText = NativeWebEngine.formatAutoEngineStatus(
+                    selected = selectedSearchEngine,
+                    matched = activeMatchedEngine,
+                    skipped = activeSkippedEngines
+                )
+                if (engineStatusText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = engineStatusText,
+                        color = WatchPalette.AccentGreen,
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 val inputIsQuery = NativeWebEngine.isLikelySearchQuery(urlInput)
@@ -475,6 +504,22 @@ internal fun NativeWebBrowserView(
 
         val currentDoc = doc
         if (currentDoc != null) {
+            val docEngineBadge = NativeWebEngine.formatAutoEngineStatus(
+                selected = selectedSearchEngine,
+                matched = currentDoc.matchedSearchEngine,
+                skipped = currentDoc.skippedSearchEngines
+            )
+            if (docEngineBadge.isNotBlank() && !showAddressTools) {
+                Text(
+                    text = docEngineBadge,
+                    color = WatchPalette.AccentGreen,
+                    fontSize = 9.5.sp,
+                    lineHeight = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             // 4. Native In-Page Forms (Site Search / Login Forms rendered without WebView!)
             if (currentDoc.forms.isNotEmpty()) {
                 currentDoc.forms.take(2).forEach { form ->
