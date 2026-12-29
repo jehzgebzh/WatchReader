@@ -57,6 +57,8 @@ import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.update.ApkInstallerHelper
+import com.watchreader.engine.update.WatchUpdateManager
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.theme.WatchPalette
@@ -70,6 +72,7 @@ import java.util.Locale
 private enum class BrowserTab(val title: String, val subtitle: String) {
     STORAGE("手表存储根目录", "/sdcard 全部文件夹"),
     DOWNLOAD("下载目录", "Download 文件夹"),
+    SAVED_APKS("已存安装包", "本地 APK 目录（免权限可读）"),
     MEDIA_INDEX("公共媒体书库", "系统索引到的 TXT / EPUB"),
     APP_BOOKS("应用专属书库", "免权限目录（ADB / 传书）")
 }
@@ -81,8 +84,10 @@ private data class FileEntryItem(
     val contentUri: Uri? = null,
     val isDirectory: Boolean,
     val isSupportedBook: Boolean,
+    val isApk: Boolean = false,
     val formatTag: String,
-    val sizeText: String
+    val sizeText: String,
+    val subtitleNote: String = ""
 )
 
 @Composable
@@ -107,8 +112,10 @@ fun LocalFileBrowserScreen(
             ?: File(externalStorageRoot, "Download")
     }
     val appBooksDir = remember { bookRepository.adbImportBooksDir }
+    val savedApksDir = remember(context) { ApkInstallerHelper.getAppExternalReadableApkDir(context) }
     val hasDocPicker = remember { hasSystemDocumentPicker(context) }
     var pendingConfirmFile by remember { mutableStateOf<FileEntryItem?>(null) }
+    var pendingApkFile by remember { mutableStateOf<FileEntryItem?>(null) }
 
     var activeTab by remember {
         mutableStateOf(
@@ -189,10 +196,10 @@ fun LocalFileBrowserScreen(
     LaunchedEffect(activeTab, currentDir, onlyBooksFilter, refreshToken) {
         isLoading = true
         entries = withContext(Dispatchers.IO) {
-            if (activeTab == BrowserTab.MEDIA_INDEX) {
-                queryMediaStoreBooks(context)
-            } else {
-                listDirectoryEntries(currentDir, onlyBooksFilter)
+            when (activeTab) {
+                BrowserTab.MEDIA_INDEX -> queryMediaStoreBooks(context)
+                BrowserTab.SAVED_APKS -> querySavedLocalApks(context)
+                else -> listDirectoryEntries(currentDir, onlyBooksFilter)
             }
         }
         isLoading = false
@@ -245,9 +252,9 @@ fun LocalFileBrowserScreen(
 
     // Index of the "file_section_header" item inside LazyColumn so clicking a directory jumps right to files
     val fileSectionIndex = remember(hasStoragePerm, hasDocPicker, activeTab) {
-        // 0: title, 1..4: 4 quick tabs, 5: filter (if not MEDIA_INDEX), optional perm, optional docPicker -> section header
+        // 0: title, 1..5: quick tabs, optional filter, optional perm, optional docPicker -> section header
         var idx = 1 + BrowserTab.entries.size
-        if (activeTab != BrowserTab.MEDIA_INDEX) idx++
+        if (activeTab != BrowserTab.MEDIA_INDEX && activeTab != BrowserTab.SAVED_APKS) idx++
         if (!hasStoragePerm) idx++
         if (hasDocPicker) idx++
         idx
@@ -270,6 +277,9 @@ fun LocalFileBrowserScreen(
                     statusMessage = "访问下载目录需先点「授权访问手表存储」"
                     isError = false
                 }
+            }
+            BrowserTab.SAVED_APKS -> {
+                currentDir = savedApksDir
             }
             BrowserTab.MEDIA_INDEX -> {
                 if (!hasStoragePerm) {
@@ -345,10 +355,10 @@ fun LocalFileBrowserScreen(
             }
 
             // Filter toggle (stacked full-width)
-            if (activeTab != BrowserTab.MEDIA_INDEX) {
+            if (activeTab != BrowserTab.MEDIA_INDEX && activeTab != BrowserTab.SAVED_APKS) {
                 item(key = "filter_toggle") {
                     FullWidthMenuCard(
-                        title = if (onlyBooksFilter) "当前筛选：仅显示 TXT / EPUB" else "当前筛选：显示全部文件",
+                        title = if (onlyBooksFilter) "当前筛选：书籍 + APK 安装包" else "当前筛选：显示全部文件",
                         subtitle = "点击切换文件过滤方式",
                         selected = onlyBooksFilter,
                         onClick = { onlyBooksFilter = !onlyBooksFilter }
@@ -404,10 +414,10 @@ fun LocalFileBrowserScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = if (activeTab == BrowserTab.MEDIA_INDEX) {
-                            "位置：系统 MediaStore 公共 TXT/EPUB"
-                        } else {
-                            formatShortPath(currentDir.absolutePath, externalStorageRoot.absolutePath)
+                        text = when (activeTab) {
+                            BrowserTab.MEDIA_INDEX -> "位置：系统 MediaStore 公共 TXT/EPUB"
+                            BrowserTab.SAVED_APKS -> "位置：Download/WatchReader/ & 本地免权限安装包目录"
+                            else -> formatShortPath(currentDir.absolutePath, externalStorageRoot.absolutePath)
                         },
                         color = WatchPalette.TextSecondary,
                         fontSize = 12.sp,
@@ -427,6 +437,7 @@ fun LocalFileBrowserScreen(
             // Up one directory button (full-width, big font)
             val parent = currentDir.parentFile
             if (activeTab != BrowserTab.MEDIA_INDEX &&
+                activeTab != BrowserTab.SAVED_APKS &&
                 parent != null &&
                 currentDir.absolutePath != "/" &&
                 currentDir.absolutePath != externalStorageRoot.absolutePath
@@ -476,18 +487,21 @@ fun LocalFileBrowserScreen(
                         ) {
                             Text(
                                 text = when {
+                                    activeTab == BrowserTab.SAVED_APKS -> {
+                                        "暂无已保存的 APK 安装包，可在「线上自主更新」点击「仅下载保存安装包到本地目录」或在「WebView 下载」保存安装包。"
+                                    }
                                     !hasStoragePerm && activeTab != BrowserTab.APP_BOOKS -> {
                                         if (hasDocPicker) {
                                             "尚未获取存储权限，请向上滑动点「打开系统文件选择器」或「授权访问手表存储」。"
                                         } else {
-                                            "尚未获取存储权限，请向上滑动点「授权访问手表存储」，或选择「应用专属书库」。"
+                                            "尚未获取存储权限，请向上滑动点「授权访问手表存储」，或选择「已存安装包 / 应用专属书库」。"
                                         }
                                     }
                                     activeTab == BrowserTab.MEDIA_INDEX -> {
                                         "系统媒体库暂未扫描到公共 TXT/EPUB 文件，可切换到「手表存储根目录」或「应用专属书库」查找。"
                                     }
                                     onlyBooksFilter -> {
-                                        "此目录下暂无文件夹或 TXT/EPUB 书籍，可切换上方筛选查看全部文件。"
+                                        "此目录下暂无文件夹、书籍或 APK 安装包，可切换上方筛选查看全部文件。"
                                     }
                                     else -> "当前目录为空。"
                                 },
@@ -512,6 +526,9 @@ fun LocalFileBrowserScreen(
                                             listState.scrollToItem(fileSectionIndex)
                                         }
                                     }
+                                    item.isApk && item.file != null -> {
+                                        pendingApkFile = item
+                                    }
                                     item.isSupportedBook && item.file != null -> {
                                         pendingConfirmFile = item
                                     }
@@ -531,7 +548,7 @@ fun LocalFileBrowserScreen(
                                         }
                                     }
                                     else -> {
-                                        statusMessage = "目前仅支持导入 TXT 与 EPUB 格式"
+                                        statusMessage = "支持直接导入 TXT/EPUB 书籍或安装 APK 安装包"
                                         isError = true
                                     }
                                 }
@@ -627,6 +644,144 @@ fun LocalFileBrowserScreen(
                 }
             }
         }
+
+        // Interactive APK Install / Export / Delete overlay for locally saved APK packages
+        val apkItem = pendingApkFile
+        if (apkItem != null && apkItem.file != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(WatchPalette.PureBlack.copy(alpha = 0.94f))
+                    .padding(
+                        horizontal = shapeSpec.modalHorizontalDp,
+                        vertical = shapeSpec.modalVerticalDp
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                IosTactileCard(
+                    accentGlow = WatchPalette.AccentGreen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "本地安装包",
+                        color = WatchPalette.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${apkItem.displayName} (${apkItem.sizeText})",
+                        color = WatchPalette.AccentGreen,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = apkItem.file.absolutePath,
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.5.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CompactActionPill(
+                        text = "直接安装此 APK",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val f = apkItem.file
+                            pendingApkFile = null
+                            val res = WatchUpdateManager.installSavedLocalApk(context, f)
+                            statusMessage = if (res.launched) {
+                                "已调起${res.method}：${f.name}"
+                            } else {
+                                "安装未启动：${res.errorReason ?: "请尝试切换安装器"}"
+                            }
+                            isError = !res.launched
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "切换系统安装器安装",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val f = apkItem.file
+                            pendingApkFile = null
+                            val alt = if (ApkInstallerHelper.isHuaweiOrHonorDevice()) {
+                                ApkInstallerHelper.InstallStrategy.PREFER_INTENT
+                            } else {
+                                ApkInstallerHelper.InstallStrategy.PREFER_SESSION
+                            }
+                            val res = WatchUpdateManager.installSavedLocalApk(context, f, alt)
+                            statusMessage = if (res.launched) {
+                                "已切换至${res.method}：${f.name}"
+                            } else {
+                                "切换安装器失败：${res.errorReason ?: "请到文件管理安装"}"
+                            }
+                            isError = !res.launched
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "同步保存到 Download/WatchReader",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val f = apkItem.file
+                            pendingApkFile = null
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    ApkInstallerHelper.saveApkToReadableLocalDir(context, f, f.name)
+                                }
+                                res.onSuccess { saved ->
+                                    statusMessage = "已保存到：${saved.primaryDisplayPath}"
+                                    isError = false
+                                }.onFailure { err ->
+                                    statusMessage = "保存失败：${err.message ?: "存储不可写"}"
+                                    isError = true
+                                }
+                                refreshToken++
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "删除此安装包",
+                        danger = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val f = apkItem.file
+                            pendingApkFile = null
+                            scope.launch {
+                                val deleted = withContext(Dispatchers.IO) {
+                                    ApkInstallerHelper.deleteSavedApkEverywhere(
+                                        context,
+                                        ApkInstallerHelper.SavedApkEntry(
+                                            file = f,
+                                            fileName = f.name,
+                                            sizeBytes = f.length(),
+                                            lastModifiedMs = f.lastModified(),
+                                            locationLabel = apkItem.subtitleNote,
+                                            displayPath = f.absolutePath
+                                        )
+                                    )
+                                }
+                                statusMessage = if (deleted) "已删除安装包：${f.name}" else "无权删除该安装包"
+                                isError = !deleted
+                                refreshToken++
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    CompactActionPill(
+                        text = "取消",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { pendingApkFile = null }
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -682,14 +837,14 @@ private fun FileRowCard(
     ) {
         Text(
             text = if (item.isDirectory) "📁 ${item.displayName}" else item.displayName,
-            color = if (item.isDirectory || item.isSupportedBook) {
+            color = if (item.isDirectory || item.isSupportedBook || item.isApk) {
                 WatchPalette.TextPrimary
             } else {
                 WatchPalette.TextSecondary
             },
             fontSize = 15.sp,
             lineHeight = 20.sp,
-            fontWeight = if (item.isSupportedBook || item.isDirectory) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (item.isSupportedBook || item.isDirectory || item.isApk) FontWeight.Medium else FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
@@ -700,13 +855,21 @@ private fun FileRowCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (item.isDirectory) "文件夹 · 点击进入" else item.sizeText,
+                text = when {
+                    item.isDirectory -> "文件夹 · 点击进入"
+                    item.subtitleNote.isNotBlank() -> "${item.sizeText} · ${item.subtitleNote}"
+                    else -> item.sizeText
+                },
                 color = WatchPalette.TextSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Text(
                 text = if (item.isDirectory) "打开" else item.formatTag,
                 color = when {
+                    item.isApk -> WatchPalette.AccentAmber
                     item.isSupportedBook -> WatchPalette.AccentGreen
                     item.isDirectory -> WatchPalette.AccentBlue
                     else -> WatchPalette.TextSecondary
@@ -791,6 +954,22 @@ private fun queryMediaStoreBooks(context: Context): List<FileEntryItem> {
     return result
 }
 
+private fun querySavedLocalApks(context: Context): List<FileEntryItem> {
+    return ApkInstallerHelper.listSavedLocalApks(context).map { entry ->
+        FileEntryItem(
+            key = "saved_apk_${entry.file.absolutePath}",
+            displayName = entry.fileName,
+            file = entry.file,
+            isDirectory = false,
+            isSupportedBook = false,
+            isApk = true,
+            formatTag = "APK",
+            sizeText = formatFileSize(entry.sizeBytes),
+            subtitleNote = entry.locationLabel
+        )
+    }
+}
+
 private fun listDirectoryEntries(dir: File, onlyBooks: Boolean): List<FileEntryItem> {
     if (!dir.exists() || !dir.isDirectory) return emptyList()
     val raw = runCatching { dir.listFiles() }.getOrNull().orEmpty()
@@ -813,7 +992,8 @@ private fun listDirectoryEntries(dir: File, onlyBooks: Boolean): List<FileEntryI
         } else if (f.isFile) {
             val ext = f.extension.uppercase(Locale.US)
             val supported = ext == "TXT" || ext == "EPUB"
-            if (onlyBooks && !supported) continue
+            val isApk = ext == "APK"
+            if (onlyBooks && !supported && !isApk) continue
             result.add(
                 FileEntryItem(
                     key = f.absolutePath,
@@ -821,6 +1001,7 @@ private fun listDirectoryEntries(dir: File, onlyBooks: Boolean): List<FileEntryI
                     file = f,
                     isDirectory = false,
                     isSupportedBook = supported,
+                    isApk = isApk,
                     formatTag = ext.ifBlank { "文件" },
                     sizeText = formatFileSize(f.length())
                 )
@@ -830,7 +1011,7 @@ private fun listDirectoryEntries(dir: File, onlyBooks: Boolean): List<FileEntryI
 
     return result.sortedWith(
         compareByDescending<FileEntryItem> { it.isDirectory }
-            .thenByDescending { it.isSupportedBook }
+            .thenByDescending { it.isSupportedBook || it.isApk }
             .thenBy { it.displayName.lowercase(Locale.ROOT) }
     )
 }

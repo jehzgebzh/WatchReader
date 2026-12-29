@@ -2,6 +2,7 @@ package com.watchreader.engine.v2
 
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.prefs.ReaderPreferences
+import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.update.ManifestCheckDecision
 import com.watchreader.engine.update.ReleaseUpdateManifest
 import com.watchreader.engine.update.UpdateStage
@@ -422,6 +423,113 @@ class OnlineUpdateEngineTest {
                 "ef5829bfe0525f94d570fc917f9372079df029fb6a9771ba5f0b98040e83fdd1" in certs
             )
         }
+    }
+
+    @Test
+    fun readableApkFileNameBuildsVersionedSanitizedNames() {
+        assertEquals(
+            "WatchReader-v3.1.7-code59.apk",
+            ApkInstallerHelper.buildReadableApkFileName(
+                preferredName = "",
+                versionName = "3.1.7",
+                versionCode = 59
+            )
+        )
+        assertEquals(
+            "WatchReader-v3.1.7-code59.apk",
+            ApkInstallerHelper.buildReadableApkFileName(
+                preferredName = "watchreader-update.apk",
+                versionName = "3.1.7",
+                versionCode = 59
+            )
+        )
+        assertEquals(
+            "WatchReader-v3.1.7-code59-signed.apk",
+            ApkInstallerHelper.buildReadableApkFileName(
+                preferredName = "path/to/WatchReader-v3.1.7-code59-signed.apk",
+                versionName = "3.1.7",
+                versionCode = 59
+            )
+        )
+        assertEquals(
+            "custom_watch_pkg.apk",
+            ApkInstallerHelper.buildReadableApkFileName(preferredName = "custom:watch*pkg")
+        )
+    }
+
+    @Test
+    fun saveApkToReadableLocalDirectoriesPreservesExactBytesAndDeduplicatesScan() {
+        val sourceDir = tempFolder.newFolder("internal_stage")
+        val publicDir = tempFolder.newFolder("public_download_watchreader")
+        val appExtDir = tempFolder.newFolder("app_ext_download_watchreader")
+        val payload = ByteArray(128 * 1024) { idx -> (idx * 31).toByte() }
+        val sourceApk = File(sourceDir, "watchreader-update.apk").apply { writeBytes(payload) }
+
+        val saved = ApkInstallerHelper.saveApkToDirectoriesForTest(
+            sourceApk = sourceApk,
+            fileName = "WatchReader-v3.1.7-code59.apk",
+            publicDir = publicDir,
+            appExternalDir = appExtDir
+        )
+
+        assertTrue(saved.publicDownloadSaved)
+        assertEquals("WatchReader-v3.1.7-code59.apk", saved.fileName)
+        assertEquals(payload.size.toLong(), saved.sizeBytes)
+
+        val pubCopy = File(publicDir, "WatchReader-v3.1.7-code59.apk")
+        val extCopy = File(appExtDir, "WatchReader-v3.1.7-code59.apk")
+        assertTrue("Public readable copy must exist", pubCopy.exists())
+        assertTrue("App-external readable copy must exist", extCopy.exists())
+        assertEquals(
+            WatchUpdateManager.computeFileSha256(sourceApk),
+            WatchUpdateManager.computeFileSha256(pubCopy)
+        )
+        assertEquals(
+            WatchUpdateManager.computeFileSha256(sourceApk),
+            WatchUpdateManager.computeFileSha256(extCopy)
+        )
+
+        // Add noise files (part / staged / hidden / 0-byte) plus an older APK in appExtDir
+        File(publicDir, "incomplete.apk.part").writeBytes(byteArrayOf(1, 2, 3))
+        File(publicDir, "watchreader-update-staged.apk").writeBytes(byteArrayOf(1, 2, 3))
+        File(publicDir, ".hidden.apk").writeBytes(byteArrayOf(1, 2, 3))
+        File(publicDir, "empty.apk").writeBytes(ByteArray(0))
+        val olderApk = File(appExtDir, "SystemWebView.apk").apply {
+            writeBytes(ByteArray(2048) { 7 })
+            setLastModified(System.currentTimeMillis() - 60_000L)
+        }
+        pubCopy.setLastModified(System.currentTimeMillis())
+
+        val scanned = ApkInstallerHelper.scanSavedApksInDirectories(
+            listOf(
+                publicDir to "公共下载目录",
+                appExtDir to "本地安装包目录"
+            )
+        )
+        assertEquals("Should deduplicate WatchReader APK and ignore temp/staged/empty files", 2, scanned.size)
+        assertEquals("WatchReader-v3.1.7-code59.apk", scanned[0].fileName)
+        assertEquals("公共下载目录", scanned[0].locationLabel)
+        assertEquals(olderApk.name, scanned[1].fileName)
+        assertEquals("本地安装包目录", scanned[1].locationLabel)
+    }
+
+    @Test
+    fun saveApkFallsBackToAppExternalDirWhenPublicDirUnavailable() {
+        val sourceDir = tempFolder.newFolder("internal_stage_2")
+        val appExtDir = tempFolder.newFolder("app_ext_only")
+        val sourceApk = File(sourceDir, "watchreader-update.apk").apply {
+            writeBytes("PK\u0003\u0004mock_apk_bytes".toByteArray(StandardCharsets.UTF_8))
+        }
+
+        val saved = ApkInstallerHelper.saveApkToDirectoriesForTest(
+            sourceApk = sourceApk,
+            fileName = "WatchReader-v3.1.7-code59.apk",
+            publicDir = null,
+            appExternalDir = appExtDir
+        )
+        assertFalse(saved.publicDownloadSaved)
+        assertTrue(saved.appExternalFile != null && saved.appExternalFile!!.exists())
+        assertEquals(sourceApk.length(), saved.appExternalFile!!.length())
     }
 
     private fun postJson(urlStr: String, json: String): String {

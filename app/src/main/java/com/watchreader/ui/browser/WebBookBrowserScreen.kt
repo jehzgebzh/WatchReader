@@ -226,7 +226,12 @@ fun WebBookBrowserScreen(
     ) {
         val fileName = decision.suggestedFileName
         val isBook = decision.category == BrowserDownloadPolicy.DownloadCategory.BOOK
-        val targetDir = if (isBook) booksDir else downloadsDir
+        val isApk = decision.extension.equals("apk", ignoreCase = true)
+        val targetDir = when {
+            isBook -> booksDir
+            isApk -> ApkInstallerHelper.getAppExternalReadableApkDir(context)
+            else -> downloadsDir
+        }
         val destFile = File(targetDir, fileName)
 
         val reqHeaders = LinkedHashMap<String, String>()
@@ -245,6 +250,10 @@ fun WebBookBrowserScreen(
             headers = reqHeaders,
             autoImportToShelf = isBook,
             bookRepository = bookRepository,
+            onApkDownloaded = { downloadedFile, apkName ->
+                ApkInstallerHelper.saveApkToReadableLocalDir(context, downloadedFile, apkName)
+                    .getOrNull()?.primaryDisplayPath
+            },
             onBookImported = { bookId, title, chapters ->
                 scope.launch {
                     savedBookId = bookId

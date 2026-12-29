@@ -52,6 +52,7 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.device.WatchPerfProfile
+import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.update.UpdateStage
 import com.watchreader.engine.update.WatchUpdateManager
 import com.watchreader.ui.bookshelf.CompactActionPill
@@ -60,7 +61,10 @@ import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * Watch-side Autonomous Online Update screen:
@@ -84,6 +88,8 @@ fun AppUpdateScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showConfigOverlay by remember { mutableStateOf(false) }
+    var savedApks by remember { mutableStateOf<List<ApkInstallerHelper.SavedApkEntry>>(emptyList()) }
+    var localActionNotice by remember { mutableStateOf<String?>(null) }
     val signerShort = remember(context) {
         WatchUpdateManager.getInstalledAppSignerSha256(context)
             ?.take(12)
@@ -93,9 +99,26 @@ fun AppUpdateScreen(
             ?: "未知"
     }
 
-    // Restore any paused/interrupted OTA download checkpoint on entry
+    suspend fun refreshSavedApks() {
+        savedApks = withContext(Dispatchers.IO) {
+            ApkInstallerHelper.listSavedLocalApks(context)
+        }
+    }
+
+    // Restore any paused/interrupted OTA download checkpoint on entry & scan local saved APKs
     LaunchedEffect(Unit) {
         WatchUpdateManager.restorePausedStateIfPresent(context)
+        refreshSavedApks()
+    }
+
+    LaunchedEffect(updateState.stage, updateState.savedApkPath) {
+        if (updateState.stage == UpdateStage.SAVED_LOCAL ||
+            updateState.stage == UpdateStage.WAITING_INSTALL_CONFIRM ||
+            updateState.stage == UpdateStage.UP_TO_DATE ||
+            !updateState.savedApkPath.isNullOrBlank()
+        ) {
+            refreshSavedApks()
+        }
     }
 
     // Auto-resume installation after unknown-sources permission grant
@@ -192,7 +215,7 @@ fun AppUpdateScreen(
             item(key = "status_card") {
                 val glow = when (updateState.stage) {
                     UpdateStage.UPDATE_AVAILABLE -> WatchPalette.AccentBlue
-                    UpdateStage.UP_TO_DATE -> WatchPalette.AccentGreen
+                    UpdateStage.UP_TO_DATE, UpdateStage.SAVED_LOCAL -> WatchPalette.AccentGreen
                     UpdateStage.PAUSED -> WatchPalette.AccentAmber
                     UpdateStage.FAILED -> WatchPalette.DangerRed
                     UpdateStage.DOWNLOADING, UpdateStage.VERIFYING -> WatchPalette.AccentPurple
@@ -207,6 +230,7 @@ fun AppUpdateScreen(
                         UpdateStage.DOWNLOADING -> "下载中 ${updateState.percent}%"
                         UpdateStage.PAUSED -> "已暂停 ${updateState.percent}%"
                         UpdateStage.VERIFYING -> "三重校验中..."
+                        UpdateStage.SAVED_LOCAL -> "已存本地"
                         UpdateStage.NEEDS_INSTALL_PERMISSION -> "等待安装授权"
                         UpdateStage.WAITING_INSTALL_CONFIRM -> "等待系统安装"
                         UpdateStage.FAILED -> "更新失败"
@@ -244,6 +268,16 @@ fun AppUpdateScreen(
                         Text(
                             text = "失败原因：${updateState.errorReason}",
                             color = WatchPalette.DangerRed,
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.5.sp
+                        )
+                    }
+
+                    if (!updateState.savedApkPath.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "本地保存路径：${updateState.savedApkPath}",
+                            color = WatchPalette.AccentGreen,
                             fontSize = 9.5.sp,
                             lineHeight = 13.5.sp
                         )
@@ -313,28 +347,59 @@ fun AppUpdateScreen(
                         Spacer(modifier = Modifier.height(7.dp))
                         if (remote != null && (updateState.stage == UpdateStage.UPDATE_AVAILABLE ||
                                 updateState.stage == UpdateStage.PAUSED ||
+                                updateState.stage == UpdateStage.SAVED_LOCAL ||
+                                updateState.stage == UpdateStage.UP_TO_DATE ||
                                 updateState.stage == UpdateStage.FAILED)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                CompactActionPill(
-                                    text = when {
-                                        updateState.stage == UpdateStage.PAUSED ->
-                                            "继续下载更新（断点续传 ${updateState.percent}%）"
-                                        updateState.stage == UpdateStage.FAILED && updateState.downloadedBytes > 0L ->
-                                            "继续 / 重试下载（断点续传）"
-                                        updateState.stage == UpdateStage.FAILED ->
-                                            "重试下载并安装"
-                                        else -> "下载校验并自主安装"
-                                    },
-                                    accent = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                        WatchUpdateManager.startDownloadVerifyAndInstall(context, remote)
-                                    }
-                                )
+                                if (updateState.stage != UpdateStage.UP_TO_DATE && updateState.stage != UpdateStage.SAVED_LOCAL) {
+                                    CompactActionPill(
+                                        text = when {
+                                            updateState.stage == UpdateStage.PAUSED ->
+                                                "继续下载并安装（断点续传 ${updateState.percent}%）"
+                                            updateState.stage == UpdateStage.FAILED && updateState.downloadedBytes > 0L ->
+                                                "继续 / 重试下载并安装"
+                                            updateState.stage == UpdateStage.FAILED ->
+                                                "重试下载并安装"
+                                            else -> "下载校验并自主安装"
+                                        },
+                                        accent = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                            WatchUpdateManager.startDownloadVerifyAndInstall(context, remote)
+                                        }
+                                    )
+                                }
+                                if (updateState.stage != UpdateStage.SAVED_LOCAL) {
+                                    CompactActionPill(
+                                        text = if (updateState.stage == UpdateStage.UP_TO_DATE) {
+                                            "下载当前版本 APK 到本地保存"
+                                        } else {
+                                            "仅下载保存安装包到本地目录"
+                                        },
+                                        accent = updateState.stage == UpdateStage.UP_TO_DATE,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                            WatchUpdateManager.startDownloadAndSaveOnly(context, remote)
+                                        }
+                                    )
+                                } else {
+                                    CompactActionPill(
+                                        text = "立即安装已保存的安装包",
+                                        accent = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                            WatchUpdateManager.startDownloadVerifyAndInstall(context, remote)
+                                        }
+                                    )
+                                }
                                 if (WatchUpdateManager.hasReadyVerifiedApk(context) &&
-                                    (updateState.stage == UpdateStage.FAILED || updateState.stage == UpdateStage.WAITING_INSTALL_CONFIRM)
+                                    (updateState.stage == UpdateStage.FAILED ||
+                                        updateState.stage == UpdateStage.SAVED_LOCAL ||
+                                        updateState.stage == UpdateStage.WAITING_INSTALL_CONFIRM)
                                 ) {
                                     CompactActionPill(
                                         text = "切换系统安装器重试",
@@ -342,7 +407,7 @@ fun AppUpdateScreen(
                                         onClick = { WatchUpdateManager.retryInstallWithAlternateStrategy(context) }
                                     )
                                 }
-                                if (updateState.stage == UpdateStage.PAUSED || updateState.downloadedBytes > 0L) {
+                                if (updateState.stage == UpdateStage.PAUSED || updateState.downloadedBytes > 0L && updateState.stage != UpdateStage.SAVED_LOCAL) {
                                     CompactActionPill(
                                         text = "取消并清理临时文件",
                                         danger = true,
@@ -369,6 +434,133 @@ fun AppUpdateScreen(
                                 }
                             }
                         )
+                    }
+                }
+            }
+
+            item(key = "saved_local_apks") {
+                IosTactileCard(
+                    accentGlow = if (savedApks.isNotEmpty()) WatchPalette.AccentGreen else null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "本地已保存安装包 (${savedApks.size})",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        CompactActionPill(
+                            text = "刷新",
+                            onClick = {
+                                scope.launch {
+                                    refreshSavedApks()
+                                    localActionNotice = "已刷新本地目录（共 ${savedApks.size} 个安装包）"
+                                }
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "保存目录：Download/WatchReader/（同步备份至应用外部目录，手表文件管理器与本应用「本地文件」均可直接读取）",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.sp,
+                        lineHeight = 13.sp
+                    )
+                    if (!localActionNotice.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = localActionNotice.orEmpty(),
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.sp
+                        )
+                    }
+                    if (savedApks.isEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "暂无已保存安装包，检测更新后可点击「仅下载保存安装包到本地目录」自动落盘。",
+                            color = WatchPalette.TextSecondary,
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.5.sp
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            savedApks.forEach { apk ->
+                                val sizeMb = String.format(Locale.US, "%.2fMB", apk.sizeBytes / (1024.0 * 1024.0))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(WatchPalette.SurfaceDark)
+                                        .border(0.6.dp, WatchPalette.GlassBorderSubtle, RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = apk.fileName,
+                                        color = WatchPalette.TextPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$sizeMb · ${apk.locationLabel}",
+                                        color = WatchPalette.AccentBlue,
+                                        fontSize = 9.sp
+                                    )
+                                    Text(
+                                        text = apk.displayPath,
+                                        color = WatchPalette.TextSecondary,
+                                        fontSize = 8.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        CompactActionPill(
+                                            text = "安装",
+                                            accent = true,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                val res = WatchUpdateManager.installSavedLocalApk(context, apk.file)
+                                                localActionNotice = if (res.launched) {
+                                                    "已调起${res.method}：${apk.fileName}"
+                                                } else {
+                                                    res.errorReason ?: "调起安装失败"
+                                                }
+                                            }
+                                        )
+                                        CompactActionPill(
+                                            text = "删除",
+                                            danger = true,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                scope.launch {
+                                                    val ok = withContext(Dispatchers.IO) {
+                                                        ApkInstallerHelper.deleteSavedApkEverywhere(context, apk)
+                                                    }
+                                                    refreshSavedApks()
+                                                    localActionNotice = if (ok) {
+                                                        "已删除：${apk.fileName}"
+                                                    } else {
+                                                        "删除失败或文件已被移除"
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -9,6 +9,15 @@
     <external-files-path
         name="external_apk_installer"
         path="apk_installer/" />
+    <external-files-path
+        name="external_downloads"
+        path="Download/" />
+    <external-files-path
+        name="external_downloads_legacy"
+        path="Downloads/" />
+    <external-path
+        name="public_downloads_watchreader"
+        path="Download/WatchReader/" />
     <cache-path
         name="webview_installer"
         path="webview_installer/" />

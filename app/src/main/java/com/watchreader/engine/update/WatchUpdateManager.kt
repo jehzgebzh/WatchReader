@@ -58,6 +58,7 @@ enum class UpdateStage {
     DOWNLOADING,
     PAUSED,
     VERIFYING,
+    SAVED_LOCAL,
     NEEDS_INSTALL_PERMISSION,
     WAITING_INSTALL_CONFIRM,
     FAILED
@@ -72,7 +73,10 @@ data class WatchUpdateState(
     val totalBytes: Long = -1L,
     val statusMessage: String = "",
     val errorReason: String? = null,
-    val lastCheckedAtMs: Long = 0L
+    val lastCheckedAtMs: Long = 0L,
+    val savedApkPath: String? = null,
+    val savedApkFileName: String? = null,
+    val savedToPublicDownloads: Boolean = false
 )
 
 sealed class ManifestCheckDecision {
@@ -97,10 +101,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.1.6（完善在线/本地书架空目录与加载失败时的选章容错与回归测试）\n" +
-            "• 消除空目录/加载失败假死：为选章器补齐 isLoadingToc 与 tocErrorMessage 状态管理，在线书目录拉取失败或为空时明确展示原因并提供一键「重新刷新在线目录」「在线换源」；本地书分章为空或失败时直接提供「重新智能分章」恢复，不再卡在加载中\n" +
-            "• 全链路自由选章（在线书架 + 本地书架）：支持搜章名、输章号直跳、首章/当前/50%/末章/正倒序/±10/±100 快跳与防竞态切章\n" +
-            "• 补齐在线与本地空目录、加载失败、恢复重试与空列表边界全套单元测试，139/139 测试与 lintVitalRelease 全部通过（0 警告）\n" +
+        "v3.1.7（手表端安装包本地可读保存 + 本地文件直接读取/安装 APK）\n" +
+            "• 线上更新支持「仅下载保存安装包到本地目录」：下载并三重校验后自动按版本号保存至手表公共下载目录 Download/WatchReader/（Android 10-14 免权限 MediaStore 写入）并同步备份至应用外部免权限目录，文件管理器与 ADB 均可直接读取\n" +
+            "• 线上更新页新增「本地已保存安装包」管理列表，实时展示已保存 APK 路径与大小，支持一键安装、切换安装器或删除；当前已是最新版时也可下载当前版本包备份到本地\n" +
+            "• 打通 WebView 下载页与搜书浏览器 APK 下载自动同步到本地可读目录；「本地文件」新增「已存安装包」免权限快捷页签并支持直接点击 APK 安装、切换安装器、导出或删除\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**
@@ -213,8 +217,32 @@ object WatchUpdateManager {
         val appCtx = context.applicationContext
         if (activeDownloadJob?.isActive == true) return
         activeDownloadJob = downloadScope.launch {
-            downloadVerifyAndInstall(appCtx, manifest)
+            downloadVerifyAndInstall(appCtx, manifest, installAfterDownload = true)
         }
+    }
+
+    /**
+     * Downloads, verifies (size + SHA-256 + package/version/signing cert), and saves the APK
+     * directly into the watch's readable local directory (`Download/WatchReader/` + app-external
+     * readable directory) without forcing the system installer popup.
+     */
+    fun startDownloadAndSaveOnly(context: Context, manifest: ReleaseUpdateManifest) {
+        val appCtx = context.applicationContext
+        if (activeDownloadJob?.isActive == true) return
+        activeDownloadJob = downloadScope.launch {
+            downloadVerifyAndInstall(appCtx, manifest, installAfterDownload = false)
+        }
+    }
+
+    /**
+     * Resolves the canonical versioned filename saved into the watch's local readable directory.
+     */
+    fun resolveSavedApkFileName(manifest: ReleaseUpdateManifest): String {
+        return ApkInstallerHelper.buildReadableApkFileName(
+            preferredName = manifest.apkFileName,
+            versionName = manifest.versionName,
+            versionCode = manifest.versionCode
+        )
     }
 
     fun pauseDownload(): Boolean {
@@ -583,24 +611,29 @@ object WatchUpdateManager {
 
     /**
      * Autonomously downloads (with pause & HTTP Range resume), triple-verifies
-     * (size + SHA-256 + binary package/version/signature), and launches system installer for [manifest].
+     * (size + SHA-256 + binary package/version/signature), saves a readable copy into the watch's
+     * local directory (`Download/WatchReader/` + app-external readable dir), and optionally
+     * launches the system installer when [installAfterDownload] is true.
      * Never corrupts existing app data on failure.
      */
     suspend fun downloadVerifyAndInstall(
         context: Context,
-        manifest: ReleaseUpdateManifest
+        manifest: ReleaseUpdateManifest,
+        installAfterDownload: Boolean = true
     ) = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         activeDownloadJob = coroutineContext[Job]
         val partFile = resolvePartFile(appCtx)
         val finalApk = resolveFinalApk(appCtx)
+        val savedFileName = resolveSavedApkFileName(manifest)
         // MUST end with ".apk" — Huawei Watch / HarmonyOS HwPackageParser refuses or drops
         // signingInfo when parsing archive files with non-.apk suffixes such as ".staged"!
         val stagedVerified = File(resolveUpdateDir(appCtx), "watchreader-update-staged.apk")
         if (stagedVerified.exists()) stagedVerified.delete()
 
         // Fast-path reuse: if finalApk already exists and matches exact size + SHA-256 for this
-        // manifest, skip re-downloading 2MB+ over slow watch Wi-Fi/Bluetooth and go straight to install.
+        // manifest, skip re-downloading 2MB+ over slow watch Wi-Fi/Bluetooth and go straight to
+        // local save & optional install.
         val reuseReadyApk = finalApk.exists() &&
             (manifest.sizeBytes <= 0L || finalApk.length() == manifest.sizeBytes) &&
             runCatching { computeFileSha256(finalApk).equals(manifest.sha256, ignoreCase = true) }.getOrDefault(false)
@@ -611,24 +644,56 @@ object WatchUpdateManager {
                     stage = UpdateStage.VERIFYING,
                     manifest = manifest,
                     percent = 100,
-                    statusMessage = "检测到已下载完成的校验安装包，正在复核签名..."
+                    statusMessage = "检测到已下载完成的校验安装包，正在复核并保存到本地目录..."
                 )
-                verifyDownloadedApkBinary(appCtx, finalApk, manifest, fileSha256Verified = true)
-                pendingInstallApk = finalApk
+                verifyDownloadedApkBinary(
+                    context = appCtx,
+                    apkFile = finalApk,
+                    manifest = manifest,
+                    fileSha256Verified = true,
+                    requireHigherVersionCode = installAfterDownload
+                )
+                val savedResult = ApkInstallerHelper.saveApkToReadableLocalDir(
+                    context = appCtx,
+                    sourceApk = finalApk,
+                    fileName = savedFileName
+                ).getOrNull()
+                pendingInstallApk = savedResult?.appExternalFile ?: finalApk
+                if (!installAfterDownload) {
+                    val pathText = savedResult?.primaryDisplayPath ?: finalApk.absolutePath
+                    _stateFlow.value = _stateFlow.value.copy(
+                        stage = UpdateStage.SAVED_LOCAL,
+                        manifest = manifest,
+                        percent = 100,
+                        downloadedBytes = finalApk.length(),
+                        totalBytes = finalApk.length(),
+                        savedApkPath = pathText,
+                        savedApkFileName = savedResult?.fileName ?: savedFileName,
+                        savedToPublicDownloads = savedResult?.publicDownloadSaved == true,
+                        statusMessage = "安装包已校验并保存到本地目录：$pathText（文件管理器与本应用「本地文件」均可读取）",
+                        errorReason = null
+                    )
+                    return@withContext
+                }
+                _stateFlow.value = _stateFlow.value.copy(
+                    savedApkPath = savedResult?.primaryDisplayPath,
+                    savedApkFileName = savedResult?.fileName ?: savedFileName,
+                    savedToPublicDownloads = savedResult?.publicDownloadSaved == true
+                )
                 withContext(Dispatchers.Main) {
                     if (!canInstallPackages(appCtx)) {
                         val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(appCtx)
                         if (openedSettings) {
                             _stateFlow.value = _stateFlow.value.copy(
                                 stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
-                                statusMessage = "请允许「腕阅」安装更新，授权返回后将自动继续安装",
+                                statusMessage = "安装包已存本地；请允许「腕阅」安装更新，授权返回后将自动继续安装",
                                 errorReason = null
                             )
                         } else {
-                            launchApkInstaller(appCtx, finalApk)
+                            launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
                         }
                     } else {
-                        launchApkInstaller(appCtx, finalApk)
+                        launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
                     }
                 }
                 return@withContext
@@ -814,7 +879,13 @@ object WatchUpdateManager {
             }
 
             // 3. Binary package / versionCode / signing certificate verification
-            verifyDownloadedApkBinary(appCtx, stagedVerified, manifest, fileSha256Verified = true)
+            verifyDownloadedApkBinary(
+                context = appCtx,
+                apkFile = stagedVerified,
+                manifest = manifest,
+                fileSha256Verified = true,
+                requireHigherVersionCode = installAfterDownload
+            )
 
             if (finalApk.exists()) finalApk.delete()
             if (!stagedVerified.renameTo(finalApk)) {
@@ -827,7 +898,37 @@ object WatchUpdateManager {
                 }
             }
             clearUpdatePartialFiles(appCtx)
-            pendingInstallApk = finalApk
+
+            // 4. Always save a readable, version-named copy to watch local directory
+            val savedResult = ApkInstallerHelper.saveApkToReadableLocalDir(
+                context = appCtx,
+                sourceApk = finalApk,
+                fileName = savedFileName
+            ).getOrNull()
+            val savedDisplayPath = savedResult?.primaryDisplayPath ?: finalApk.absolutePath
+            pendingInstallApk = savedResult?.appExternalFile ?: finalApk
+
+            if (!installAfterDownload) {
+                _stateFlow.value = _stateFlow.value.copy(
+                    stage = UpdateStage.SAVED_LOCAL,
+                    manifest = manifest,
+                    percent = 100,
+                    downloadedBytes = finalApk.length(),
+                    totalBytes = finalApk.length(),
+                    savedApkPath = savedDisplayPath,
+                    savedApkFileName = savedResult?.fileName ?: savedFileName,
+                    savedToPublicDownloads = savedResult?.publicDownloadSaved == true,
+                    statusMessage = "安装包已校验并保存到本地目录：$savedDisplayPath（文件管理器与本应用「本地文件」均可读取）",
+                    errorReason = null
+                )
+                return@withContext
+            }
+
+            _stateFlow.value = _stateFlow.value.copy(
+                savedApkPath = savedDisplayPath,
+                savedApkFileName = savedResult?.fileName ?: savedFileName,
+                savedToPublicDownloads = savedResult?.publicDownloadSaved == true
+            )
 
             withContext(Dispatchers.Main) {
                 if (!canInstallPackages(appCtx)) {
@@ -835,14 +936,14 @@ object WatchUpdateManager {
                     if (openedSettings) {
                         _stateFlow.value = _stateFlow.value.copy(
                             stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
-                            statusMessage = "请允许「腕阅」安装更新，授权返回后将自动继续安装",
+                            statusMessage = "安装包已保存到 $savedDisplayPath；请允许「腕阅」安装更新，授权返回后自动继续",
                             errorReason = null
                         )
                     } else {
-                        launchApkInstaller(appCtx, finalApk)
+                        launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
                     }
                 } else {
-                    launchApkInstaller(appCtx, finalApk)
+                    launchApkInstaller(appCtx, pendingInstallApk ?: finalApk)
                 }
             }
         } catch (ce: CancellationException) {
@@ -935,7 +1036,8 @@ object WatchUpdateManager {
         context: Context,
         apkFile: File,
         manifest: ReleaseUpdateManifest,
-        fileSha256Verified: Boolean = true
+        fileSha256Verified: Boolean = true,
+        requireHigherVersionCode: Boolean = true
     ) {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -961,7 +1063,7 @@ object WatchUpdateManager {
             @Suppress("DEPRECATION")
             archiveInfo.versionCode.toLong()
         }
-        if (archiveCode <= BuildConfig.VERSION_CODE.toLong()) {
+        if (requireHigherVersionCode && archiveCode <= BuildConfig.VERSION_CODE.toLong()) {
             throw IllegalStateException(
                 "安装包版本号未高于当前版本（包内=$archiveCode，当前=${BuildConfig.VERSION_CODE}），禁止降级安装"
             )
@@ -994,6 +1096,53 @@ object WatchUpdateManager {
     fun hasReadyVerifiedApk(context: Context): Boolean {
         val apk = pendingInstallApk ?: resolveFinalApk(context.applicationContext)
         return apk.exists() && apk.length() > 100L * 1024L
+    }
+
+    /**
+     * Installs a locally saved APK file directly (with permission check + selectable strategy).
+     */
+    fun installSavedLocalApk(
+        context: Context,
+        apkFile: File,
+        strategy: ApkInstallerHelper.InstallStrategy = ApkInstallerHelper.InstallStrategy.AUTO
+    ): ApkInstallerHelper.InstallLaunchResult {
+        val appCtx = context.applicationContext
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return ApkInstallerHelper.InstallLaunchResult(false, "FileCheck", "本地安装包不存在或已被删除")
+        }
+        pendingInstallApk = apkFile
+        if (!canInstallPackages(appCtx)) {
+            val openedSettings = ApkInstallerHelper.tryOpenUnknownSourcesSettings(appCtx)
+            if (openedSettings) {
+                _stateFlow.value = _stateFlow.value.copy(
+                    stage = UpdateStage.NEEDS_INSTALL_PERMISSION,
+                    statusMessage = "请允许「腕阅」安装应用，授权返回后将自动继续安装 ${apkFile.name}",
+                    errorReason = null
+                )
+                return ApkInstallerHelper.InstallLaunchResult(true, "安装授权设置")
+            }
+        }
+        val result = ApkInstallerHelper.launchApkInstall(
+            context = appCtx,
+            apkFile = apkFile,
+            installTag = ApkInstallerHelper.TAG_APP_UPDATE,
+            strategy = strategy
+        )
+        if (result.launched) {
+            _stateFlow.value = _stateFlow.value.copy(
+                stage = UpdateStage.WAITING_INSTALL_CONFIRM,
+                percent = 100,
+                statusMessage = "已调起${result.method}安装 ${apkFile.name}，请在系统弹窗确认",
+                errorReason = null
+            )
+        } else {
+            _stateFlow.value = _stateFlow.value.copy(
+                stage = UpdateStage.FAILED,
+                statusMessage = "无法拉起系统安装器（安装包已完好保存在本地目录）",
+                errorReason = result.errorReason ?: "请通过手表文件管理器点击已保存的 APK 安装"
+            )
+        }
+        return result
     }
 
     /**

@@ -2,6 +2,7 @@ package com.watchreader.engine.update
 
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -9,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.watchreader.engine.web.WebViewHealthManager
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.Locale
 
 /**
  * Multi-tier APK installer resilient across Huawei Watch 2 (API 26), Huawei Watch Kids (API 27-30),
@@ -35,6 +38,26 @@ object ApkInstallerHelper {
     const val TAG_WEBVIEW = "webview"
     const val TAG_APP_UPDATE = "app_update"
     const val TAG_BROWSER_APK = "browser_apk"
+    const val PUBLIC_SUBDIR = "WatchReader"
+    private val UNSAFE_FILE_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
+
+    data class ApkSaveResult(
+        val fileName: String,
+        val sizeBytes: Long,
+        val primaryDisplayPath: String,
+        val publicDownloadSaved: Boolean,
+        val publicDisplayPath: String?,
+        val appExternalFile: File?
+    )
+
+    data class SavedApkEntry(
+        val file: File,
+        val fileName: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long,
+        val locationLabel: String,
+        val displayPath: String
+    )
 
     enum class InstallStrategy {
         AUTO,
@@ -494,6 +517,357 @@ object ApkInstallerHelper {
     }
 
     /**
+     * Builds a clean, version-identifiable `.apk` filename suitable for watch local storage.
+     */
+    fun buildReadableApkFileName(
+        preferredName: String = "",
+        versionName: String = "",
+        versionCode: Int = 0
+    ): String {
+        val raw = preferredName.trim().substringAfterLast('/').substringAfterLast('\\')
+        val sanitized = UNSAFE_FILE_CHARS.replace(raw, "_").trim('.').trim()
+        val base = when {
+            sanitized.isNotBlank() && sanitized.lowercase(Locale.US) != "watchreader-update.apk" -> {
+                if (sanitized.endsWith(".apk", ignoreCase = true)) sanitized else "$sanitized.apk"
+            }
+            versionName.isNotBlank() && versionCode > 0 -> {
+                val safeVer = UNSAFE_FILE_CHARS.replace(versionName.trim(), "_")
+                "WatchReader-v${safeVer}-code${versionCode}.apk"
+            }
+            versionName.isNotBlank() -> {
+                val safeVer = UNSAFE_FILE_CHARS.replace(versionName.trim(), "_")
+                "WatchReader-v${safeVer}.apk"
+            }
+            else -> "WatchReader_Install.apk"
+        }
+        return if (base.endsWith(".apk", ignoreCase = true)) base else "$base.apk"
+    }
+
+    /**
+     * App-specific external readable directory:
+     * `/sdcard/Android/data/com.watchreader/files/Download/WatchReader/`
+     * Readable by watch file managers, ADB, and WatchReader itself with ZERO storage permissions.
+     */
+    fun getAppExternalReadableApkDir(context: Context): File {
+        val extDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val dir = if (extDownloads != null) {
+            File(extDownloads, PUBLIC_SUBDIR)
+        } else {
+            File(context.filesDir, "apk_installer")
+        }
+        dir.mkdirs()
+        return dir
+    }
+
+    /**
+     * Public shared downloads directory `/sdcard/Download/WatchReader/`.
+     */
+    @Suppress("DEPRECATION")
+    fun getPublicDownloadsWatchReaderDir(): File? {
+        return runCatching {
+            val pub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (pub != null) File(pub, PUBLIC_SUBDIR) else null
+        }.getOrNull()
+    }
+
+    /**
+     * Pure JVM-testable saver that copies [sourceApk] to public and/or app-external directories,
+     * verifying exact byte length so corrupted partial copies are deleted immediately.
+     */
+    internal fun saveApkToDirectoriesForTest(
+        sourceApk: File,
+        fileName: String,
+        publicDir: File?,
+        appExternalDir: File?
+    ): ApkSaveResult {
+        if (!sourceApk.exists() || sourceApk.length() <= 0L) {
+            throw IllegalStateException("本地安装包不存在，请重新下载")
+        }
+        val cleanName = buildReadableApkFileName(preferredName = fileName)
+        val expectedLen = sourceApk.length()
+        var savedPublic: File? = null
+        var savedAppExt: File? = null
+        var lastErr: Exception? = null
+
+        if (appExternalDir != null) {
+            try {
+                if (!appExternalDir.exists()) appExternalDir.mkdirs()
+                val dest = File(appExternalDir, cleanName)
+                if (dest.absolutePath != sourceApk.absolutePath) {
+                    copyFileAtomically(sourceApk, dest)
+                }
+                if (dest.exists() && dest.length() == expectedLen) {
+                    savedAppExt = dest
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+
+        if (publicDir != null) {
+            try {
+                if (!publicDir.exists()) publicDir.mkdirs()
+                val dest = File(publicDir, cleanName)
+                if (dest.absolutePath != sourceApk.absolutePath) {
+                    copyFileAtomically(sourceApk, dest)
+                }
+                if (dest.exists() && dest.length() == expectedLen) {
+                    savedPublic = dest
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+
+        if (savedPublic == null && savedAppExt == null) {
+            throw lastErr ?: IllegalStateException("无法写入本地安装包目录")
+        }
+        val publicPath = savedPublic?.absolutePath
+        val primary = publicPath ?: savedAppExt!!.absolutePath
+        return ApkSaveResult(
+            fileName = cleanName,
+            sizeBytes = expectedLen,
+            primaryDisplayPath = primary,
+            publicDownloadSaved = savedPublic != null,
+            publicDisplayPath = publicPath,
+            appExternalFile = savedAppExt ?: savedPublic
+        )
+    }
+
+    private fun copyFileAtomically(source: File, dest: File) {
+        val tmp = File(dest.parentFile, ".${dest.name}.tmp")
+        try {
+            source.inputStream().use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                    output.flush()
+                }
+            }
+            if (tmp.length() != source.length()) {
+                tmp.delete()
+                throw IllegalStateException("复制后文件大小不一致")
+            }
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /**
+     * Writes an APK to Android 10+ public `Download/WatchReader/` via MediaStore.Downloads
+     * with ZERO runtime storage permissions required.
+     */
+    private fun saveApkViaMediaStoreDownloads(
+        context: Context,
+        sourceApk: File,
+        cleanName: String
+    ): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_SUBDIR/"
+
+        // Remove any stale MediaStore entry with identical display name inside Download/WatchReader/
+        runCatching {
+            val sel = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
+                "(${MediaStore.MediaColumns.RELATIVE_PATH}=? OR ${MediaStore.MediaColumns.RELATIVE_PATH}=?)"
+            val args = arrayOf(cleanName, relPath, "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_SUBDIR")
+            resolver.delete(collection, sel, args)
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        return try {
+            var written = 0L
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                sourceApk.inputStream().use { input ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        output.write(buf, 0, r)
+                        written += r
+                    }
+                    output.flush()
+                }
+            } ?: throw IllegalStateException("无法打开 MediaStore 输出流")
+
+            if (written != sourceApk.length()) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            val doneValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, doneValues, null, null)
+            "Download/$PUBLIC_SUBDIR/$cleanName"
+        } catch (_: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+
+    /**
+     * Saves a downloaded APK into user-readable local watch directories so it can be read
+     * both inside WatchReader ("本地文件 / 线上更新") and via the watch's File Manager / ADB:
+     * 1. Public `Download/WatchReader/<fileName>` (direct write on Android 7-9 / MANAGE_EXTERNAL_STORAGE,
+     *    or permission-free `MediaStore.Downloads` on Android 10-14).
+     * 2. App-external `Android/data/com.watchreader/files/Download/WatchReader/<fileName>` (always
+     *    accessible as a direct File with zero permissions).
+     */
+    fun saveApkToReadableLocalDir(
+        context: Context,
+        sourceApk: File,
+        fileName: String = sourceApk.name
+    ): Result<ApkSaveResult> = runCatching {
+        if (!sourceApk.exists() || sourceApk.length() <= 0L) {
+            throw IllegalStateException("本地安装包不存在，请重新下载")
+        }
+        val appCtx = context.applicationContext
+        val cleanName = buildReadableApkFileName(preferredName = fileName)
+        val expectedLen = sourceApk.length()
+
+        // 1. Always keep a direct File copy in permission-free app-external Download/WatchReader/
+        val appExtDir = getAppExternalReadableApkDir(appCtx)
+        var appExtFile: File? = null
+        runCatching {
+            val dest = File(appExtDir, cleanName)
+            if (dest.absolutePath != sourceApk.absolutePath) {
+                copyFileAtomically(sourceApk, dest)
+            }
+            if (dest.exists() && dest.length() == expectedLen) {
+                appExtFile = dest
+            }
+        }
+
+        // 2. Also publish to public Download/WatchReader/ (direct write first, then MediaStore on API 29+)
+        var publicDisplayPath: String? = null
+        val publicDir = getPublicDownloadsWatchReaderDir()
+        if (publicDir != null) {
+            runCatching {
+                if (!publicDir.exists()) publicDir.mkdirs()
+                val pubDest = File(publicDir, cleanName)
+                if (pubDest.absolutePath != sourceApk.absolutePath) {
+                    copyFileAtomically(sourceApk, pubDest)
+                }
+                if (pubDest.exists() && pubDest.length() == expectedLen) {
+                    publicDisplayPath = "Download/$PUBLIC_SUBDIR/$cleanName"
+                }
+            }
+        }
+        if (publicDisplayPath == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            publicDisplayPath = runCatching {
+                saveApkViaMediaStoreDownloads(appCtx, sourceApk, cleanName)
+            }.getOrNull()
+        }
+
+        if (publicDisplayPath == null && appExtFile == null) {
+            throw IllegalStateException("无法写入本地安装包目录，请检查手表存储空间")
+        }
+        val primaryDisplay = publicDisplayPath ?: appExtFile!!.absolutePath
+        ApkSaveResult(
+            fileName = cleanName,
+            sizeBytes = expectedLen,
+            primaryDisplayPath = primaryDisplay,
+            publicDownloadSaved = publicDisplayPath != null,
+            publicDisplayPath = publicDisplayPath,
+            appExternalFile = appExtFile
+        )
+    }
+
+    /**
+     * Pure JVM-testable directory scanner returning readable `.apk` files sorted newest-first,
+     * deduplicated by lowercase filename (preferring earlier higher-priority directories).
+     */
+    internal fun scanSavedApksInDirectories(
+        dirsWithLabels: List<Pair<File, String>>
+    ): List<SavedApkEntry> {
+        val seenNames = LinkedHashSet<String>()
+        val results = mutableListOf<SavedApkEntry>()
+        for ((dir, label) in dirsWithLabels) {
+            if (!dir.exists() || !dir.isDirectory) continue
+            val files = runCatching { dir.listFiles() }.getOrNull().orEmpty()
+            for (f in files) {
+                if (!f.isFile) continue
+                val name = f.name
+                if (name.startsWith(".") || !name.endsWith(".apk", ignoreCase = true)) continue
+                if (name.contains("-staged.apk", ignoreCase = true)) continue
+                if (f.length() <= 0L) continue
+                val key = name.lowercase(Locale.US)
+                if (!seenNames.add(key)) continue
+                results.add(
+                    SavedApkEntry(
+                        file = f,
+                        fileName = name,
+                        sizeBytes = f.length(),
+                        lastModifiedMs = f.lastModified(),
+                        locationLabel = label,
+                        displayPath = f.absolutePath
+                    )
+                )
+            }
+        }
+        return results.sortedByDescending { it.lastModifiedMs }
+    }
+
+    /**
+     * Lists all readable locally saved `.apk` packages on the watch across public Download/WatchReader,
+     * app-external Download/WatchReader, and internal apk_installer fallback.
+     */
+    fun listSavedLocalApks(context: Context): List<SavedApkEntry> {
+        val appCtx = context.applicationContext
+        val dirs = buildList {
+            getPublicDownloadsWatchReaderDir()?.let { add(it to "公共下载目录") }
+            add(getAppExternalReadableApkDir(appCtx) to "本地安装包目录")
+            add(File(appCtx.filesDir, "apk_installer") to "应用暂存目录")
+        }
+        return scanSavedApksInDirectories(dirs)
+    }
+
+    /**
+     * Deletes a saved APK from all mirrored local watch locations (including MediaStore entry on API 29+).
+     */
+    fun deleteSavedApkEverywhere(context: Context, entry: SavedApkEntry): Boolean {
+        val appCtx = context.applicationContext
+        var deletedAny = false
+        val targets = buildList {
+            add(entry.file)
+            getPublicDownloadsWatchReaderDir()?.let { add(File(it, entry.fileName)) }
+            add(File(getAppExternalReadableApkDir(appCtx), entry.fileName))
+            add(File(File(appCtx.filesDir, "apk_installer"), entry.fileName))
+        }.distinctBy { it.absolutePath }
+
+        for (t in targets) {
+            if (t.exists() && runCatching { t.delete() }.getOrDefault(false)) {
+                deletedAny = true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val relPath = "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_SUBDIR/"
+                val sel = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
+                    "(${MediaStore.MediaColumns.RELATIVE_PATH}=? OR ${MediaStore.MediaColumns.RELATIVE_PATH}=?)"
+                val args = arrayOf(entry.fileName, relPath, "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_SUBDIR")
+                if (appCtx.contentResolver.delete(collection, sel, args) > 0) {
+                    deletedAny = true
+                }
+            }
+        }
+        return deletedAny
+    }
+
+    /**
      * Exports a verified APK to a user-visible directory so Huawei Watch users can also install it
      * directly via the watch's built-in File Manager if the ROM blocks third-party installer popups.
      */
@@ -502,33 +876,12 @@ object ApkInstallerHelper {
         apkFile: File,
         exportFileName: String = apkFile.name.ifBlank { "WatchReader_Install.apk" }
     ): Result<File> = runCatching {
-        if (!apkFile.exists() || apkFile.length() <= 0L) {
-            throw IllegalStateException("本地安装包不存在，请重新下载")
+        val saved = saveApkToReadableLocalDir(context, apkFile, exportFileName).getOrThrow()
+        val pubFile = getPublicDownloadsWatchReaderDir()?.let { File(it, saved.fileName) }
+        when {
+            pubFile != null && pubFile.exists() && pubFile.length() == saved.sizeBytes -> pubFile
+            saved.appExternalFile != null && saved.appExternalFile.exists() -> saved.appExternalFile
+            else -> apkFile
         }
-        val candidates = buildList<File> {
-            runCatching {
-                @Suppress("DEPRECATION")
-                val pubDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (pubDl != null) add(File(pubDl, "WatchReader"))
-            }
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { add(it) }
-            add(File(context.filesDir, "apk_installer"))
-        }
-        var lastErr: Exception? = null
-        for (dir in candidates) {
-            try {
-                if (!dir.exists()) dir.mkdirs()
-                val dest = File(dir, exportFileName)
-                if (dest.absolutePath != apkFile.absolutePath) {
-                    apkFile.copyTo(dest, overwrite = true)
-                }
-                if (dest.exists() && dest.length() == apkFile.length()) {
-                    return@runCatching dest
-                }
-            } catch (e: Exception) {
-                lastErr = e
-            }
-        }
-        throw lastErr ?: IllegalStateException("无法写入外部下载目录")
     }
 }

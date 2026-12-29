@@ -1059,18 +1059,28 @@ object WebViewHealthManager {
                 completedFile.delete()
             }
             clearPartialFiles(appCtx)
-            pendingInstallApk = finalApk
+            val savedLocal = ApkInstallerHelper.saveApkToReadableLocalDir(
+                context = appCtx,
+                sourceApk = finalApk,
+                fileName = WEBVIEW_APK_NAME
+            ).getOrNull()
+            pendingInstallApk = savedLocal?.appExternalFile ?: finalApk
             lastDownloadedSourceUrl = completedFromUrl
             val (_, info) = describeCachedApk(appCtx)
             _installProgressFlow.value = _installProgressFlow.value.copy(
                 hasCachedApk = true,
                 hasPartialDownload = false,
                 cachedApkInfo = info,
-                lastActionLog = "安装包校验可用，自动拉起安装"
+                exportedApkPath = savedLocal?.primaryDisplayPath ?: _installProgressFlow.value.exportedApkPath,
+                lastActionLog = if (savedLocal != null) {
+                    "安装包校验可用，已保存至 ${savedLocal.primaryDisplayPath} 并拉起安装"
+                } else {
+                    "安装包校验可用，自动拉起安装"
+                }
             )
 
             withContext(Dispatchers.Main) {
-                ensurePermissionAndLaunchInstall(appCtx, finalApk, strategy)
+                ensurePermissionAndLaunchInstall(appCtx, pendingInstallApk ?: finalApk, strategy)
             }
         } catch (ce: CancellationException) {
             val kept = partFile.exists() && partFile.length() > 0L

@@ -40,6 +40,7 @@ object BrowserDownloadManager {
         bookRepository: BookRepository? = null,
         client: OkHttpClient = ResumableHttpDownloader.defaultDownloadClient,
         onBookImported: ((Long, String, Int) -> Unit)? = null,
+        onApkDownloaded: ((File, String) -> String?)? = null,
         onStatusNotice: ((String, Boolean) -> Unit)? = null
     ): BrowserDownloadRecord {
         val tempFile = File(destFile.parentFile, "${destFile.name}.part")
@@ -64,6 +65,7 @@ object BrowserDownloadManager {
             bookRepository = bookRepository,
             client = client,
             onBookImported = onBookImported,
+            onApkDownloaded = onApkDownloaded,
             onStatusNotice = onStatusNotice
         )
         return record
@@ -75,6 +77,7 @@ object BrowserDownloadManager {
         bookRepository: BookRepository? = null,
         client: OkHttpClient = ResumableHttpDownloader.defaultDownloadClient,
         onBookImported: ((Long, String, Int) -> Unit)? = null,
+        onApkDownloaded: ((File, String) -> String?)? = null,
         onStatusNotice: ((String, Boolean) -> Unit)? = null
     ): Boolean {
         if (activeHandles.containsKey(recordId)) return false
@@ -106,6 +109,7 @@ object BrowserDownloadManager {
             bookRepository = bookRepository,
             client = client,
             onBookImported = onBookImported,
+            onApkDownloaded = onApkDownloaded,
             onStatusNotice = onStatusNotice
         )
         return true
@@ -138,6 +142,7 @@ object BrowserDownloadManager {
         bookRepository: BookRepository? = null,
         client: OkHttpClient = ResumableHttpDownloader.defaultDownloadClient,
         onBookImported: ((Long, String, Int) -> Unit)? = null,
+        onApkDownloaded: ((File, String) -> String?)? = null,
         onStatusNotice: ((String, Boolean) -> Unit)? = null
     ): ResumableDownloadOutcome {
         activeHandles[record.id] = control
@@ -227,13 +232,18 @@ object BrowserDownloadManager {
                         }
                     } else {
                         val extLower = latestRecord.extension.lowercase()
+                        val mirroredPath = if (extLower == "apk") {
+                            runCatching { onApkDownloaded?.invoke(outcome.destFile, latestRecord.fileName) }.getOrNull()
+                        } else null
                         val doneNote = when {
                             outcome.fellBackToRestart && !outcome.fallbackReason.isNullOrBlank() ->
                                 "已完成（${outcome.fallbackReason}）"
                             extLower == "zip" || extLower == "json" ->
                                 "已保存，可在「下载记录」一键导入书源"
+                            extLower == "apk" && !mirroredPath.isNullOrBlank() ->
+                                "已保存到本地目录：$mirroredPath（可在下载记录或本地文件安装）"
                             extLower == "apk" ->
-                                "已下载完成，可在「下载记录」直接安装 APK"
+                                "已下载完成，可在「下载记录」或「本地文件」安装 APK"
                             else ->
                                 "已下载完成并校验通过"
                         }
@@ -311,6 +321,7 @@ object BrowserDownloadManager {
         bookRepository: BookRepository?,
         client: OkHttpClient,
         onBookImported: ((Long, String, Int) -> Unit)?,
+        onApkDownloaded: ((File, String) -> String?)?,
         onStatusNotice: ((String, Boolean) -> Unit)?
     ) {
         val control = DownloadControlHandle()
@@ -322,6 +333,7 @@ object BrowserDownloadManager {
                 bookRepository = bookRepository,
                 client = client,
                 onBookImported = onBookImported,
+                onApkDownloaded = onApkDownloaded,
                 onStatusNotice = onStatusNotice
             )
         }
