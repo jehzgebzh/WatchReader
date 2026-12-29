@@ -421,21 +421,77 @@ object WebBookExtractor {
         return file
     }
 
+    internal fun normalizeChapterUrlKey(url: String): String {
+        val clean = url.trim().substringBefore('#').trimEnd('/')
+        return runCatching {
+            val u = URI(clean)
+            val scheme = u.scheme?.lowercase().orEmpty()
+            val host = u.host?.lowercase().orEmpty()
+            val path = u.rawPath.orEmpty().trimEnd('/')
+            val query = u.rawQuery?.let { "?$it" }.orEmpty()
+            if (scheme.isNotBlank() && host.isNotBlank()) "$scheme://$host$path$query" else clean
+        }.getOrDefault(clean)
+    }
+
+    /**
+     * Deduplicates chapter links while preserving true reading order:
+     * - Removes duplicate URLs (ignoring `#fragment` and trailing `/`).
+     * - Detects common Chinese novel-site "最新章节" preview blocks at the top of a TOC (where
+     *   recent chapters appear first and then reappear in order inside the main chapter list) and
+     *   keeps the later main-TOC occurrence so chapters never end up scrambled as `[100, 99, 1, 2...]`.
+     */
+    fun deduplicateChapterLinks(chapters: List<WebChapterLink>): List<WebChapterLink> {
+        if (chapters.size <= 1) return chapters
+        val keyed = chapters.map { ch -> normalizeChapterUrlKey(ch.url) to ch }
+        val occurrences = HashMap<String, MutableList<Int>>()
+        keyed.forEachIndexed { idx, (key, _) ->
+            occurrences.computeIfAbsent(key) { mutableListOf() }.add(idx)
+        }
+        // Any duplicate that appears in the first 15 entries AND reappears later (index >= 1) is a
+        // classic "最新章节置顶" preview duplicate — drop the early preview and keep the later main TOC slot.
+        val previewWindow = minOf(15, chapters.size / 2)
+        val dropIndices = HashSet<Int>()
+        for ((_, positions) in occurrences) {
+            if (positions.size <= 1) continue
+            val first = positions.first()
+            val last = positions.last()
+            if (first < previewWindow && last > first) {
+                // Keep the last occurrence (main TOC order), drop earlier preview duplicates
+                for (p in positions) {
+                    if (p != last) dropIndices.add(p)
+                }
+            } else {
+                // Normal duplicate inside main list: keep the first occurrence
+                for (p in positions) {
+                    if (p != first) dropIndices.add(p)
+                }
+            }
+        }
+        val out = ArrayList<WebChapterLink>(chapters.size - dropIndices.size)
+        keyed.forEachIndexed { idx, (_, ch) ->
+            if (idx !in dropIndices) {
+                out.add(ch.copy(index = out.size))
+            }
+        }
+        return out
+    }
+
     /**
      * Resolves the chapter slice to download: `maxChapters <= 0` ([DOWNLOAD_ALL_CHAPTERS]) selects
-     * ALL detected directory chapters (up to [MAX_BATCH_CHAPTERS] safety cap).
+     * ALL detected directory chapters (up to [MAX_BATCH_CHAPTERS] safety cap), deduplicated in reading order.
      */
     internal fun resolveTargetChapters(
         chapters: List<WebChapterLink>,
         maxChapters: Int
     ): List<WebChapterLink> {
         if (chapters.isEmpty()) return emptyList()
+        val deduped = deduplicateChapterLinks(chapters)
         val limit = if (maxChapters <= 0) {
-            minOf(chapters.size, MAX_BATCH_CHAPTERS)
+            minOf(deduped.size, MAX_BATCH_CHAPTERS)
         } else {
             maxChapters.coerceIn(1, MAX_BATCH_CHAPTERS)
         }
-        return chapters.take(limit)
+        return deduped.take(limit)
     }
 
     /**
@@ -480,15 +536,44 @@ object WebBookExtractor {
             ?: File(checkpointDir, "$taskId.body.part")
         tempBodyFile.parentFile?.mkdirs()
 
+        val hasValidWatermark = existingCheckpoint != null &&
+            (existingCheckpoint.committedBodyBytes <= 0L || tempBodyFile.length() >= existingCheckpoint.committedBodyBytes)
         val canAppend = existingCheckpoint != null &&
             existingCheckpoint.nextChapterIndex > 0 &&
             existingCheckpoint.savedChapters > 0 &&
             tempBodyFile.exists() &&
-            tempBodyFile.length() > 0L
+            tempBodyFile.length() > 0L &&
+            hasValidWatermark
+
+        // Crash-window guard: if process died AFTER writing a chapter to `.body.part` and BEFORE
+        // persisting `checkpoint`, truncate trailing uncommitted bytes back to `committedBodyBytes`
+        // so resuming NEVER produces a duplicate or half-written chapter.
+        if (canAppend && existingCheckpoint!!.committedBodyBytes > 0L &&
+            tempBodyFile.length() > existingCheckpoint.committedBodyBytes
+        ) {
+            runCatching {
+                java.io.RandomAccessFile(tempBodyFile, "rw").use { raf ->
+                    raf.setLength(existingCheckpoint.committedBodyBytes)
+                }
+            }
+        }
 
         var cursor = if (canAppend) existingCheckpoint!!.nextChapterIndex.coerceIn(0, targetList.size) else 0
         var savedCount = if (canAppend) existingCheckpoint!!.savedChapters else 0
         var skipped = if (canAppend) existingCheckpoint!!.skippedChapters else 0
+        var committedBytes = if (canAppend) {
+            if (existingCheckpoint!!.committedBodyBytes > 0L) existingCheckpoint.committedBodyBytes else tempBodyFile.length()
+        } else {
+            0L
+        }
+        val completedUrls = LinkedHashSet<String>()
+        if (canAppend) {
+            existingCheckpoint!!.completedChapterUrls.forEach { completedUrls.add(it) }
+            // Also seed from already-passed prefix so legacy checkpoints without completedChapterUrls never duplicate
+            for (i in 0 until cursor) {
+                completedUrls.add(normalizeChapterUrlKey(targetList[i].url))
+            }
+        }
         var firstChapterSnippet = if (canAppend) existingCheckpoint!!.firstChapterSnippet else ""
         if (!canAppend && tempBodyFile.exists()) {
             runCatching { tempBodyFile.delete() }
@@ -505,6 +590,8 @@ object WebBookExtractor {
             nextChapterIndex = cursor,
             savedChapters = savedCount,
             skippedChapters = skipped,
+            committedBodyBytes = committedBytes,
+            completedChapterUrls = completedUrls.toList(),
             firstChapterSnippet = firstChapterSnippet,
             bodyTempFilePath = tempBodyFile.absolutePath,
             status = BookChapterDownloadStatus.DOWNLOADING,
@@ -530,6 +617,11 @@ object WebBookExtractor {
                         break
                     }
                     val ch = targetList[cursor]
+                    val chUrlKey = normalizeChapterUrlKey(ch.url)
+                    if (chUrlKey in completedUrls) {
+                        cursor++
+                        continue
+                    }
                     onProgress(
                         WebDownloadProgress(
                             completed = cursor,
@@ -606,6 +698,8 @@ object WebBookExtractor {
                             bodyWriter.write(text)
                             bodyWriter.write("\n\n")
                             bodyWriter.flush()
+                            committedBytes = tempBodyFile.length()
+                            completedUrls.add(chUrlKey)
                         } else {
                             skipped++
                         }
@@ -617,6 +711,8 @@ object WebBookExtractor {
                         nextChapterIndex = cursor,
                         savedChapters = savedCount,
                         skippedChapters = skipped,
+                        committedBodyBytes = committedBytes,
+                        completedChapterUrls = completedUrls.toList(),
                         firstChapterSnippet = firstChapterSnippet,
                         status = BookChapterDownloadStatus.DOWNLOADING
                     )
@@ -915,7 +1011,8 @@ object WebBookExtractor {
         val normalizedSelf = pageUrl.substringBefore('#').trimEnd('/')
 
         // Strategy A: Explicit chapter-title pattern links across main containers
-        val regexCandidates = LinkedHashMap<String, String>()
+        // Collect raw ordered matches first (allowing deduplicateChapterLinks to strip "最新章节" top preview duplicates!)
+        val regexCandidates = ArrayList<WebChapterLink>()
         for (a in doc.select("a[href]")) {
             val text = MULTI_WHITESPACE_REGEX.replace(a.text(), " ").trim()
             if (text.length < 2 || text.length > 60) continue
@@ -926,13 +1023,12 @@ object WebBookExtractor {
             if (pageHost.isNotBlank() && linkHost.isNotBlank() && linkHost != pageHost) continue
 
             if (CHAPTER_TITLE_REGEX.containsMatchIn(text)) {
-                regexCandidates.putIfAbsent(href, text)
+                regexCandidates.add(WebChapterLink(index = regexCandidates.size, title = text, url = href))
             }
         }
-        if (regexCandidates.size >= 3) {
-            return regexCandidates.entries.mapIndexed { idx, (url, title) ->
-                WebChapterLink(index = idx, title = title, url = url)
-            }
+        val dedupedRegex = deduplicateChapterLinks(regexCandidates)
+        if (dedupedRegex.size >= 3) {
+            return dedupedRegex
         }
 
         // Strategy B: Best single container holding a dense list of same-host chapter links
@@ -974,13 +1070,14 @@ object WebBookExtractor {
             }
         }
 
-        val chosen = if (bestCluster.size >= regexCandidates.size) {
-            bestCluster
+        return if (bestCluster.size >= dedupedRegex.size) {
+            deduplicateChapterLinks(
+                bestCluster.mapIndexed { idx, (url, title) ->
+                    WebChapterLink(index = idx, title = title, url = url)
+                }
+            )
         } else {
-            regexCandidates.entries.map { it.key to it.value }
-        }
-        return chosen.mapIndexed { idx, (url, title) ->
-            WebChapterLink(index = idx, title = title, url = url)
+            dedupedRegex
         }
     }
 
@@ -1624,7 +1721,7 @@ object WebBookExtractor {
         return topGroupCount >= (paths.size * 0.55).toInt().coerceAtLeast(4)
     }
 
-    private fun buildSafeTxtFile(destDir: File, title: String): File {
+    internal fun buildSafeTxtFile(destDir: File, title: String): File {
         val safe = UNSAFE_FILE_CHARS_REGEX.replace(title, "_").trim().take(40)
             .ifBlank { "web_book_${System.currentTimeMillis()}" }
         return File(destDir, "$safe.txt")

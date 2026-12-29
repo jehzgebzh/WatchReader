@@ -31,6 +31,8 @@ data class BookChapterDownloadCheckpoint(
     val nextChapterIndex: Int = 0,
     val savedChapters: Int = 0,
     val skippedChapters: Int = 0,
+    val committedBodyBytes: Long = 0L,
+    val completedChapterUrls: List<String> = emptyList(),
     val firstChapterSnippet: String = "",
     val bodyTempFilePath: String = "",
     val status: BookChapterDownloadStatus = BookChapterDownloadStatus.DOWNLOADING,
@@ -166,14 +168,16 @@ object BookChapterDownloadStore {
         return list.mapNotNull { cp ->
             val tempFile = cp.bodyTempFilePath.takeIf { it.isNotBlank() }?.let(::File)
             val hasValidTemp = tempFile != null && tempFile.exists()
-            if (cp.savedChapters > 0 && !hasValidTemp) {
-                // Temp file was wiped externally; rewind cursor cleanly to 0 so resume re-downloads safely
+            if (cp.savedChapters > 0 && (!hasValidTemp || (cp.committedBodyBytes > 0L && tempFile!!.length() < cp.committedBodyBytes))) {
+                // Temp file was wiped or truncated below committed watermark; rewind cleanly to 0
                 cp.copy(
                     nextChapterIndex = 0,
                     savedChapters = 0,
                     skippedChapters = 0,
+                    committedBodyBytes = 0L,
+                    completedChapterUrls = emptyList(),
                     status = BookChapterDownloadStatus.INTERRUPTED,
-                    stopReason = "缓存临时文件已被清理，点继续将从头重新下载"
+                    stopReason = "缓存临时文件已失效，点继续将从头重新下载"
                 )
             } else if (cp.status == BookChapterDownloadStatus.DOWNLOADING) {
                 cp.copy(

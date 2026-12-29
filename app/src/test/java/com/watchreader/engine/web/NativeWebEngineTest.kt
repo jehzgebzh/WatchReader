@@ -1313,6 +1313,130 @@ class NativeWebEngineTest {
         }
     }
 
+    @Test
+    fun resumeAfterPartialImport_keepsExactChapterOrderAndEliminatesDuplicates() = runBlocking {
+        val stateFile = File(tempFolder.root, "dedup_order_checkpoints.json")
+        val outDir = tempFolder.newFolder("dedup_order_books")
+        BookChapterDownloadStore.initWithStateFile(stateFile)
+
+        // 1. Verify Biquge-style "最新章节置顶重复" TOC HTML is deduplicated into true ascending order 1..6
+        val biqugeTocHtml = """
+            <html><head><title>一念永恒目录</title></head>
+            <body>
+              <div class="latest">
+                <a href="/book/6.html">第6章 灵尾鸡</a>
+                <a href="/book/5.html">第5章 火灶房</a>
+              </div>
+              <div class="chapters">
+                <a href="/book/1.html">第1章 他叫白小纯</a>
+                <a href="/book/2.html">第2章 火灶房张大胖</a>
+                <a href="/book/2.html#top">第2章 火灶房张大胖</a>
+                <a href="/book/3.html">第3章 六句真言</a>
+                <a href="/book/4.html">第4章 炼灵</a>
+                <a href="/book/5.html">第5章 火灶房</a>
+                <a href="/book/6.html">第6章 灵尾鸡</a>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val tocAnalysis = WebBookExtractor.analyzeHtml(biqugeTocHtml, "https://biquge.example.com/book/")
+        assertEquals(
+            listOf("第1章 他叫白小纯", "第2章 火灶房张大胖", "第3章 六句真言", "第4章 炼灵", "第5章 火灶房", "第6章 灵尾鸡"),
+            tocAnalysis.detectedChapters.map { it.title }
+        )
+
+        // 2. Simulate partial import at ch 3 + uncommitted trailing crash bytes in `.body.part` -> resume -> verify order & 0 duplicates!
+        val (serverSocket, running, serverThread) = startTestHttpServer { _, path, _, _, _, send ->
+            val idx = path.removePrefix("/b/").removeSuffix(".html").toIntOrNull()
+            if (idx != null) {
+                send(
+                    "200 OK",
+                    emptyList(),
+                    "<html><head><title>第${idx}章 章节标题</title></head><body><article><p>一念永恒第${idx}章完整正文，灵溪宗南岸香云山上晨雾缭绕，青石小路蜿蜒穿过翠竹深处，远处药田微风拂过发出沙沙声响。白小纯背着手慢悠悠走在山道上，一边嘀咕着长生之道，一边认真打量着四周灵草长势，故事按顺序徐徐展开。</p></article></body></html>"
+                )
+            } else {
+                send("404 Not Found", emptyList(), "404")
+            }
+        }
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            val rawWithDupes = listOf(
+                WebChapterLink(0, "第6章 灵尾鸡", "$base/b/6.html"),
+                WebChapterLink(1, "第5章 火灶房", "$base/b/5.html"),
+                WebChapterLink(2, "第1章 他叫白小纯", "$base/b/1.html"),
+                WebChapterLink(3, "第2章 火灶房张大胖", "$base/b/2.html"),
+                WebChapterLink(4, "第2章 火灶房张大胖", "$base/b/2.html#dup"),
+                WebChapterLink(5, "第3章 六句真言", "$base/b/3.html"),
+                WebChapterLink(6, "第4章 炼灵", "$base/b/4.html"),
+                WebChapterLink(7, "第5章 火灶房", "$base/b/5.html"),
+                WebChapterLink(8, "第6章 灵尾鸡", "$base/b/6.html")
+            )
+            val longTitle = "一念永恒超长书名测试零一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥"
+
+            var pauseAfter3 = false
+            val p1 = WebBookExtractor.downloadChaptersResumable(
+                title = longTitle,
+                sourceUrl = "$base/b/",
+                summaryHint = "",
+                chapters = rawWithDupes,
+                maxChapters = WebBookExtractor.DOWNLOAD_ALL_CHAPTERS,
+                destDir = outDir,
+                politeDelayMs = 0L,
+                isCancelled = { pauseAfter3 },
+                onProgress = { pr -> if (pr.completed >= 3) pauseAfter3 = true }
+            )
+            val cp1 = (p1 as ResumableChapterDownloadOutcome.StoppedWithCheckpoint).checkpoint
+            assertEquals(3, cp1.savedChapters)
+            assertTrue(cp1.committedBodyBytes > 0L)
+
+            // User imports partial 3-chapter book to shelf first
+            val partialFile = WebBookExtractor.finalizePartialCheckpointToTxt(cp1, outDir, removeCheckpointAfter = false).file
+
+            // Simulate crash window: dirty uncommitted duplicate chapter 4 appended to `.body.part` BEFORE checkpoint updated
+            File(cp1.bodyTempFilePath).appendText("第4章 炼灵\n\n未提交脏数据，续传必须按水位截断，绝不能出现双份第4章。\n\n")
+
+            // Resume to completion
+            val p2 = WebBookExtractor.downloadChaptersResumable(
+                title = longTitle,
+                sourceUrl = "$base/b/",
+                summaryHint = "",
+                chapters = rawWithDupes,
+                maxChapters = WebBookExtractor.DOWNLOAD_ALL_CHAPTERS,
+                destDir = outDir,
+                existingCheckpoint = cp1,
+                politeDelayMs = 0L
+            )
+            val finalRes = (p2 as ResumableChapterDownloadOutcome.Completed).result
+            // Partial & completed TXT MUST resolve to the exact same path (in-place bookshelf update, zero duplicate books!)
+            assertEquals(partialFile.absolutePath, finalRes.file.absolutePath)
+            assertEquals(6, finalRes.savedChapters)
+
+            // Parse with real TxtBookParser and verify exact ascending chapter order 1..6 and ZERO duplicates!
+            val parsedMeta = com.watchreader.engine.local.TxtBookParser().parseMetadata(finalRes.file)
+            val numberedChapters = parsedMeta.chapters.filter { it.title.startsWith("第") }
+            assertEquals(
+                listOf("第1章 他叫白小纯", "第2章 火灶房张大胖", "第3章 六句真言", "第4章 炼灵", "第5章 火灶房", "第6章 灵尾鸡"),
+                numberedChapters.map { it.title }
+            )
+            val bodyStr = finalRes.file.readText(StandardCharsets.UTF_8)
+            assertFalse("Dirty uncommitted bytes must be truncated on resume", bodyStr.contains("未提交脏数据"))
+            val divider = "========================================"
+            assertTrue("Final TXT must contain header divider", bodyStr.contains(divider))
+            val chaptersBodyOnly = bodyStr.substringAfter(divider)
+            var prevPos = -1
+            for (i in 1..6) {
+                val matches = Regex("一念永恒第${i}章完整正文").findAll(chaptersBodyOnly).toList()
+                assertEquals("Chapter $i must appear exactly once in body", 1, matches.size)
+                val pos = matches.first().range.first
+                assertTrue("Chapter $i must appear after chapter ${i - 1}", pos > prevPos)
+                prevPos = pos
+            }
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
     private fun parseQueryParams(raw: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         raw.split('&').forEach { pair ->

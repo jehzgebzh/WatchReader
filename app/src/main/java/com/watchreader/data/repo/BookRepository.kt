@@ -242,6 +242,8 @@ class BookRepository(
         }
 
         val existing = bookDao.getBookByFilePath(file.absolutePath)
+        val safeChapterIndex = (existing?.currentChapterIndex ?: 0)
+            .coerceIn(0, (meta.chapters.size - 1).coerceAtLeast(0))
         val bookEntity = BookEntity(
             id = existing?.id ?: 0L,
             title = meta.title,
@@ -251,7 +253,7 @@ class BookRepository(
             filePath = file.absolutePath,
             charset = meta.charset,
             totalChapters = meta.chapters.size,
-            currentChapterIndex = existing?.currentChapterIndex ?: 0,
+            currentChapterIndex = safeChapterIndex,
             currentCharOffset = existing?.currentCharOffset ?: 0,
             fileSizeBytes = file.length(),
             addedAt = existing?.addedAt ?: System.currentTimeMillis(),
@@ -381,9 +383,12 @@ class BookRepository(
                 } else {
                     maxChapters.coerceIn(1, com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS)
                 }
-                chapters.take(limit).mapIndexed { i, ch ->
-                    com.watchreader.engine.web.WebChapterLink(index = i, title = ch.title, url = ch.url)
-                }
+                val deduped = com.watchreader.engine.web.WebBookExtractor.deduplicateChapterLinks(
+                    chapters.mapIndexed { i, ch ->
+                        com.watchreader.engine.web.WebChapterLink(index = i, title = ch.title, url = ch.url)
+                    }
+                )
+                deduped.take(limit)
             }
 
         val checkpointDir = File(internalBooksDir, ".book_checkpoints").apply { mkdirs() }
@@ -393,15 +398,40 @@ class BookRepository(
             ?: File(checkpointDir, "$taskId.body.part")
         tempBodyFile.parentFile?.mkdirs()
 
+        val hasValidWatermark = existingCp != null &&
+            (existingCp.committedBodyBytes <= 0L || tempBodyFile.length() >= existingCp.committedBodyBytes)
         val canAppend = existingCp != null &&
             existingCp.nextChapterIndex > 0 &&
             existingCp.savedChapters > 0 &&
             tempBodyFile.exists() &&
-            tempBodyFile.length() > 0L
+            tempBodyFile.length() > 0L &&
+            hasValidWatermark
+
+        if (canAppend && existingCp!!.committedBodyBytes > 0L &&
+            tempBodyFile.length() > existingCp.committedBodyBytes
+        ) {
+            runCatching {
+                java.io.RandomAccessFile(tempBodyFile, "rw").use { raf ->
+                    raf.setLength(existingCp.committedBodyBytes)
+                }
+            }
+        }
 
         var cursor = if (canAppend) existingCp!!.nextChapterIndex.coerceIn(0, targets.size) else 0
         var savedCount = if (canAppend) existingCp!!.savedChapters else 0
         var skipped = if (canAppend) existingCp!!.skippedChapters else 0
+        var committedBytes = if (canAppend) {
+            if (existingCp!!.committedBodyBytes > 0L) existingCp.committedBodyBytes else tempBodyFile.length()
+        } else {
+            0L
+        }
+        val completedUrls = LinkedHashSet<String>()
+        if (canAppend) {
+            existingCp!!.completedChapterUrls.forEach { completedUrls.add(it) }
+            for (i in 0 until cursor) {
+                completedUrls.add(com.watchreader.engine.web.WebBookExtractor.normalizeChapterUrlKey(targets[i].url))
+            }
+        }
         if (!canAppend && tempBodyFile.exists()) {
             runCatching { tempBodyFile.delete() }
         }
@@ -418,6 +448,8 @@ class BookRepository(
             nextChapterIndex = cursor,
             savedChapters = savedCount,
             skippedChapters = skipped,
+            committedBodyBytes = committedBytes,
+            completedChapterUrls = completedUrls.toList(),
             bodyTempFilePath = tempBodyFile.absolutePath,
             status = com.watchreader.engine.web.BookChapterDownloadStatus.DOWNLOADING
         )
@@ -441,6 +473,11 @@ class BookRepository(
                         break
                     }
                     val ch = targets[cursor]
+                    val chUrlKey = com.watchreader.engine.web.WebBookExtractor.normalizeChapterUrlKey(ch.url)
+                    if (chUrlKey in completedUrls) {
+                        cursor++
+                        continue
+                    }
                     onProgress(cursor, targets.size, ch.title)
                     val attempt = runCatching {
                         onlineSearchEngine.fetchChapterContent(source, ch.url)
@@ -465,6 +502,8 @@ class BookRepository(
                         bodyWriter.write(text)
                         bodyWriter.write("\n\n")
                         bodyWriter.flush()
+                        committedBytes = tempBodyFile.length()
+                        completedUrls.add(chUrlKey)
                         cursor++
                     } else {
                         consecutiveFailures++
@@ -481,6 +520,8 @@ class BookRepository(
                         nextChapterIndex = cursor,
                         savedChapters = savedCount,
                         skippedChapters = skipped,
+                        committedBodyBytes = committedBytes,
+                        completedChapterUrls = completedUrls.toList(),
                         status = com.watchreader.engine.web.BookChapterDownloadStatus.DOWNLOADING
                     )
                     com.watchreader.engine.web.BookChapterDownloadStore.upsert(cp)
@@ -520,9 +561,9 @@ class BookRepository(
             throw IllegalStateException("章节正文下载失败，请检查网络或尝试换源")
         }
 
-        val safeTitle = result.title.replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_").trim().take(42)
-            .ifBlank { "offline_${System.currentTimeMillis()}" }
-        val outFile = File(internalBooksDir, "$safeTitle.txt")
+        // Use the exact same filename builder as WebBookExtractor.finalizePartialCheckpointToTxt
+        // so partial import -> resume -> full completion ALWAYS updates the same bookshelf entry in-place!
+        val outFile = com.watchreader.engine.web.WebBookExtractor.buildSafeTxtFile(internalBooksDir, result.title)
         outFile.parentFile?.mkdirs()
         outFile.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
             writer.write("《${result.title}》\n")
