@@ -53,6 +53,7 @@ import com.watchreader.engine.web.NativeWebDocument
 import com.watchreader.engine.web.NativeWebEngine
 import com.watchreader.engine.web.NativeWebForm
 import com.watchreader.engine.web.WebBookExtractor
+import com.watchreader.engine.web.WebSearchEngine
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.components.Text
@@ -114,6 +115,7 @@ internal fun NativeWebBrowserView(
     var onlyDownloadLinks by remember { mutableStateOf(false) }
     var showAddressTools by remember { mutableStateOf(false) }
     var showSystemNote by remember { mutableStateOf(false) }
+    var selectedSearchEngine by remember { mutableStateOf(WebSearchEngine.AUTO) }
     val backStack = remember { mutableListOf<String>() }
     val formValues = remember { mutableStateMapOf<String, String>() }
     val loadedBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -157,23 +159,42 @@ internal fun NativeWebBrowserView(
         scope.launch { scrollState.scrollTo(0) }
     }
 
-    fun openNativeUrl(targetUrl: String, pushHistory: Boolean = true) {
-        val normalized = WebBookExtractor.normalizeInputUrl(targetUrl)
+    fun openNativeUrl(
+        targetInput: String,
+        pushHistory: Boolean = true,
+        forceEngine: WebSearchEngine? = null
+    ) {
+        val trimmed = targetInput.trim()
+        if (trimmed.isEmpty()) return
         val currentDocUrl = doc?.url
-        if (pushHistory && !currentDocUrl.isNullOrBlank() && !currentDocUrl.equals(normalized, ignoreCase = true)) {
+        val isSearch = forceEngine != null || NativeWebEngine.isLikelySearchQuery(trimmed)
+        val previewUrl = if (isSearch) {
+            NativeWebEngine.buildSearchUrl(trimmed, forceEngine ?: selectedSearchEngine)
+        } else {
+            WebBookExtractor.normalizeInputUrl(trimmed)
+        }
+        if (pushHistory && !currentDocUrl.isNullOrBlank() && !currentDocUrl.equals(previewUrl, ignoreCase = true)) {
             backStack.add(currentDocUrl)
             if (backStack.size > 24) backStack.removeAt(0)
         }
-        urlInput = normalized
+        urlInput = if (isSearch) trimmed else previewUrl
         scope.launch {
             isLoading = true
             loadError = null
             runCatching {
-                NativeWebEngine.openUrl(
-                    url = normalized,
-                    refererUrl = currentDocUrl.orEmpty(),
-                    sourceId = sourceId
-                )
+                if (isSearch) {
+                    NativeWebEngine.searchWebBooks(
+                        rawQuery = trimmed,
+                        preferredEngine = forceEngine ?: selectedSearchEngine,
+                        sourceId = sourceId
+                    )
+                } else {
+                    NativeWebEngine.openUrl(
+                        url = previewUrl,
+                        refererUrl = currentDocUrl.orEmpty(),
+                        sourceId = sourceId
+                    )
+                }
             }.onSuccess { loaded ->
                 applyLoadedDocument(loaded)
             }.onFailure { err ->
@@ -278,7 +299,7 @@ internal fun NativeWebBrowserView(
                 )
             }
             CompactActionPill(
-                text = if (showAddressTools) "收起工具" else "网址/工具",
+                text = if (showAddressTools) "收起搜书" else "搜书/网址",
                 accent = doc == null || showAddressTools,
                 modifier = Modifier.weight(1.2f),
                 onClick = { showAddressTools = !showAddressTools }
@@ -320,7 +341,7 @@ internal fun NativeWebBrowserView(
                 ) {
                     if (urlInput.isBlank()) {
                         Text(
-                            text = "输入网址（如 https://...）",
+                            text = "输入书名搜书 或 网址 https://...",
                             color = WatchPalette.TextSecondary.copy(alpha = 0.65f),
                             fontSize = 10.5.sp
                         )
@@ -334,9 +355,33 @@ internal fun NativeWebBrowserView(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        WebSearchEngine.AUTO,
+                        WebSearchEngine.BING,
+                        WebSearchEngine.SOGOU,
+                        WebSearchEngine.BAIDU
+                    ).forEach { engine ->
+                        CompactActionPill(
+                            text = engine.label,
+                            accent = selectedSearchEngine == engine,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedSearchEngine = engine }
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(6.dp))
+                val inputIsQuery = NativeWebEngine.isLikelySearchQuery(urlInput)
                 CompactActionPill(
-                    text = if (isLoading) "正在打开..." else "前往此网页",
+                    text = when {
+                        isLoading -> "正在加载..."
+                        inputIsQuery -> "多引擎网页搜书（${selectedSearchEngine.label}）"
+                        else -> "前往此网页"
+                    },
                     accent = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {

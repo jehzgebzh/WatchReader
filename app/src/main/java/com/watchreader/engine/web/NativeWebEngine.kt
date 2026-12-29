@@ -97,6 +97,14 @@ data class StoredWebCookie(
     fun isExpiredAt(nowMs: Long): Boolean = expiresAtMs <= nowMs
 }
 
+enum class WebSearchEngine(val label: String) {
+    AUTO("自动"),
+    BING("必应"),
+    SOGOU("搜狗"),
+    BAIDU("百度"),
+    DUCKDUCKGO("DDG")
+}
+
 data class NativeLoginSubmitResult(
     val success: Boolean,
     val finalUrl: String,
@@ -484,14 +492,195 @@ object NativeWebEngine {
         }
     }
 
+    private val SEARCH_ENGINE_NOISE_SUBSTRINGS = listOf(
+        "microsoft.com", "go.microsoft.com", "beian.miit.gov.cn", "beian.gov.cn",
+        "bing.com/images", "bing.com/videos", "bing.com/maps", "bing.com/news",
+        "bing.com/shop", "bing.com/account", "bing.com/rewards", "bing.com/translator",
+        "bing.com/search?", "bing.com/academic", "bing.com/travel",
+        "baidu.com/more", "baidu.com/duty", "passport.baidu.com", "help.baidu.com",
+        "sogou.com/docs", "sogou.com/feedback", "duckduckgo.com/settings", "duckduckgo.com/about"
+    )
+
+    private val BASE64_URL_TABLE = IntArray(128) { -1 }.apply {
+        for (i in 'A'..'Z') this[i.code] = i.code - 'A'.code
+        for (i in 'a'..'z') this[i.code] = i.code - 'a'.code + 26
+        for (i in '0'..'9') this[i.code] = i.code - '0'.code + 52
+        this['+'.code] = 62
+        this['-'.code] = 62
+        this['/'.code] = 63
+        this['_'.code] = 63
+    }
+
+    /**
+     * Pure-Kotlin Base64URL decoder compatible with Android 7 (API 24) and pure JVM unit tests.
+     */
+    internal fun decodeBase64UrlToUtf8(encoded: String): String? {
+        val clean = encoded.trim().filter { it != '\r' && it != '\n' && it != '=' }
+        if (clean.isEmpty()) return null
+        val out = ByteArray((clean.length * 3) / 4 + 2)
+        var outLen = 0
+        var buffer = 0
+        var bits = 0
+        for (ch in clean) {
+            val code = ch.code
+            if (code >= 128) return null
+            val v = BASE64_URL_TABLE[code]
+            if (v < 0) return null
+            buffer = (buffer shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outLen++] = ((buffer ushr bits) and 0xFF).toByte()
+            }
+        }
+        return runCatching { String(out, 0, outLen, StandardCharsets.UTF_8) }.getOrNull()
+    }
+
+    /**
+     * Unwraps search-engine click-tracking redirects into their real target URL so zero-WebView
+     * browsing & chapter scraping go straight to the novel website:
+     * - Bing `/ck/a?...&u=a1<base64url>`
+     * - DuckDuckGo `/l/?uddg=<urlEncoded>`
+     * - Google / generic `/url?q=https://...` or `?url=https://...` or `?target=https://...`
+     */
+    fun unwrapSearchResultUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!(trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true))) return trimmed
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val host = uri.host?.lowercase(Locale.US).orEmpty()
+        val path = uri.rawPath.orEmpty().lowercase(Locale.US)
+        val rawQuery = uri.rawQuery.orEmpty()
+        if (rawQuery.isBlank()) return trimmed
+
+        val params = LinkedHashMap<String, String>()
+        rawQuery.split('&').forEach { pair ->
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val k = pair.substring(0, eq).lowercase(Locale.US)
+                val v = pair.substring(eq + 1)
+                params[k] = v
+            }
+        }
+
+        // 1. Bing click redirect: /ck/a?...&u=a1<base64url>
+        if (host.contains("bing.com") && path.contains("/ck/a")) {
+            val rawU = params["u"].orEmpty()
+            val decodedParam = runCatching { java.net.URLDecoder.decode(rawU, "UTF-8") }.getOrDefault(rawU)
+            if (decodedParam.startsWith("a1") && decodedParam.length > 4) {
+                val unb64 = decodeBase64UrlToUtf8(decodedParam.substring(2))
+                if (!unb64.isNullOrBlank() && (unb64.startsWith("http://", true) || unb64.startsWith("https://", true))) {
+                    return unb64.trim()
+                }
+            }
+        }
+
+        // 2. DuckDuckGo redirect: /l/?uddg=https%3A%2F%2F...
+        if (host.contains("duckduckgo.com") && params.containsKey("uddg")) {
+            val target = runCatching { java.net.URLDecoder.decode(params["uddg"].orEmpty(), "UTF-8") }.getOrDefault("")
+            if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                return target.trim()
+            }
+        }
+
+        // 3. Generic / Google / Sogou redirect wrappers
+        for (key in listOf("uddg", "url", "target", "to", "q")) {
+            val rawVal = params[key] ?: continue
+            val decoded = runCatching { java.net.URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault("")
+            if (decoded.startsWith("http://", true) || decoded.startsWith("https://", true)) {
+                // Only unwrap when the outer URL is clearly a redirector path
+                if (path.contains("/url") || path.contains("/link") || path.contains("/jump") ||
+                    path.contains("/redirect") || path.contains("/ck/") || path.startsWith("/l")
+                ) {
+                    return decoded.trim()
+                }
+            }
+        }
+        return trimmed
+    }
+
+    fun isLikelySearchQuery(rawInput: String): Boolean {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return false
+        if (!trimmed.contains(' ') && trimmed.contains('.') && trimmed.none { it.code > 127 }) {
+            return false
+        }
+        return true
+    }
+
+    fun buildSearchUrl(rawQuery: String, engine: WebSearchEngine): String {
+        val clean = rawQuery.trim()
+        val withNovelHint = if (
+            clean.contains("小说") || clean.contains("txt", ignoreCase = true) ||
+            clean.contains("epub", ignoreCase = true) || clean.contains("书源") ||
+            clean.contains("目录") || clean.contains("下载")
+        ) {
+            clean
+        } else {
+            "$clean 小说"
+        }
+        val encoded = URLEncoder.encode(withNovelHint, StandardCharsets.UTF_8.name())
+        return when (engine) {
+            WebSearchEngine.AUTO, WebSearchEngine.BING -> "https://cn.bing.com/search?q=$encoded"
+            WebSearchEngine.SOGOU -> "https://m.sogou.com/web/searchList.jsp?keyword=$encoded"
+            WebSearchEngine.BAIDU -> "https://m.baidu.com/s?word=$encoded"
+            WebSearchEngine.DUCKDUCKGO -> "https://html.duckduckgo.com/html/?q=$encoded"
+        }
+    }
+
+    /**
+     * Multi-engine zero-WebView web book search with automatic failover:
+     * tries engines in order and returns the first unblocked result page containing real links.
+     */
+    suspend fun searchWebBooks(
+        rawQuery: String,
+        preferredEngine: WebSearchEngine = WebSearchEngine.AUTO,
+        sourceId: Long = 0L,
+        urlBuilder: (String, WebSearchEngine) -> String = ::buildSearchUrl
+    ): NativeWebDocument = withContext(Dispatchers.IO) {
+        val query = rawQuery.trim()
+        require(query.isNotEmpty()) { "请输入要搜索的书名或关键词" }
+        val engines = if (preferredEngine == WebSearchEngine.AUTO) {
+            listOf(WebSearchEngine.BING, WebSearchEngine.SOGOU, WebSearchEngine.BAIDU, WebSearchEngine.DUCKDUCKGO)
+        } else {
+            listOf(preferredEngine) + listOf(
+                WebSearchEngine.BING,
+                WebSearchEngine.SOGOU,
+                WebSearchEngine.BAIDU,
+                WebSearchEngine.DUCKDUCKGO
+            ).filter { it != preferredEngine }
+        }
+
+        var lastDoc: NativeWebDocument? = null
+        var lastError: Throwable? = null
+        for (engine in engines) {
+            val searchUrl = urlBuilder(query, engine)
+            val attempt = runCatching { openUrl(searchUrl, sourceId = sourceId) }
+            val doc = attempt.getOrNull()
+            if (doc != null) {
+                lastDoc = doc
+                if (!doc.isAccessBlocked && doc.links.isNotEmpty()) {
+                    return@withContext doc
+                }
+            } else {
+                lastError = attempt.exceptionOrNull()
+            }
+        }
+        lastDoc ?: throw (lastError ?: IllegalStateException("多引擎搜书均失败，请检查手表网络或直接输入小说站网址"))
+    }
+
     suspend fun openUrl(
         url: String,
         refererUrl: String = "",
         sourceId: Long = 0L
     ): NativeWebDocument = withContext(Dispatchers.IO) {
-        val cleanUrl = WebBookExtractor.normalizeInputUrl(url)
-        val headers = buildHeaders(cleanUrl, refererUrl, sourceId)
-        val resp = SourceHttpClient.getText(cleanUrl, headers = headers)
+        val cleanUrl = unwrapSearchResultUrl(WebBookExtractor.normalizeInputUrl(url))
+        val resp = WebBookExtractor.fetchFollowingRedirects(
+            url = cleanUrl,
+            refererUrl = refererUrl,
+            sourceId = sourceId,
+            maxMetaRedirects = 2
+        )
         processHttpResponse(cleanUrl, resp)
     }
 
@@ -513,9 +702,9 @@ object NativeWebEngine {
             "${URLEncoder.encode(k, charset.name())}=${URLEncoder.encode(v, charset.name())}"
         }
 
-        val actionUrl = WebBookExtractor.normalizeInputUrl(form.actionUrl)
+        val actionUrl = unwrapSearchResultUrl(WebBookExtractor.normalizeInputUrl(form.actionUrl))
         val headers = buildHeaders(actionUrl, refererUrl, sourceId)
-        val resp = if (form.method.equals("POST", ignoreCase = true)) {
+        var resp = if (form.method.equals("POST", ignoreCase = true)) {
             SourceHttpClient.postText(
                 url = actionUrl,
                 body = encodedPairs,
@@ -526,7 +715,31 @@ object NativeWebEngine {
             val targetUrl = appendQueryParams(actionUrl, encodedPairs)
             SourceHttpClient.getText(targetUrl, headers = headers)
         }
-        processHttpResponse(actionUrl, resp)
+        // Record initial Set-Cookie headers & follow lightweight HTML/JS redirects after form submit
+        val initialCaptured = if (resp.setCookieEntries.isNotEmpty()) {
+            recordCapturedSetCookies(resp.setCookieEntries)
+        } else {
+            recordSetCookies(resp.finalUrl.ifBlank { actionUrl }, resp.setCookies)
+        }
+        var totalCaptured = initialCaptured
+        var hops = 0
+        while (hops < 2 && resp.code in 200..299 && resp.bodyText.isNotBlank()) {
+            val baseUrl = resp.finalUrl.ifBlank { actionUrl }
+            val nextUrl = WebBookExtractor.extractRedirectUrl(resp.bodyText, baseUrl)
+                ?.let { unwrapSearchResultUrl(it) }
+            if (nextUrl.isNullOrBlank() || nextUrl.equals(baseUrl, ignoreCase = true)) break
+            resp = SourceHttpClient.getText(
+                nextUrl,
+                headers = buildHeaders(nextUrl, baseUrl, sourceId)
+            )
+            totalCaptured += if (resp.setCookieEntries.isNotEmpty()) {
+                recordCapturedSetCookies(resp.setCookieEntries)
+            } else {
+                recordSetCookies(resp.finalUrl.ifBlank { nextUrl }, resp.setCookies)
+            }
+            hops++
+        }
+        processHttpResponse(actionUrl, resp, alreadyCapturedCount = totalCaptured)
     }
 
     /**
@@ -625,9 +838,15 @@ object NativeWebEngine {
         return "$noHash$sep$encodedQuery"
     }
 
-    private fun processHttpResponse(requestUrl: String, resp: HttpTextResponse): NativeWebDocument {
+    private fun processHttpResponse(
+        requestUrl: String,
+        resp: HttpTextResponse,
+        alreadyCapturedCount: Int = 0
+    ): NativeWebDocument {
         val finalUrl = resp.finalUrl.ifBlank { requestUrl }
-        val capturedCount = if (resp.setCookieEntries.isNotEmpty()) {
+        val capturedCount = if (alreadyCapturedCount > 0) {
+            alreadyCapturedCount
+        } else if (resp.setCookieEntries.isNotEmpty()) {
             recordCapturedSetCookies(resp.setCookieEntries)
         } else {
             recordSetCookies(finalUrl, resp.setCookies)
@@ -794,16 +1013,32 @@ object NativeWebEngine {
         return Triple(prev, next, toc)
     }
 
+    private fun isSearchEngineResultPage(pageUrl: String): Boolean {
+        val lower = pageUrl.lowercase(Locale.US)
+        return (lower.contains("bing.com/search") ||
+            lower.contains("baidu.com/s") ||
+            lower.contains("sogou.com/web") ||
+            lower.contains("so.com/s") ||
+            lower.contains("duckduckgo.com"))
+    }
+
     private fun extractNavigableLinks(doc: Document, pageUrl: String): List<NativeWebLink> {
         val seen = LinkedHashSet<String>()
         val links = mutableListOf<NativeWebLink>()
-        for (a in doc.select("a[href]")) {
-            val absUrl = a.absUrl("href").trim()
-            if (!(absUrl.startsWith("http://", true) || absUrl.startsWith("https://", true))) continue
-            if (absUrl.equals(pageUrl, ignoreCase = true)) continue
+        val isSearchPage = isSearchEngineResultPage(pageUrl)
+
+        fun tryAddAnchor(a: Element) {
+            if (links.size >= 40) return
+            val rawAbsUrl = a.absUrl("href").trim()
+            if (!(rawAbsUrl.startsWith("http://", true) || rawAbsUrl.startsWith("https://", true))) return
+            val absUrl = unwrapSearchResultUrl(rawAbsUrl)
+            if (absUrl.equals(pageUrl, ignoreCase = true)) return
+            val lowerUrl = absUrl.lowercase(Locale.US)
+            if (isSearchPage && SEARCH_ENGINE_NOISE_SUBSTRINGS.any { lowerUrl.contains(it) }) return
+
             val cleanTitle = a.text().replace(Regex("\\s+"), " ").trim()
-            if (cleanTitle.length < 2 || cleanTitle.length > 64) continue
-            if (!seen.add(absUrl)) continue
+            if (cleanTitle.length < 2 || cleanTitle.length > 68) return
+            if (!seen.add(absUrl)) return
 
             val pathPart = absUrl.substringBefore('?').substringBefore('#')
             val ext = pathPart.substringAfterLast('/', "").substringAfterLast('.', "").lowercase(Locale.US)
@@ -816,8 +1051,17 @@ object NativeWebEngine {
                     fileExt = if (isDownloadable) ext else ""
                 )
             )
-            if (links.size >= 40) break
         }
+
+        // On search-engine result pages, extract real search-result entries FIRST so novel links
+        // appear right at the top instead of search-engine header/footer chrome.
+        if (isSearchPage) {
+            val prioritySelectors = "li.b_algo h2 a[href], li.b_algo a[href], .result h3 a[href], " +
+                ".c-container h3 a[href], .vrwrap h3 a[href], .res-list h3 a[href], a.result__a[href], " +
+                "h2 a[href], h3 a[href]"
+            doc.select(prioritySelectors).forEach { tryAddAnchor(it) }
+        }
+        doc.select("a[href]").forEach { tryAddAnchor(it) }
         return links.sortedByDescending { it.isDownloadableFile }
     }
 

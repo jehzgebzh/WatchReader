@@ -483,18 +483,20 @@ fun WebBookBrowserScreen(
                         ?: currentUrl
 
                     // Absorb fresh WebView cookies back into SourceCookieStore so subsequent chapters stay logged in
-                    if (sourceId > 0L && targetUrl.startsWith("http", ignoreCase = true)) {
-                        val freshCookie = runCatching { CookieManager.getInstance().getCookie(targetUrl).orEmpty() }.getOrDefault("")
-                        if (freshCookie.isNotBlank()) {
-                            val existingHeaders = com.watchreader.engine.source.SourceCookieStore
-                                .getCredentials(sourceId)?.customHeaders.orEmpty()
-                            com.watchreader.engine.source.SourceCookieStore.saveLoginCredentials(
-                                sourceId = sourceId,
-                                urlOrDomain = targetUrl,
-                                cookieHeader = freshCookie,
-                                customHeaders = existingHeaders
-                            )
-                        }
+                    val webViewCookie = if (targetUrl.startsWith("http", ignoreCase = true)) {
+                        runCatching { CookieManager.getInstance().getCookie(targetUrl).orEmpty() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                    if (sourceId > 0L && webViewCookie.isNotBlank()) {
+                        val existingHeaders = com.watchreader.engine.source.SourceCookieStore
+                            .getCredentials(sourceId)?.customHeaders.orEmpty()
+                        com.watchreader.engine.source.SourceCookieStore.saveLoginCredentials(
+                            sourceId = sourceId,
+                            urlOrDomain = targetUrl,
+                            cookieHeader = webViewCookie,
+                            customHeaders = existingHeaders
+                        )
                     }
 
                     // 4s timeout protects Android 7 low-spec WebView from hanging forever in "抓取中..."
@@ -512,8 +514,17 @@ fun WebBookBrowserScreen(
                         if (fromDom.isNotBlank()) {
                             fromDom
                         } else {
-                            val resp = SourceHttpClient.getText(targetUrl)
-                            WebBookExtractor.extractDeepChapterContent(resp.bodyText, resp.finalUrl.ifBlank { targetUrl }, aggressive = true)
+                            val extra = if (webViewCookie.isNotBlank()) mapOf("Cookie" to webViewCookie) else emptyMap()
+                            val resp = WebBookExtractor.fetchFollowingRedirects(
+                                url = targetUrl,
+                                sourceId = sourceId,
+                                extraHeaders = extra
+                            )
+                            WebBookExtractor.extractDeepChapterContent(
+                                resp.bodyText,
+                                resp.finalUrl.ifBlank { targetUrl },
+                                aggressive = true
+                            )
                         }
                     }
                     if (extracted.isBlank()) {
@@ -541,11 +552,13 @@ fun WebBookBrowserScreen(
             runCatching {
                 val html = captureRenderedHtml()
                 val pageUrl = webViewRef.value?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                val webViewCookie = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                val extra = if (webViewCookie.isNotBlank()) mapOf("Cookie" to webViewCookie) else emptyMap()
                 val analysis = withContext(Dispatchers.IO) {
                     if (html.length > 80) {
                         WebBookExtractor.analyzeHtml(html, pageUrl)
                     } else {
-                        WebBookExtractor.analyzeUrl(pageUrl)
+                        WebBookExtractor.analyzeUrl(pageUrl, sourceId = sourceId, extraHeaders = extra)
                     }
                 }
                 if (saveSingleImmediately) {
@@ -587,6 +600,8 @@ fun WebBookBrowserScreen(
 
         scope.launch {
             runCatching {
+                val webViewCookie = runCatching { CookieManager.getInstance().getCookie(analysis.pageUrl).orEmpty() }.getOrDefault("")
+                val extra = if (webViewCookie.isNotBlank()) mapOf("Cookie" to webViewCookie) else emptyMap()
                 val dl = WebBookExtractor.downloadChaptersAsTxt(
                     title = analysis.title,
                     sourceUrl = analysis.pageUrl,
@@ -594,6 +609,8 @@ fun WebBookBrowserScreen(
                     chapters = analysis.detectedChapters,
                     maxChapters = maxCount,
                     destDir = booksDir,
+                    sourceId = sourceId,
+                    extraHeaders = extra,
                     isCancelled = { cancelFlag.get() },
                     onProgress = { p -> downloadProgress = p }
                 )
@@ -651,7 +668,7 @@ fun WebBookBrowserScreen(
                     scope.launch {
                         isExtracting = true
                         runCatching {
-                            withContext(Dispatchers.IO) { WebBookExtractor.analyzeUrl(normalized) }
+                            withContext(Dispatchers.IO) { WebBookExtractor.analyzeUrl(normalized, sourceId = sourceId) }
                         }.onSuccess { parsed ->
                             analysisResult = parsed
                             bookRepository.recordBrowserVisit(parsed.pageUrl, parsed.title.ifBlank { parsed.pageUrl })
@@ -665,7 +682,7 @@ fun WebBookBrowserScreen(
                     scope.launch {
                         isExtracting = true
                         runCatching {
-                            val parsed = withContext(Dispatchers.IO) { WebBookExtractor.analyzeUrl(normalized) }
+                            val parsed = withContext(Dispatchers.IO) { WebBookExtractor.analyzeUrl(normalized, sourceId = sourceId) }
                             val file = withContext(Dispatchers.IO) { WebBookExtractor.saveSinglePageAsTxt(parsed, booksDir) }
                             val imported = bookRepository.importLocalFile(file)
                             savedBookId = imported.id

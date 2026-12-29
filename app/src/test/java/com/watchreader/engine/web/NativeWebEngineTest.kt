@@ -724,6 +724,313 @@ class NativeWebEngineTest {
         }
     }
 
+    @Test
+    fun searchEngineResults_unwrapBingAndDuckDuckGoAndFilterChromeNoise() {
+        // Base64URL of "https://novel.example.org/book/99/" -> "aHR0cHM6Ly9ub3ZlbC5leGFtcGxlLm9yZy9ib29rLzk5Lw"
+        val bingCkUrl = "https://cn.bing.com/ck/a?!&&p=123&u=a1aHR0cHM6Ly9ub3ZlbC5leGFtcGxlLm9yZy9ib29rLzk5Lw&ntb=1"
+        assertEquals("https://novel.example.org/book/99/", NativeWebEngine.unwrapSearchResultUrl(bingCkUrl))
+
+        val ddgUrl = "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fm.readbook.net%2Finfo%2F42.html&rut=abc"
+        assertEquals("https://m.readbook.net/info/42.html", NativeWebEngine.unwrapSearchResultUrl(ddgUrl))
+
+        assertTrue(NativeWebEngine.isLikelySearchQuery("诡秘之主"))
+        assertFalse(NativeWebEngine.isLikelySearchQuery("https://m.qidian.com"))
+        assertFalse(NativeWebEngine.isLikelySearchQuery("biquge.com"))
+        assertTrue(NativeWebEngine.buildSearchUrl("诡秘之主", WebSearchEngine.BING).contains("cn.bing.com/search"))
+        assertTrue(NativeWebEngine.buildSearchUrl("诡秘之主", WebSearchEngine.SOGOU).contains("m.sogou.com/web/searchList.jsp"))
+        assertTrue(NativeWebEngine.buildSearchUrl("诡秘之主", WebSearchEngine.BAIDU).contains("m.baidu.com/s"))
+
+        val bingHtml = """
+            <html><head><title>诡秘之主 小说 - 搜索</title></head>
+            <body>
+              <header>
+                <a href="https://cn.bing.com/images/search?q=x">图片</a>
+                <a href="https://go.microsoft.com/fwlink/?LinkId=1">微软隐私</a>
+                <a href="https://beian.miit.gov.cn/">备案号</a>
+              </header>
+              <ol id="b_results">
+                <li class="b_algo">
+                  <h2><a href="$bingCkUrl">诡秘之主最新章节_起点中文网</a></h2>
+                  <p>蒸汽与机械的浪潮中，谁能触及非凡？</p>
+                </li>
+                <li class="b_algo">
+                  <h2><a href="$ddgUrl">诡秘之主全文免费阅读目录</a></h2>
+                  <p>完整章节目录在线阅读与 TXT 打包。</p>
+                </li>
+              </ol>
+            </body></html>
+        """.trimIndent()
+
+        val doc = NativeWebEngine.parseHtml("https://cn.bing.com/search?q=%E8%AF%A1%E7%A7%98", bingHtml)
+        assertTrue("Must extract unwrapped search result links: ${doc.links}", doc.links.size >= 2)
+        assertEquals("https://novel.example.org/book/99/", doc.links[0].url)
+        assertEquals("https://m.readbook.net/info/42.html", doc.links[1].url)
+        assertFalse(doc.links.any { it.url.contains("bing.com/images") || it.url.contains("microsoft.com") })
+    }
+
+    @Test
+    fun webScrapingEndToEnd_cookieRefererJsRedirectAndDeepChapterDownload() = runBlocking {
+        val outDir = tempFolder.newFolder("scraped_books")
+        var ch1Referer = ""
+        var ch2Referer = ""
+
+        var serverBaseUrl = ""
+        val (serverSocket, running, serverThread) = startTestHttpServer { _, path, _, headers, _, send ->
+            val cookie = headers["cookie"].orEmpty()
+            val referer = headers["referer"].orEmpty()
+            when (path) {
+                "/jump/book" -> {
+                    // Bing-style JS redirect shell (`var u = "https://...";`)
+                    send(
+                        "200 OK",
+                        emptyList(),
+                        """<html><head><script>var u = "$serverBaseUrl/book/toc"; window.location.href = u;</script></head><body>跳转中</body></html>"""
+                    )
+                }
+
+                "/book/toc" -> {
+                    if (!cookie.contains("vip_pass=watch_ok")) {
+                        send("401 Unauthorized", emptyList(), "需鉴权")
+                    } else {
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """
+                            <html><head><title>沧元图目录</title></head>
+                            <body>
+                              <h1>沧元图</h1>
+                              <ul id="chapters">
+                                <li><a href="/book/ch1">第1章 孟川与云青萍</a></li>
+                                <li><a href="/book/ch2">第2章 斩妖刀法入门</a></li>
+                              </ul>
+                            </body></html>
+                            """.trimIndent()
+                        )
+                    }
+                }
+
+                "/book/ch1" -> {
+                    ch1Referer = referer
+                    if (!cookie.contains("vip_pass=watch_ok") || !referer.contains("/book/toc")) {
+                        send("403 Forbidden", emptyList(), "防盗链拦截")
+                    } else {
+                        // Meta refresh redirect shell to real chapter page
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """<html><head><meta http-equiv="refresh" content="0;url=/book/ch1-real"></head><body></body></html>"""
+                        )
+                    }
+                }
+
+                "/book/ch1-real" -> {
+                    if (!cookie.contains("vip_pass=watch_ok")) {
+                        send("401 Unauthorized", emptyList(), "未鉴权")
+                    } else {
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """
+                            <html><head><title>第1章 孟川与云青萍</title></head>
+                            <body><article><p>东宁府的清晨微风习习，少年手握长刀站在演武场中央，反复演练基础刀招，刀光如雪划破薄雾。</p></article></body></html>
+                            """.trimIndent()
+                        )
+                    }
+                }
+
+                "/book/ch2" -> {
+                    ch2Referer = referer
+                    if (!cookie.contains("vip_pass=watch_ok") || !referer.contains("/book/toc")) {
+                        send("403 Forbidden", emptyList(), "防盗链拦截")
+                    } else {
+                        // JSON-LD embedded prose to verify deep chapter fallback during batch scraping
+                        send(
+                            "200 OK",
+                            emptyList(),
+                            """
+                            <html><head><title>第2章 斩妖刀法入门</title>
+                            <script type="application/ld+json">
+                            {"@type":"Article","articleBody":"夜色渐深，镜湖道院灯火通明。孟川静心体悟刀意，一刀劈出隐有雷鸣之势，终将斩妖刀法第一重练至大成。"}
+                            </script></head><body><div id="app"></div></body></html>
+                            """.trimIndent()
+                        )
+                    }
+                }
+
+                else -> send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            serverBaseUrl = base
+            NativeWebEngine.recordSetCookies("$base/", listOf("vip_pass=watch_ok; Path=/; Max-Age=3600"))
+
+            // 1. analyzeUrl follows JS redirect shell WITH persisted Cookie and detects TOC chapters
+            val analysis = WebBookExtractor.analyzeUrl("$base/jump/book")
+            assertFalse("Authenticated TOC must not be blocked", analysis.isAccessBlocked)
+            assertEquals("$base/book/toc", analysis.pageUrl)
+            assertEquals(2, analysis.detectedChapters.size)
+
+            // 2. downloadChaptersAsTxt carries Cookie + Referer, follows meta-refresh, and uses deep JSON-LD fallback
+            val dl = WebBookExtractor.downloadChaptersAsTxt(
+                title = analysis.title,
+                sourceUrl = analysis.pageUrl,
+                summaryHint = analysis.summary,
+                chapters = analysis.detectedChapters,
+                maxChapters = 10,
+                destDir = outDir
+            )
+            assertEquals(2, dl.savedChapters)
+            assertEquals(0, dl.skippedChapters)
+            assertTrue("Chapter 1 must carry TOC Referer: $ch1Referer", ch1Referer.contains("/book/toc"))
+            assertTrue("Chapter 2 must carry TOC Referer: $ch2Referer", ch2Referer.contains("/book/toc"))
+            val savedText = dl.file.readText(StandardCharsets.UTF_8)
+            assertTrue(savedText.contains("东宁府的清晨微风习习"))
+            assertTrue(savedText.contains("镜湖道院灯火通明"))
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun multiEngineSearch_failsOverAutomaticallyOnHttp429RateLimitAndChallenge() = runBlocking {
+        val hitEngines = mutableListOf<String>()
+        val (serverSocket, running, serverThread) = startTestHttpServer { _, path, _, _, _, send ->
+            when (path) {
+                "/engine/bing" -> {
+                    hitEngines.add("BING")
+                    send("429 Too Many Requests", emptyList(), "Rate limit exceeded")
+                }
+
+                "/engine/sogou" -> {
+                    hitEngines.add("SOGOU")
+                    send("200 OK", emptyList(), "<html><head><title>Just a moment...</title></head><body>Checking your browser...</body></html>")
+                }
+
+                "/engine/baidu" -> {
+                    hitEngines.add("BAIDU")
+                    send(
+                        "200 OK",
+                        emptyList(),
+                        """
+                        <html><head><title>道诡异仙 小说 - 搜索结果</title></head>
+                        <body>
+                          <div class="result">
+                            <h3><a href="/novel/daogui/index.html">道诡异仙最新章节目录</a></h3>
+                            <p>诡异的天道，异常的仙佛，李火旺踏上求真之路。</p>
+                          </div>
+                        </body></html>
+                        """.trimIndent()
+                    )
+                }
+
+                "/engine/ddg" -> {
+                    hitEngines.add("DUCKDUCKGO")
+                    send("200 OK", emptyList(), "<html><body>不应走到第4引擎</body></html>")
+                }
+
+                else -> send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            val doc = NativeWebEngine.searchWebBooks(
+                rawQuery = "道诡异仙",
+                preferredEngine = WebSearchEngine.AUTO,
+                urlBuilder = { _, engine ->
+                    when (engine) {
+                        WebSearchEngine.AUTO, WebSearchEngine.BING -> "$base/engine/bing"
+                        WebSearchEngine.SOGOU -> "$base/engine/sogou"
+                        WebSearchEngine.BAIDU -> "$base/engine/baidu"
+                        WebSearchEngine.DUCKDUCKGO -> "$base/engine/ddg"
+                    }
+                }
+            )
+            assertEquals(listOf("BING", "SOGOU", "BAIDU"), hitEngines)
+            assertFalse("Failover result must not be blocked", doc.isAccessBlocked)
+            assertTrue("Failover must return real novel link: ${doc.links}", doc.links.any { it.url == "$base/novel/daogui/index.html" })
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun chainedJsAndMetaRedirect_extractsSinglePageChapterAndSavesToTxt() = runBlocking {
+        val outDir = tempFolder.newFolder("single_page_redirect_books")
+        var serverBaseUrl = ""
+        val (serverSocket, running, serverThread) = startTestHttpServer { _, path, _, _, _, send ->
+            when (path) {
+                "/entry-js" -> {
+                    send(
+                        "200 OK",
+                        emptyList(),
+                        """<html><head><script>window.location.href = "$serverBaseUrl/hop-meta";</script></head><body>正在跳转...</body></html>"""
+                    )
+                }
+
+                "/hop-meta" -> {
+                    send(
+                        "200 OK",
+                        emptyList(),
+                        """<html><head><meta http-equiv="refresh" content="0;url=/chapter/final"></head><body></body></html>"""
+                    )
+                }
+
+                "/chapter/final" -> {
+                    send(
+                        "200 OK",
+                        emptyList(),
+                        """
+                        <html><head><title>第18章 剑气长存 - 剑来</title></head>
+                        <body>
+                          <article id="chapterContent">
+                            <h1>第18章 剑气长存</h1>
+                            <p>骊珠洞天的暮色缓缓垂落，陈平安背着竹箱走在青石板老街上，远方溪水潺潺流淌，倒映着漫天晚霞与山脊轮廓。</p>
+                            <p>他停下脚步轻轻吐出一口浊气，握紧腰间那柄尚未开锋的铁剑，心里已经有了清晰而坚定的去处。</p>
+                          </article>
+                        </body></html>
+                        """.trimIndent()
+                    )
+                }
+
+                else -> send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            serverBaseUrl = base
+
+            // 1. NativeWebEngine.openUrl follows JS -> Meta chain and renders chapter text directly
+            val nativeDoc = NativeWebEngine.openUrl("$base/entry-js")
+            assertEquals("$base/chapter/final", nativeDoc.url)
+            assertFalse(nativeDoc.isAccessBlocked)
+            assertTrue(nativeDoc.fullPlainText.contains("骊珠洞天的暮色缓缓垂落"))
+            assertTrue(nativeDoc.blocks.any { it is NativeWebBlock.Paragraph && it.text.contains("握紧腰间那柄尚未开锋的铁剑") })
+
+            // 2. WebBookExtractor.analyzeUrl + saveSinglePageAsTxt follows the same JS -> Meta chain and writes TXT
+            val analysis = WebBookExtractor.analyzeUrl("$base/entry-js")
+            assertEquals("$base/chapter/final", analysis.pageUrl)
+            assertFalse(analysis.isAccessBlocked)
+            val txtFile = WebBookExtractor.saveSinglePageAsTxt(analysis, outDir)
+            assertTrue(txtFile.exists())
+            val saved = txtFile.readText(StandardCharsets.UTF_8)
+            assertTrue(saved.contains("第18章 剑气长存"))
+            assertTrue(saved.contains("骊珠洞天的暮色缓缓垂落"))
+            assertTrue(saved.contains("握紧腰间那柄尚未开锋的铁剑"))
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
     private fun parseQueryParams(raw: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         raw.split('&').forEach { pair ->

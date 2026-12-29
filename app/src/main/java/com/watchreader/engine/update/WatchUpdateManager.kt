@@ -102,10 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.2.1（零 WebView Cookie 引擎深度加固：RFC 6265 路径/过期解析 + 302 跳转携 Cookie + 重启持久化）\n" +
-            "• 补齐 RFC 6265 Set-Cookie 完整解析：精准解析 302 重定向链每一跳的 Path、缺省路径、Domain、Max-Age 与 Expires（Max-Age 优先，Max-Age=0 或过去时间自动撤销旧凭证，严防路径越权携带）\n" +
-            "• 修复 302 登录后跳转需鉴权页面的 401 缺陷：单次请求重定向链内实时自动传递刚收到的 Set-Cookie，无 CSRF 隐藏字段与多跳登录均一次通过\n" +
-            "• 补齐手表端零 WebView 浏览器 Cookie 磁盘持久化：冷启动自动恢复有效登录态并清理过期项，同时优化表单登录汇总路径限定 VIP Cookie 保存至书源\n" +
+        "v3.2.2（网页搜书与抓取全链路可用性加固：多引擎容灾搜书 + 跳转解包 + 带 Cookie/Referer 深层抓取）\n" +
+            "• 多引擎网页搜书与跳转解包：零 WebView 浏览器新增「自动/必应/搜狗/百度」一键多引擎容灾搜书；自动解包必应 /ck/a Base64 与 DuckDuckGo 等跳转链接并过滤搜索页导航杂项，点击搜索结果直达小说站\n" +
+            "• 自动跟随 HTML/JS 跳转壳页：网页打开、表单提交、目录识别与分章抓取全链路支持自动跟随 <meta refresh>、location.href 与必应 var u 跳转页，杜绝白屏空页\n" +
+            "• 网页抓取全链路透传 Cookie 与防盗链 Referer 并启用深层正文兜底：识别目录批量离线、保存本页与章节抢救均自动携带已保存登录 Cookie 及来源页 Referer，并兼容 JSON-LD/内嵌脚本正文提取\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

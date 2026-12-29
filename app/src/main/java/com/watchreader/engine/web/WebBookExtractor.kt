@@ -185,9 +185,112 @@ object WebBookExtractor {
         )
     }
 
-    suspend fun analyzeUrl(url: String): WebPageAnalysis = withContext(Dispatchers.IO) {
-        val cleanUrl = normalizeInputUrl(url)
-        val resp = SourceHttpClient.getText(cleanUrl)
+    /**
+     * Builds full request headers for web scraping & chapter downloads:
+     * merges persisted zero-WebView/book-source cookies, optional WebView CookieManager cookies,
+     * and an automatic Referer header to pass anti-hotlink checks on novel websites.
+     */
+    fun buildFetchHeaders(
+        url: String,
+        refererUrl: String = "",
+        sourceId: Long = 0L,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
+        }
+        val cookiePairs = LinkedHashMap<String, String>()
+        val nativeCookie = NativeWebEngine.getCookieHeaderForUrl(url, sourceId)
+        if (nativeCookie.isNotBlank()) {
+            com.watchreader.engine.source.SourceCookieStore.parseCookiePairs(nativeCookie)
+                .forEach { (k, v) -> cookiePairs[k] = v }
+        }
+        val existingCookieKey = headers.keys.firstOrNull { it.equals("Cookie", ignoreCase = true) }
+        if (existingCookieKey != null) {
+            com.watchreader.engine.source.SourceCookieStore.parseCookiePairs(headers[existingCookieKey].orEmpty())
+                .forEach { (k, v) -> cookiePairs[k] = v }
+            if (existingCookieKey != "Cookie") headers.remove(existingCookieKey)
+        }
+        if (cookiePairs.isNotEmpty()) {
+            headers["Cookie"] = cookiePairs.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+        if (headers.keys.none { it.equals("Referer", ignoreCase = true) }) {
+            val cleanRef = refererUrl.trim().substringBefore('#')
+            if (cleanRef.startsWith("http://", true) || cleanRef.startsWith("https://", true)) {
+                headers["Referer"] = cleanRef
+            } else {
+                val origin = runCatching {
+                    val u = URI(url.trim())
+                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else ""
+                }.getOrDefault("")
+                if (origin.isNotBlank()) headers["Referer"] = origin
+            }
+        }
+        return headers
+    }
+
+    /**
+     * Fetches a webpage with full Cookie/Referer headers, absorbs returned Set-Cookie entries,
+     * and automatically follows up to [maxMetaRedirects] lightweight HTML `<meta refresh>` or
+     * inline JS redirect shells (e.g., Bing `/ck/a` or novel-site jump pages).
+     */
+    suspend fun fetchFollowingRedirects(
+        url: String,
+        refererUrl: String = "",
+        sourceId: Long = 0L,
+        extraHeaders: Map<String, String> = emptyMap(),
+        maxMetaRedirects: Int = 2
+    ): com.watchreader.engine.source.HttpTextResponse = withContext(Dispatchers.IO) {
+        var currentUrl = NativeWebEngine.unwrapSearchResultUrl(normalizeInputUrl(url))
+        var currentReferer = refererUrl
+        var resp = SourceHttpClient.getText(
+            currentUrl,
+            headers = buildFetchHeaders(currentUrl, currentReferer, sourceId, extraHeaders)
+        )
+        absorbResponseCookies(currentUrl, resp)
+
+        var hops = 0
+        while (hops < maxMetaRedirects && resp.code in 200..299 && resp.bodyText.isNotBlank()) {
+            val baseUrl = resp.finalUrl.ifBlank { currentUrl }
+            val nextUrl = extractRedirectUrl(resp.bodyText, baseUrl)?.let { NativeWebEngine.unwrapSearchResultUrl(it) }
+            if (nextUrl.isNullOrBlank() || nextUrl.equals(baseUrl, ignoreCase = true)) break
+            currentReferer = baseUrl
+            currentUrl = nextUrl
+            resp = SourceHttpClient.getText(
+                currentUrl,
+                headers = buildFetchHeaders(currentUrl, currentReferer, sourceId, extraHeaders)
+            )
+            absorbResponseCookies(currentUrl, resp)
+            hops++
+        }
+        resp
+    }
+
+    private fun absorbResponseCookies(
+        requestUrl: String,
+        resp: com.watchreader.engine.source.HttpTextResponse
+    ) {
+        if (resp.setCookieEntries.isNotEmpty()) {
+            NativeWebEngine.recordCapturedSetCookies(resp.setCookieEntries)
+        } else if (resp.setCookies.isNotEmpty()) {
+            NativeWebEngine.recordSetCookies(resp.finalUrl.ifBlank { requestUrl }, resp.setCookies)
+        }
+    }
+
+    suspend fun analyzeUrl(
+        url: String,
+        refererUrl: String = "",
+        sourceId: Long = 0L,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): WebPageAnalysis = withContext(Dispatchers.IO) {
+        val cleanUrl = NativeWebEngine.unwrapSearchResultUrl(normalizeInputUrl(url))
+        val resp = fetchFollowingRedirects(
+            url = cleanUrl,
+            refererUrl = refererUrl,
+            sourceId = sourceId,
+            extraHeaders = extraHeaders
+        )
         if (resp.code == 401 || resp.code == 403 || resp.code == 429) {
             return@withContext WebPageAnalysis(
                 pageUrl = resp.finalUrl.ifBlank { cleanUrl },
@@ -204,7 +307,7 @@ object WebBookExtractor {
         if (resp.code !in 200..299 || resp.bodyText.isBlank()) {
             throw IllegalStateException("网页加载失败 HTTP ${resp.code}")
         }
-        analyzeHtml(resp.bodyText, resp.finalUrl)
+        analyzeHtml(resp.bodyText, resp.finalUrl.ifBlank { cleanUrl })
     }
 
     fun analyzeHtml(html: String, pageUrl: String): WebPageAnalysis {
@@ -230,8 +333,14 @@ object WebBookExtractor {
         // Detect directory links BEFORE stripping structural elements
         val chapters = detectChapterLinks(doc.clone(), pageUrl)
 
-        // Extract main article text
-        val mainText = extractMainReadableText(doc.clone())
+        // Extract main article text (with deep fallback for JS-embedded / short / non-standard chapter pages)
+        val standardText = extractMainReadableText(doc.clone())
+        val mainText = if (standardText.length >= 30) {
+            standardText
+        } else {
+            val deep = extractDeepChapterContent(html, pageUrl, aggressive = false)
+            if (deep.length > standardText.length) deep else standardText
+        }
         val inlineChapters = countInlineChapters(mainText)
         val summary = buildSummary(doc, mainText, chapters)
 
@@ -282,6 +391,8 @@ object WebBookExtractor {
         chapters: List<WebChapterLink>,
         maxChapters: Int,
         destDir: File,
+        sourceId: Long = 0L,
+        extraHeaders: Map<String, String> = emptyMap(),
         isCancelled: () -> Boolean = { false },
         onProgress: (WebDownloadProgress) -> Unit = {}
     ): WebDownloadResult = withContext(Dispatchers.IO) {
@@ -309,7 +420,15 @@ object WebBookExtractor {
                 )
             )
 
-            val fetched = runCatching { SourceHttpClient.getText(ch.url) }.getOrNull()
+            val fetched = runCatching {
+                fetchFollowingRedirects(
+                    url = ch.url,
+                    refererUrl = sourceUrl,
+                    sourceId = sourceId,
+                    extraHeaders = extraHeaders,
+                    maxMetaRedirects = 1
+                )
+            }.getOrNull()
             if (fetched == null) {
                 skipped++
             } else if (fetched.code == 401 || fetched.code == 403 || fetched.code == 429) {
@@ -318,14 +437,21 @@ object WebBookExtractor {
             } else if (fetched.code !in 200..299 || fetched.bodyText.isBlank()) {
                 skipped++
             } else {
-                val doc = Jsoup.parse(fetched.bodyText, fetched.finalUrl)
+                val finalChUrl = fetched.finalUrl.ifBlank { ch.url }
+                val doc = Jsoup.parse(fetched.bodyText, finalChUrl)
                 if (isLikelyChallengePage(doc, fetched.bodyText.lowercase())) {
                     stoppedReason = "抓取至「${ch.title}」时检测到人机校验页面，已自动停止"
                     break
                 }
-                val text = extractMainReadableText(doc)
+                val standardText = extractMainReadableText(doc)
+                val text = if (standardText.length >= 20) {
+                    standardText
+                } else {
+                    val deep = extractDeepChapterContent(fetched.bodyText, finalChUrl, aggressive = false)
+                    if (deep.length > standardText.length) deep else standardText
+                }
                 val paywallReason = com.watchreader.engine.source.PaywallDetector.detectReason(
-                    fetched.code, fetched.finalUrl, text
+                    fetched.code, finalChUrl, text
                 )
                 if (paywallReason != null) {
                     stoppedReason = "抓取至「${ch.title}」时遇到付费墙，已自动停止"
@@ -469,6 +595,10 @@ object WebBookExtractor {
     )
     private val JS_REDIRECT_REGEX = Regex(
         """(?:window\.)?(?:top\.)?location(?:\.href)?\s*=\s*['"]([^'"]+)['"]|location\.(?:replace|assign)\(\s*['"]([^'"]+)['"]\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BING_JS_REDIRECT_REGEX = Regex(
+        """\bvar\s+u\s*=\s*['"](https?://[^'"]+)['"]""",
         RegexOption.IGNORE_CASE
     )
     private val SCRIPT_CONTENT_ASSIGN_REGEX = Regex(
@@ -707,8 +837,14 @@ object WebBookExtractor {
             for (script in doc.select("script")) {
                 val js = script.data()
                 if (js.isBlank() || js.length > 4_000) continue
-                val m = JS_REDIRECT_REGEX.find(js) ?: continue
-                val target = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                val m = JS_REDIRECT_REGEX.find(js)
+                val target = if (m != null) {
+                    m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                } else {
+                    // Bing `/ck/a` & search redirect shells: `var u = "https://...";`
+                    val bingMatch = BING_JS_REDIRECT_REGEX.find(js)
+                    bingMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                }
                 if (target.isNotBlank() && !target.startsWith("javascript:", true)) {
                     val resolved = LegadoRuleEvaluator.resolveUrl(baseUrl, target)
                     if (resolved.startsWith("http", ignoreCase = true) && resolved != baseUrl) {
