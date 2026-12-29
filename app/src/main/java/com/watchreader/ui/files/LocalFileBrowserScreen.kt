@@ -157,10 +157,11 @@ fun LocalFileBrowserScreen(
         }
     }
 
-    val readPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasStoragePerm = granted || hasExternalStorageAccess(context)
+    val storagePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val anyGranted = results.values.any { it }
+        hasStoragePerm = anyGranted || hasExternalStorageAccess(context)
         refreshToken++
         if (!hasStoragePerm) {
             statusMessage = if (hasDocPicker) {
@@ -170,7 +171,7 @@ fun LocalFileBrowserScreen(
             }
             isError = true
         } else {
-            statusMessage = "已获得存储读取权限"
+            statusMessage = "已获得存储读写权限"
             isError = false
         }
     }
@@ -243,13 +244,21 @@ fun LocalFileBrowserScreen(
                 }
             }
             if (!opened && Build.VERSION.SDK_INT <= 32) {
-                readPermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                storagePermLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
             } else if (!opened) {
                 statusMessage = "当前手表系统无全盘授权页，可使用「应用专属书库」或 Wi-Fi 传书"
                 isError = true
             }
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // Android 7.0-9 (API 24-28): request both READ & WRITE in one dialog so public Download/WatchReader saves succeed
+            storagePermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
         } else {
-            readPermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+            storagePermLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
         }
     }
 
@@ -962,37 +971,67 @@ private fun hasExternalStorageAccess(context: Context): Boolean {
     }
 }
 
+@Suppress("DEPRECATION")
 private fun queryMediaStoreBooks(context: Context): List<FileEntryItem> {
     val result = mutableListOf<FileEntryItem>()
     val uri = MediaStore.Files.getContentUri("external")
-    val projection = arrayOf(
-        MediaStore.Files.FileColumns._ID,
-        MediaStore.Files.FileColumns.DISPLAY_NAME,
-        MediaStore.Files.FileColumns.SIZE
-    )
-    val selection =
+    val includeLegacyData = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+    val projection = if (includeLegacyData) {
+        arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.DATA,
+            MediaStore.Files.FileColumns.SIZE
+        )
+    } else {
+        arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.SIZE
+        )
+    }
+    // Android 7.0/7.1 (API 24-25) MediaStore often leaves _display_name NULL for scanned .txt/.epub files
+    // and only populates _data; match both columns so legacy watches never miss local books.
+    val selection = if (includeLegacyData) {
+        "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.txt' OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.TXT' OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.epub' OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.EPUB' OR " +
+            "${MediaStore.Files.FileColumns.DATA} LIKE '%.txt' OR " +
+            "${MediaStore.Files.FileColumns.DATA} LIKE '%.TXT' OR " +
+            "${MediaStore.Files.FileColumns.DATA} LIKE '%.epub' OR " +
+            "${MediaStore.Files.FileColumns.DATA} LIKE '%.EPUB'"
+    } else {
         "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.txt' OR " +
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.TXT' OR " +
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.epub' OR " +
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE '%.EPUB'"
+    }
     val sortOrder = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
 
     runCatching {
         context.contentResolver.query(uri, projection, selection, null, sortOrder)?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val nameCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val dataCol = if (includeLegacyData) cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA) else -1
             val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
-                val name = cursor.getString(nameCol).orEmpty()
+                val rawDisplayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol).orEmpty() else ""
+                val name = rawDisplayName.ifBlank {
+                    dataPath.substringAfterLast('/').substringAfterLast('\\')
+                }.trim()
                 if (name.isBlank()) continue
                 val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
                 val ext = name.substringAfterLast('.', "").uppercase(Locale.US)
                 val itemUri = ContentUris.withAppendedId(uri, id)
+                val directFile = dataPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.canRead() }
                 result.add(
                     FileEntryItem(
                         key = "media_$id",
                         displayName = name,
+                        file = directFile,
                         contentUri = itemUri,
                         isDirectory = false,
                         isSupportedBook = ext == "TXT" || ext == "EPUB",

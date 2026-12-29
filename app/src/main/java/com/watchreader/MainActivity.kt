@@ -1,6 +1,7 @@
 package com.watchreader
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -66,12 +67,16 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
         if (ev != null && ev.action == MotionEvent.ACTION_SCROLL) {
-            val isRotaryEncoder =
+            val isRotaryEncoder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 (ev.source and InputDevice.SOURCE_ROTARY_ENCODER) == InputDevice.SOURCE_ROTARY_ENCODER
             val isPointerWheel =
                 (ev.source and InputDevice.SOURCE_CLASS_POINTER) != 0
 
-            val axisScroll = ev.getAxisValue(MotionEvent.AXIS_SCROLL)
+            val axisScroll = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ev.getAxisValue(MotionEvent.AXIS_SCROLL)
+            } else {
+                0f
+            }
             val axisVScroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
 
             // Huawei AOSP watch ROMs may emit rotary deltas on AXIS_VSCROLL even with SOURCE_ROTARY_ENCODER,

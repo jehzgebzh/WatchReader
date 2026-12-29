@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -301,10 +302,16 @@ fun WebBookBrowserScreen(
         is WebViewHealthStatus.Unusable -> st.isWhitelistBlocked || !st.disabledPackageName.isNullOrBlank()
         else -> false
     }
-    val preferBuiltinNative = preferredEngineMode == BrowserEngineMode.BUILTIN_NATIVE
+    val isLegacyAndroid7Outdated = Build.VERSION.SDK_INT < Build.VERSION_CODES.O &&
+        webViewHealthStatus is WebViewHealthStatus.Outdated
+    val preferBuiltinNative = BrowserEngineMode.resolveEffective(
+        preferred = preferredEngineMode,
+        isSystemWebViewReady = !systemWebViewBlockedByHealth,
+        isLegacyAndroid7OutdatedWebView = isLegacyAndroid7Outdated
+    ) == BrowserEngineMode.BUILTIN_NATIVE && !systemWebViewBlockedByHealth
 
-    // Create WebView safely only when user did NOT choose Built-in Native Browser and system WebView is usable;
-    // skipping WebView allocation in Built-in Native mode saves 40-80 MB RAM on smartwatches.
+    // Create WebView safely only when effective mode is System WebView and system WebView is usable;
+    // skipping WebView allocation in Built-in Native / Android 7 outdated-WebView auto mode saves 40-80 MB RAM.
     val webView = remember(context, preferBuiltinNative, systemWebViewBlockedByHealth) {
         if (preferBuiltinNative) {
             webViewInitError = null
@@ -685,10 +692,13 @@ fun WebBookBrowserScreen(
                 isExtracting = isExtracting,
                 downloadsCount = downloads.size,
                 historyCount = history.size,
-                webViewNotice = if (preferBuiltinNative) {
-                    "已手动启用腕阅自带原生浏览器（免 WebView · 省内存流畅）"
-                } else {
-                    webViewInitError ?: "系统未激活 WebView（适配华为 Watch 4 鸿蒙 4）"
+                webViewNotice = when {
+                    preferredEngineMode == BrowserEngineMode.BUILTIN_NATIVE ->
+                        "已手动启用腕阅自带原生浏览器（免 WebView · 省内存流畅）"
+                    isLegacyAndroid7Outdated ->
+                        "Android 7 预装 WebView 版本过旧，已自动切换腕阅自带原生浏览器（省内存防白屏，仍可在下方切回）"
+                    else ->
+                        webViewInitError ?: "系统未激活 WebView（适配华为 Watch 4 鸿蒙 4）"
                 },
                 isOverlayOpen = activeOverlay != BrowserOverlay.NONE || analysisResult != null || savedBookId != null,
                 statusNotice = statusNotice,

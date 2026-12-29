@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -549,11 +550,11 @@ fun BrowserMenuCalibratorOverlay(
             )
         }
 
-        // Live floating menu button preview at exact user coordinates
+        // Live floating menu button preview at exact user coordinates (lambda offset avoids recomposition on Android 7)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .offset(x = offsetXDp.dp, y = (-offsetYDp).dp)
+                .offset { IntOffset(offsetXDp.dp.roundToPx(), (-offsetYDp).dp.roundToPx()) }
                 .size(sizeDp.dp)
                 .clip(CircleShape)
                 .background(WatchPalette.AccentPillBrush)

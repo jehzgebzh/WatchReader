@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
+import okhttp3.ConnectionSpec
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -48,9 +49,13 @@ object SourceHttpClient {
     private val evictionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val client: OkHttpClient by lazy {
-        val maxIdleConnections = if (WatchPerfProfile.current.isLowSpecSmoothMode) 3 else 5
+        val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
+        val maxIdleConnections = if (lowSpec) 2 else 5
+        val keepAliveSec = if (lowSpec) 60L else 120L
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(maxIdleConnections, 2, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(maxIdleConnections, keepAliveSec, TimeUnit.SECONDS))
+            // Include COMPATIBLE_TLS alongside MODERN_TLS so Android 7.0 (API 24) Conscrypt works with legacy TLS 1.2 cipher suites
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(9, TimeUnit.SECONDS)
             .writeTimeout(9, TimeUnit.SECONDS)

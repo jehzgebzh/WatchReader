@@ -1,5 +1,6 @@
 package com.watchreader.ui.browser
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,6 +48,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.web.NativeWebBlock
 import com.watchreader.engine.web.NativeWebDocument
@@ -745,16 +747,22 @@ internal fun NativeWebBrowserView(
                                                 if (!isImgLoading) {
                                                     loadingImages[block.url] = true
                                                     scope.launch {
+                                                        val lowSpecImg = WatchPerfProfile.current.isLowSpecSmoothMode
                                                         val decoded = withContext(Dispatchers.IO) {
                                                             val bytes = NativeWebEngine.fetchImageBytes(
                                                                 imageUrl = block.url,
                                                                 refererUrl = currentDoc.url,
                                                                 sourceId = sourceId
                                                             ) ?: return@withContext null
-                                                            decodeSampledBitmap(bytes, maxDimPx = 420)
+                                                            decodeSampledBitmap(
+                                                                bytes = bytes,
+                                                                maxDimPx = if (lowSpecImg) 300 else 420,
+                                                                preferRgb565 = lowSpecImg
+                                                            )
                                                         }
                                                         if (decoded != null) {
-                                                            if (loadedBitmaps.size >= 6) {
+                                                            val maxCachedBitmaps = if (lowSpecImg) 3 else 6
+                                                            if (loadedBitmaps.size >= maxCachedBitmaps) {
                                                                 loadedBitmaps.keys.firstOrNull()?.let { loadedBitmaps.remove(it) }
                                                             }
                                                             loadedBitmaps[block.url] = decoded
@@ -939,7 +947,11 @@ internal fun NativeWebBrowserView(
     }
 }
 
-private fun decodeSampledBitmap(bytes: ByteArray, maxDimPx: Int): ImageBitmap? {
+private fun decodeSampledBitmap(
+    bytes: ByteArray,
+    maxDimPx: Int,
+    preferRgb565: Boolean = false
+): ImageBitmap? {
     return runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -948,7 +960,12 @@ private fun decodeSampledBitmap(bytes: ByteArray, maxDimPx: Int): ImageBitmap? {
         while (maxOrig / sample > maxDimPx) {
             sample *= 2
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (preferRgb565) {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+        }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
     }.getOrNull()
 }

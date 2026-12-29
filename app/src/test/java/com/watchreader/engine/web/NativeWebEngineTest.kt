@@ -1130,6 +1130,55 @@ class NativeWebEngineTest {
             BrowserEngineMode.BUILTIN_NATIVE,
             BrowserEngineMode.resolveEffective(BrowserEngineMode.SYSTEM_WEBVIEW, isSystemWebViewReady = false)
         )
+        // Android 7.0/7.1 outdated WebView (< v80): AUTO auto-switches to lightweight Built-in Native,
+        // while explicit SYSTEM_WEBVIEW still allows user override when WebView is installed
+        assertEquals(
+            BrowserEngineMode.BUILTIN_NATIVE,
+            BrowserEngineMode.resolveEffective(
+                preferred = BrowserEngineMode.AUTO,
+                isSystemWebViewReady = true,
+                isLegacyAndroid7OutdatedWebView = true
+            )
+        )
+        assertEquals(
+            BrowserEngineMode.SYSTEM_WEBVIEW,
+            BrowserEngineMode.resolveEffective(
+                preferred = BrowserEngineMode.SYSTEM_WEBVIEW,
+                isSystemWebViewReady = true,
+                isLegacyAndroid7OutdatedWebView = true
+            )
+        )
+    }
+
+    @Test
+    fun android7WebViewFallback_honorsPriorRuntimeFailureSelfCorrection() {
+        val compatCandidates = listOf(
+            WebViewHealthManager.InstalledProviderCandidate(
+                packageName = "com.android.webview",
+                versionName = "55.0.2883.91",
+                enabled = true
+            )
+        )
+        // Before any runtime failure, Android 7 reports Outdated (55 < 80)
+        val before = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 24,
+            activePackageName = null,
+            activeVersionName = null,
+            installedCandidates = compatCandidates,
+            priorRuntimeFailure = null
+        )
+        assertTrue("Expected Outdated on Android 7 Chrome 55, got $before", before is WebViewHealthStatus.Outdated)
+
+        // After WebView(context) crashes at runtime on Android 7, evaluateProviderState MUST self-correct to Unusable
+        val after = WebViewHealthManager.evaluateProviderState(
+            sdkInt = 24,
+            activePackageName = null,
+            activeVersionName = null,
+            installedCandidates = compatCandidates,
+            priorRuntimeFailure = "com.android.webview@55.0.2883.91" to "UnsatisfiedLinkError"
+        )
+        assertTrue("Android 7 must honor priorRuntimeFailure, got $after", after is WebViewHealthStatus.Unusable)
+        assertTrue((after as WebViewHealthStatus.Unusable).isWhitelistBlocked)
     }
 
     private fun parseQueryParams(raw: String): Map<String, String> {

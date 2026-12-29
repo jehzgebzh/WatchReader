@@ -299,7 +299,16 @@ fun WifiTransferScreen(
     var server by remember { mutableStateOf<WifiAssistantServer?>(null) }
     var serverPort by remember { mutableIntStateOf(WifiAssistantServer.DEFAULT_PORT) }
     var serverError by remember { mutableStateOf<String?>(null) }
-    var netInfo by remember { mutableStateOf(LanAddressResolver.inspectNetwork()) }
+    var netInfo by remember {
+        mutableStateOf(
+            LanNetworkInfo(
+                kind = LanNetworkKind.NONE,
+                ipAddress = null,
+                prefixLength = 0,
+                interfaceName = null
+            )
+        )
+    }
     var refreshCounter by remember { mutableIntStateOf(0) }
     var showCrossSubnetDetail by remember { mutableStateOf(false) }
 
@@ -327,7 +336,7 @@ fun WifiTransferScreen(
         }
     }
 
-    // Start NanoHTTPD on enter, cleanly stop on leave to save watch battery
+    // Start NanoHTTPD off main thread (prevents StrictMode/jank on Android 7 Wear 2100 watches), cleanly stop on leave
     DisposableEffect(Unit) {
         val delegate = AndroidWifiTransferDelegate(
             context = context.applicationContext,
@@ -336,42 +345,62 @@ fun WifiTransferScreen(
             onlineSearchEngine = onlineSearchEngine,
             readerPreferences = readerPreferences
         )
-        var started: WifiAssistantServer? = null
-        var lastErr: String? = null
+        var startedRef: WifiAssistantServer? = null
+        var disposed = false
 
-        for (candidatePort in WifiAssistantServer.DEFAULT_PORT..(WifiAssistantServer.DEFAULT_PORT + 7)) {
-            val s = WifiAssistantServer(candidatePort, delegate)
-            val ok = runCatching {
-                s.start(30_000, false)
-                true
-            }.onFailure { err ->
-                lastErr = err.message
-                runCatching { s.stop() }
-            }.getOrDefault(false)
+        val startJob = scope.launch(Dispatchers.IO) {
+            var started: WifiAssistantServer? = null
+            var chosenPort = WifiAssistantServer.DEFAULT_PORT
+            var lastErr: String? = null
 
-            if (ok) {
-                started = s
-                serverPort = candidatePort
-                break
+            for (candidatePort in WifiAssistantServer.DEFAULT_PORT..(WifiAssistantServer.DEFAULT_PORT + 7)) {
+                if (disposed) break
+                val s = WifiAssistantServer(candidatePort, delegate)
+                val ok = runCatching {
+                    s.start(30_000, false)
+                    true
+                }.onFailure { err ->
+                    lastErr = err.message
+                    runCatching { s.stop() }
+                }.getOrDefault(false)
+
+                if (ok) {
+                    started = s
+                    chosenPort = candidatePort
+                    break
+                }
+            }
+
+            if (disposed) {
+                runCatching { started?.stop() }
+                return@launch
+            }
+            startedRef = started
+            withContext(Dispatchers.Main) {
+                if (started != null) {
+                    serverPort = chosenPort
+                    server = started
+                    serverError = null
+                } else {
+                    serverError = "局域网服务启动失败：${lastErr ?: "端口占用"}"
+                }
             }
         }
 
-        if (started != null) {
-            server = started
-            serverError = null
-        } else {
-            serverError = "局域网服务启动失败：${lastErr ?: "端口占用"}"
-        }
-
         onDispose {
-            runCatching { started?.stop() }
+            disposed = true
+            startJob.cancel()
+            val toStop = startedRef ?: server
             server = null
+            if (toStop != null) {
+                scope.launch(Dispatchers.IO) { runCatching { toStop.stop() } }
+            }
         }
     }
 
-    // Re-inspect network on refresh
+    // Inspect network interfaces off main thread on enter & refresh (zero main-thread stalls on Android 7)
     LaunchedEffect(refreshCounter) {
-        netInfo = LanAddressResolver.inspectNetwork()
+        netInfo = withContext(Dispatchers.IO) { LanAddressResolver.inspectNetwork() }
     }
 
     // Crown scrolling support inside Wi-Fi transfer page
@@ -390,8 +419,15 @@ fun WifiTransferScreen(
     val url = remember(netInfo, serverPort) {
         if (netInfo.isLanUsable) "http://${netInfo.ipAddress}:$serverPort" else null
     }
-    val qrBitmap: Bitmap? = remember(url) {
-        url?.let { QrCodeGenerator.generateBitmap(it, sizePx = 360) }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(url, lowSpec) {
+        qrBitmap = if (url != null) {
+            withContext(Dispatchers.Default) {
+                QrCodeGenerator.generateBitmap(url, sizePx = if (lowSpec) 220 else 320)
+            }
+        } else {
+            null
+        }
     }
 
     val liveStatus by (server?.lastStatus?.collectAsStateWithLifecycle()
@@ -532,7 +568,8 @@ fun WifiTransferScreen(
 
             else -> {
                 // Keep QR code ALWAYS on the first screen (never pushed below fold on 189x248dp watch!)
-                if (qrBitmap != null) {
+                val currentQr = qrBitmap
+                if (currentQr != null) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -541,7 +578,7 @@ fun WifiTransferScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            bitmap = qrBitmap.asImageBitmap(),
+                            bitmap = currentQr.asImageBitmap(),
                             contentDescription = "Wi-Fi 传书二维码",
                             modifier = Modifier.size(if (shapeSpec.isRound) 128.dp else 144.dp)
                         )

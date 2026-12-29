@@ -449,7 +449,16 @@ object WebViewHealthManager {
         // Android 7.0 / 7.1 (API 24-25) fallback
         val enabledCompat = installedCandidates.firstOrNull { it.enabled }
         return if (enabledCompat != null) {
-            evaluatePackage(enabledCompat.packageName, enabledCompat.versionName)
+            val compatKey = "${enabledCompat.packageName}@${enabledCompat.versionName.ifBlank { "未知版本" }}"
+            if (priorRuntimeFailure != null && priorRuntimeFailure.first == compatKey) {
+                WebViewHealthStatus.Unusable(
+                    reason = "Android 7 检测到 ${enabledCompat.packageName}，但实际初始化 WebView 失败（${priorRuntimeFailure.second}）；已自动切换至自带原生浏览器",
+                    installedInactivePackage = enabledCompat.packageName,
+                    isWhitelistBlocked = true
+                )
+            } else {
+                evaluatePackage(enabledCompat.packageName, enabledCompat.versionName)
+            }
         } else {
             WebViewHealthStatus.Missing("当前手表未安装系统 WebView 组件")
         }

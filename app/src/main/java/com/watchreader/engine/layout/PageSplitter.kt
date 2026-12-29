@@ -1,5 +1,6 @@
 package com.watchreader.engine.layout
 
+import android.annotation.SuppressLint
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -137,6 +138,7 @@ object PageSplitter {
                 }
             }
 
+            @SuppressLint("WrongConstant")
             val layout = StaticLayout.Builder
                 .obtain(content, chunkStart, chunkEnd, paint, safeWidthPx)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)

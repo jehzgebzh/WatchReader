@@ -39,16 +39,21 @@ enum class BrowserEngineMode(val id: String, val label: String) {
         /**
          * Resolves the effective browser engine at runtime:
          * - [BUILTIN_NATIVE] always runs WatchReader's zero-WebView native browser without initializing WebView.
-         * - [AUTO] / [SYSTEM_WEBVIEW] uses system WebView when active, or safely falls back to [BUILTIN_NATIVE]
-         *   on watches where system WebView is stripped (e.g. Huawei Watch 4 HarmonyOS 4).
+         * - [AUTO] prefers [BUILTIN_NATIVE] automatically on Android 7.0/7.1 when the factory WebView is
+         *   outdated (< v80) to avoid Chrome 51-58 white screens and 80MB+ RAM bloat, while still using
+         *   system WebView on modern watches when ready.
+         * - [SYSTEM_WEBVIEW] uses system WebView whenever it is not missing/unusable (even if outdated on
+         *   Android 7), safely falling back to [BUILTIN_NATIVE] only when WebView is unavailable.
          */
         fun resolveEffective(
             preferred: BrowserEngineMode,
-            isSystemWebViewReady: Boolean
+            isSystemWebViewReady: Boolean,
+            isLegacyAndroid7OutdatedWebView: Boolean = false
         ): BrowserEngineMode {
             return when (preferred) {
                 BUILTIN_NATIVE -> BUILTIN_NATIVE
-                AUTO, SYSTEM_WEBVIEW -> if (isSystemWebViewReady) SYSTEM_WEBVIEW else BUILTIN_NATIVE
+                AUTO -> if (isSystemWebViewReady && !isLegacyAndroid7OutdatedWebView) SYSTEM_WEBVIEW else BUILTIN_NATIVE
+                SYSTEM_WEBVIEW -> if (isSystemWebViewReady) SYSTEM_WEBVIEW else BUILTIN_NATIVE
             }
         }
     }

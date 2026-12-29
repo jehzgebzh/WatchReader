@@ -1,6 +1,9 @@
 package com.watchreader.engine.download
 
+import com.watchreader.engine.device.WatchPerfProfile
 import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -119,7 +122,16 @@ object ResumableHttpDownloader {
         "Mozilla/5.0 (Linux; Android 11; WatchReader) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
     val defaultDownloadClient: OkHttpClient by lazy {
+        val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
         OkHttpClient.Builder()
+            .connectionPool(
+                ConnectionPool(
+                    if (lowSpec) 2 else 4,
+                    if (lowSpec) 60L else 120L,
+                    TimeUnit.SECONDS
+                )
+            )
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
