@@ -70,6 +70,9 @@ import com.watchreader.engine.source.BookSelectionWeights
 import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SearchFilterMode
+import com.watchreader.engine.web.BookChapterDownloadCheckpoint
+import com.watchreader.engine.web.BookChapterDownloadStore
+import com.watchreader.engine.web.WebBookExtractor
 import com.watchreader.engine.source.SearchResultFilter
 import com.watchreader.engine.source.SimilarBookMatcher
 import com.watchreader.engine.source.SourceType
@@ -900,6 +903,24 @@ fun OnlineSearchScreen(
                             lineHeight = 16.sp
                         )
                     }
+                    val offlinePauseFlag = remember(detail.bookUrl) { java.util.concurrent.atomic.AtomicBoolean(false) }
+                    val onlineCheckpoints by BookChapterDownloadStore.checkpointsFlow.collectAsStateWithLifecycle()
+                    val existingOnlineCp = remember(detail.bookUrl, detail.sourceId, onlineCheckpoints) {
+                        val tid = BookChapterDownloadStore.buildTaskId(
+                            BookChapterDownloadCheckpoint.KIND_ONLINE_SOURCE,
+                            detail.bookUrl,
+                            detail.sourceId
+                        )
+                        onlineCheckpoints.firstOrNull { it.taskId == tid }
+                    }
+                    if (isAddingBook && downloadStatusText?.startsWith("下载中") == true) {
+                        CompactActionPill(
+                            text = "暂停下载并保留进度（可续下）",
+                            danger = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { offlinePauseFlag.set(true) }
+                        )
+                    }
                     if (addError != null) {
                         Text(
                             text = addError.orEmpty(),
@@ -987,20 +1008,31 @@ fun OnlineSearchScreen(
                         )
                         val configuredCount = settings.onlineDownloadChapterCount
                         val customLabel = if (configuredCount == 0) "全本" else "前 $configuredCount 章"
+                        val primaryDownloadLabel = if (existingOnlineCp != null && existingOnlineCp.nextChapterIndex > 0) {
+                            "继续下载（已下 ${existingOnlineCp.savedChapters}/${existingOnlineCp.totalChapters} 章）"
+                        } else {
+                            "离线下载（$customLabel）"
+                        }
                         CompactActionPill(
-                            text = "离线下载（$customLabel）",
+                            text = primaryDownloadLabel,
                             accent = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 if (isAddingBook) return@CompactActionPill
                                 isAddingBook = true
                                 addError = null
-                                downloadStatusText = "准备下载（$customLabel）..."
+                                offlinePauseFlag.set(false)
+                                downloadStatusText = if (existingOnlineCp != null && existingOnlineCp.nextChapterIndex > 0) {
+                                    "正在从第 ${existingOnlineCp.nextChapterIndex + 1} 章接续下载..."
+                                } else {
+                                    "准备下载（$customLabel）..."
+                                }
                                 scope.launch {
                                     runCatching {
                                         bookRepository.downloadOnlineBookOffline(
                                             result = detail,
-                                            maxChapters = configuredCount
+                                            maxChapters = configuredCount,
+                                            isCancelled = { offlinePauseFlag.get() }
                                         ) { done, total, chTitle ->
                                             downloadStatusText = "下载中 ($done/$total)：$chTitle"
                                         }
@@ -1017,7 +1049,7 @@ fun OnlineSearchScreen(
                                 }
                             }
                         )
-                        if (configuredCount != 0) {
+                        if (configuredCount != 0 && existingOnlineCp == null) {
                             CompactActionPill(
                                 text = "离线下载全本",
                                 modifier = Modifier.fillMaxWidth(),
@@ -1025,12 +1057,14 @@ fun OnlineSearchScreen(
                                     if (isAddingBook) return@CompactActionPill
                                     isAddingBook = true
                                     addError = null
+                                    offlinePauseFlag.set(false)
                                     downloadStatusText = "准备下载全本..."
                                     scope.launch {
                                         runCatching {
                                             bookRepository.downloadOnlineBookOffline(
                                                 result = detail,
-                                                maxChapters = 0
+                                                maxChapters = 0,
+                                                isCancelled = { offlinePauseFlag.get() }
                                             ) { done, total, chTitle ->
                                                 downloadStatusText = "下载中 ($done/$total)：$chTitle"
                                             }
@@ -1043,6 +1077,35 @@ fun OnlineSearchScreen(
                                             isAddingBook = false
                                             downloadStatusText = null
                                             addError = err.message ?: "全本下载失败"
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (existingOnlineCp != null && existingOnlineCp.savedChapters > 0 && !isAddingBook) {
+                            CompactActionPill(
+                                text = "先将已下 ${existingOnlineCp.savedChapters} 章入书架",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    isAddingBook = true
+                                    addError = null
+                                    scope.launch {
+                                        runCatching {
+                                            val dl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                WebBookExtractor.finalizePartialCheckpointToTxt(
+                                                    existingOnlineCp,
+                                                    bookRepository.internalBooksDir,
+                                                    removeCheckpointAfter = false
+                                                )
+                                            }
+                                            bookRepository.importLocalFile(dl.file)
+                                        }.onSuccess { book ->
+                                            isAddingBook = false
+                                            selectedBook = null
+                                            onOpenBook(book.id)
+                                        }.onFailure { err ->
+                                            isAddingBook = false
+                                            addError = err.message ?: "导入已下章节失败"
                                         }
                                     }
                                 }

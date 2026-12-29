@@ -335,14 +335,19 @@ class BookRepository(
     }
 
     /**
-     * Downloads an online book locally for full offline reading:
+     * Downloads an online book locally for full offline reading with persistent chapter-level
+     * checkpoint resume:
      * - Direct-download OPDS / OpenLibrary / Archive books download their EPUB/TXT directly.
-     * - Chapter-based sources (Zdic Guji, Wikisource, Legado) fetch chapters sequentially and
-     *   package them into an offline UTF-8 TXT book imported onto the watch bookshelf.
+     * - Chapter-based sources (Zdic Guji, Wikisource, Legado) fetch chapters sequentially into a
+     *   persistent `.body.part` file backed by [com.watchreader.engine.web.BookChapterDownloadStore].
+     * - If stopped for any reason (manual pause, network drop, 3 consecutive failures, paywall,
+     *   or process kill), exact chapter progress & `.body.part` are preserved so re-triggering
+     *   resumes seamlessly from `nextChapterIndex` without re-downloading prior chapters.
      */
     suspend fun downloadOnlineBookOffline(
         result: OnlineBookResult,
         maxChapters: Int = 30,
+        isCancelled: () -> Boolean = { false },
         onProgress: (completed: Int, total: Int, chapterTitle: String) -> Unit = { _, _, _ -> }
     ): BookEntity = withContext(Dispatchers.IO) {
         val source = sourceRepository.getSourceById(result.sourceId)
@@ -355,43 +360,164 @@ class BookRepository(
             return@withContext importLocalFile(downloadedFile)
         }
 
-        onProgress(0, 1, "正在获取目录...")
-        val chapters = onlineSearchEngine.fetchToc(source, result.bookUrl, result.tocUrl)
-        if (chapters.isEmpty()) {
-            throw IllegalStateException("未能从该书源获取到章节目录")
+        val taskId = com.watchreader.engine.web.BookChapterDownloadStore.buildTaskId(
+            kind = com.watchreader.engine.web.BookChapterDownloadCheckpoint.KIND_ONLINE_SOURCE,
+            sourceUrl = result.bookUrl,
+            sourceId = result.sourceId
+        )
+        val existingCp = com.watchreader.engine.web.BookChapterDownloadStore.findByTaskId(taskId)
+
+        val targets: List<com.watchreader.engine.web.WebChapterLink> =
+            if (existingCp != null && existingCp.chapters.isNotEmpty() && existingCp.nextChapterIndex > 0) {
+                existingCp.chapters
+            } else {
+                onProgress(0, 1, "正在获取目录...")
+                val chapters = onlineSearchEngine.fetchToc(source, result.bookUrl, result.tocUrl)
+                if (chapters.isEmpty()) {
+                    throw IllegalStateException("未能从该书源获取到章节目录")
+                }
+                val limit = if (maxChapters <= 0) {
+                    com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS
+                } else {
+                    maxChapters.coerceIn(1, com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS)
+                }
+                chapters.take(limit).mapIndexed { i, ch ->
+                    com.watchreader.engine.web.WebChapterLink(index = i, title = ch.title, url = ch.url)
+                }
+            }
+
+        val checkpointDir = File(internalBooksDir, ".book_checkpoints").apply { mkdirs() }
+        val tempBodyFile = existingCp?.bodyTempFilePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?: File(checkpointDir, "$taskId.body.part")
+        tempBodyFile.parentFile?.mkdirs()
+
+        val canAppend = existingCp != null &&
+            existingCp.nextChapterIndex > 0 &&
+            existingCp.savedChapters > 0 &&
+            tempBodyFile.exists() &&
+            tempBodyFile.length() > 0L
+
+        var cursor = if (canAppend) existingCp!!.nextChapterIndex.coerceIn(0, targets.size) else 0
+        var savedCount = if (canAppend) existingCp!!.savedChapters else 0
+        var skipped = if (canAppend) existingCp!!.skippedChapters else 0
+        if (!canAppend && tempBodyFile.exists()) {
+            runCatching { tempBodyFile.delete() }
         }
 
-        val limit = if (maxChapters <= 0) {
-            com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS
-        } else {
-            maxChapters.coerceIn(1, com.watchreader.data.prefs.ReaderPreferences.MAX_ONLINE_DOWNLOAD_CHAPTERS)
-        }
-        val targets = chapters.take(limit)
-        val downloaded = mutableListOf<Pair<String, String>>()
-        var paywallNote: String? = null
-        for ((idx, ch) in targets.withIndex()) {
-            onProgress(idx, targets.size, ch.title)
-            val attempt = runCatching {
-                onlineSearchEngine.fetchChapterContent(source, ch.url)
+        var cp = com.watchreader.engine.web.BookChapterDownloadCheckpoint(
+            taskId = taskId,
+            kind = com.watchreader.engine.web.BookChapterDownloadCheckpoint.KIND_ONLINE_SOURCE,
+            title = result.title,
+            author = result.author,
+            sourceName = result.sourceName,
+            sourceUrl = result.bookUrl,
+            sourceId = result.sourceId,
+            chapters = targets,
+            nextChapterIndex = cursor,
+            savedChapters = savedCount,
+            skippedChapters = skipped,
+            bodyTempFilePath = tempBodyFile.absolutePath,
+            status = com.watchreader.engine.web.BookChapterDownloadStatus.DOWNLOADING
+        )
+        com.watchreader.engine.web.BookChapterDownloadStore.upsert(cp)
+
+        var stopReason: String? = null
+        var stoppedStatus: com.watchreader.engine.web.BookChapterDownloadStatus? = null
+        var consecutiveFailures = 0
+
+        try {
+            java.io.BufferedWriter(
+                java.io.OutputStreamWriter(
+                    java.io.FileOutputStream(tempBodyFile, canAppend),
+                    StandardCharsets.UTF_8
+                )
+            ).use { bodyWriter ->
+                while (cursor < targets.size) {
+                    if (isCancelled()) {
+                        stoppedStatus = com.watchreader.engine.web.BookChapterDownloadStatus.PAUSED
+                        stopReason = "已暂停下载，已保留前 $savedCount 章进度（再次点击离线下载即可从第 ${cursor + 1} 章接续）"
+                        break
+                    }
+                    val ch = targets[cursor]
+                    onProgress(cursor, targets.size, ch.title)
+                    val attempt = runCatching {
+                        onlineSearchEngine.fetchChapterContent(source, ch.url)
+                    }
+                    val err = attempt.exceptionOrNull()
+                    if (err is com.watchreader.engine.source.PaywallStopException) {
+                        stoppedStatus = com.watchreader.engine.web.BookChapterDownloadStatus.INTERRUPTED
+                        stopReason = "${err.message ?: "遇到付费墙"}，已保留前 $savedCount 章进度（登录后可续下或导出已下章节）"
+                        break
+                    }
+                    val text = attempt.getOrDefault("")
+                    if (text.isNotBlank()) {
+                        consecutiveFailures = 0
+                        savedCount++
+                        val heading = if (com.watchreader.engine.local.ChapterRegexMatcher.isChapterHeading(ch.title)) {
+                            ch.title
+                        } else {
+                            "第${savedCount}章 ${ch.title}"
+                        }
+                        bodyWriter.write(heading)
+                        bodyWriter.write("\n\n")
+                        bodyWriter.write(text)
+                        bodyWriter.write("\n\n")
+                        bodyWriter.flush()
+                        cursor++
+                    } else {
+                        consecutiveFailures++
+                        if (consecutiveFailures >= 3) {
+                            stoppedStatus = com.watchreader.engine.web.BookChapterDownloadStatus.INTERRUPTED
+                            stopReason = "连续抓取失败（停在第 ${cursor + 1} 章），已保留前 $savedCount 章进度，稍后可接续下载"
+                            break
+                        }
+                        skipped++
+                        cursor++
+                    }
+
+                    cp = cp.copy(
+                        nextChapterIndex = cursor,
+                        savedChapters = savedCount,
+                        skippedChapters = skipped,
+                        status = com.watchreader.engine.web.BookChapterDownloadStatus.DOWNLOADING
+                    )
+                    com.watchreader.engine.web.BookChapterDownloadStore.upsert(cp)
+                    onProgress(cursor, targets.size, ch.title)
+                    if (cursor < targets.size) {
+                        kotlinx.coroutines.delay(150L)
+                    }
+                }
             }
-            val err = attempt.exceptionOrNull()
-            if (err is com.watchreader.engine.source.PaywallStopException) {
-                paywallNote = err.message ?: "已遇到付费墙，自动停止下载"
-                onProgress(idx, targets.size, "遇到付费墙，已停止并保存前 ${downloaded.size} 章")
-                break
-            }
-            val text = attempt.getOrDefault("")
-            if (text.isNotBlank()) {
-                downloaded.add(ch.title to text)
-            }
-            onProgress(idx + 1, targets.size, ch.title)
-            if (idx + 1 < targets.size) {
-                kotlinx.coroutines.delay(150L)
-            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            com.watchreader.engine.web.BookChapterDownloadStore.upsert(
+                cp.copy(
+                    nextChapterIndex = cursor,
+                    savedChapters = savedCount,
+                    skippedChapters = skipped,
+                    status = com.watchreader.engine.web.BookChapterDownloadStatus.INTERRUPTED,
+                    stopReason = "下载被中断，已保留前 $savedCount 章进度（可从第 ${cursor + 1} 章续下）"
+                )
+            )
+            throw ce
         }
 
-        if (downloaded.isEmpty()) {
-            throw IllegalStateException(paywallNote ?: "章节正文下载失败，请检查网络或尝试换源")
+        if (stoppedStatus != null) {
+            val savedCp = cp.copy(
+                nextChapterIndex = cursor,
+                savedChapters = savedCount,
+                skippedChapters = skipped,
+                status = stoppedStatus!!,
+                stopReason = stopReason.orEmpty()
+            )
+            com.watchreader.engine.web.BookChapterDownloadStore.upsert(savedCp)
+            throw IllegalStateException(savedCp.stopReason)
+        }
+
+        if (savedCount == 0) {
+            com.watchreader.engine.web.BookChapterDownloadStore.remove(taskId, deleteTempFile = true)
+            throw IllegalStateException("章节正文下载失败，请检查网络或尝试换源")
         }
 
         val safeTitle = result.title.replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_").trim().take(42)
@@ -401,23 +527,18 @@ class BookRepository(
         outFile.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
             writer.write("《${result.title}》\n")
             writer.write("作者：${result.author}\n")
-            writer.write("来源：${result.sourceName} · 已下载 ${downloaded.size} 章")
-            if (paywallNote != null) {
-                writer.write("（$paywallNote）")
-            }
+            writer.write("来源：${result.sourceName} · 已下载 $savedCount 章")
             writer.write("\n========================================\n\n")
-            downloaded.forEachIndexed { idx, (chTitle, body) ->
-                val heading = if (com.watchreader.engine.local.ChapterRegexMatcher.isChapterHeading(chTitle)) {
-                    chTitle
-                } else {
-                    "第${idx + 1}章 $chTitle"
+            tempBodyFile.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                val buf = CharArray(8192)
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n <= 0) break
+                    writer.write(buf, 0, n)
                 }
-                writer.write(heading)
-                writer.write("\n\n")
-                writer.write(body)
-                writer.write("\n\n")
             }
         }
+        com.watchreader.engine.web.BookChapterDownloadStore.remove(taskId, deleteTempFile = true)
         importLocalFile(outFile)
     }
 

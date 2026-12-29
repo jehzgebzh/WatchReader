@@ -14,6 +14,7 @@ import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.update.WatchUpdateManager
+import com.watchreader.engine.web.BookChapterDownloadStore
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.NativeWebEngine
 import com.watchreader.engine.web.WebViewHealthManager
@@ -61,6 +62,7 @@ class WatchReaderApp : Application() {
             runCatching { SourceCookieStore.init(this@WatchReaderApp) }
             runCatching { NativeWebEngine.init(this@WatchReaderApp) }
             runCatching { BrowserDownloadHistoryStore.init(this@WatchReaderApp) }
+            runCatching { BookChapterDownloadStore.init(this@WatchReaderApp) }
             val perf = WatchPerfProfile.current
             if (perf.coldStartDeferMs > 0L) {
                 delay(perf.coldStartDeferMs)

@@ -38,12 +38,14 @@ class NativeWebEngineTest {
     fun setUp() {
         NativeWebEngine.resetInMemoryForTest()
         SourceCookieStore.resetForTest()
+        BookChapterDownloadStore.resetInMemoryForTest()
     }
 
     @After
     fun tearDown() {
         NativeWebEngine.resetInMemoryForTest()
         SourceCookieStore.resetForTest()
+        BookChapterDownloadStore.resetInMemoryForTest()
     }
 
     @Test
@@ -1179,6 +1181,136 @@ class NativeWebEngineTest {
         )
         assertTrue("Android 7 must honor priorRuntimeFailure, got $after", after is WebViewHealthStatus.Unusable)
         assertTrue((after as WebViewHealthStatus.Unusable).isWhitelistBlocked)
+    }
+
+    @Test
+    fun sanitizeHttpUrl_encodesSpacesAndBracketsWithoutCrash() {
+        val raw = "https://novel.example.com/book/诡秘之主 [全本]|txt?q=a b\n"
+        val sanitized = WebBookExtractor.sanitizeHttpUrl(raw)
+        assertFalse(sanitized.contains(' '))
+        assertFalse(sanitized.contains('['))
+        assertFalse(sanitized.contains(']'))
+        assertFalse(sanitized.contains('|'))
+        assertFalse(sanitized.contains('\n'))
+        assertTrue(sanitized.contains("%20"))
+        assertTrue(sanitized.contains("%5B"))
+    }
+
+    @Test
+    fun resumableBookChapterDownload_preservesProgressOnPauseRateLimitAndProcessRestart() = runBlocking {
+        val stateFile = File(tempFolder.root, "book_chapter_checkpoints.json")
+        val outDir = tempFolder.newFolder("resumable_book_out")
+        BookChapterDownloadStore.initWithStateFile(stateFile)
+
+        val fetchedIndices = mutableListOf<Int>()
+        var failChapter6With429 = true
+
+        val (serverSocket, running, serverThread) = startTestHttpServer { _, path, _, _, _, send ->
+            if (path.startsWith("/rch/")) {
+                val idx = path.removePrefix("/rch/").toIntOrNull() ?: 1
+                fetchedIndices.add(idx)
+                if (idx == 6 && failChapter6With429) {
+                    send("429 Too Many Requests", emptyList(), "rate limit")
+                } else {
+                    send(
+                        "200 OK",
+                        emptyList(),
+                        "<html><head><title>第${idx}章 续传测试</title></head><body><article><p>断点续传第${idx}章正文内容完整保留，山海之间微风吹拂长亭古道，绝不重复抓取已完成章节。</p></article></body></html>"
+                    )
+                }
+            } else {
+                send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            val chapters = (1..10).map { i -> WebChapterLink(index = i - 1, title = "第${i}章 续传", url = "$base/rch/$i") }
+
+            // Pass 1: User manually pauses after 3 chapters completed
+            var stopAfter3 = false
+            val pass1 = WebBookExtractor.downloadChaptersResumable(
+                title = "断点续传演义",
+                sourceUrl = "$base/toc",
+                summaryHint = "",
+                chapters = chapters,
+                maxChapters = WebBookExtractor.DOWNLOAD_ALL_CHAPTERS,
+                destDir = outDir,
+                politeDelayMs = 0L,
+                isCancelled = { stopAfter3 },
+                onProgress = { p -> if (p.completed >= 3) stopAfter3 = true }
+            )
+            assertTrue("Pass 1 must stop with checkpoint: $pass1", pass1 is ResumableChapterDownloadOutcome.StoppedWithCheckpoint)
+            val cp1 = (pass1 as ResumableChapterDownloadOutcome.StoppedWithCheckpoint).checkpoint
+            assertEquals(BookChapterDownloadStatus.PAUSED, cp1.status)
+            assertEquals(3, cp1.nextChapterIndex)
+            assertEquals(3, cp1.savedChapters)
+            assertTrue(File(cp1.bodyTempFilePath).exists())
+
+            // Pass 2: Resume from chapter 4 -> hits HTTP 429 on chapter 6 -> preserves chapters 1..5!
+            val pass2 = WebBookExtractor.downloadChaptersResumable(
+                title = cp1.title,
+                sourceUrl = cp1.sourceUrl,
+                summaryHint = "",
+                chapters = chapters,
+                maxChapters = WebBookExtractor.DOWNLOAD_ALL_CHAPTERS,
+                destDir = outDir,
+                existingCheckpoint = cp1,
+                politeDelayMs = 0L
+            )
+            assertTrue("Pass 2 must interrupt on 429 with checkpoint: $pass2", pass2 is ResumableChapterDownloadOutcome.StoppedWithCheckpoint)
+            val cp2 = (pass2 as ResumableChapterDownloadOutcome.StoppedWithCheckpoint).checkpoint
+            assertEquals(BookChapterDownloadStatus.INTERRUPTED, cp2.status)
+            assertEquals(5, cp2.nextChapterIndex)
+            assertEquals(5, cp2.savedChapters)
+
+            // Verify partial checkpoint can be finalized into a readable 5-chapter book right away
+            val partialBook = WebBookExtractor.finalizePartialCheckpointToTxt(cp2, outDir, removeCheckpointAfter = false)
+            assertEquals(5, partialBook.savedChapters)
+            val partialText = partialBook.file.readText(StandardCharsets.UTF_8)
+            assertTrue(partialText.contains("断点续传第1章正文内容"))
+            assertTrue(partialText.contains("断点续传第5章正文内容"))
+
+            // Simulate FULL app crash / process kill & restart!
+            BookChapterDownloadStore.upsert(cp2.copy(status = BookChapterDownloadStatus.DOWNLOADING))
+            BookChapterDownloadStore.resetInMemoryForTest()
+            assertTrue(BookChapterDownloadStore.getAll().isEmpty())
+
+            BookChapterDownloadStore.initWithStateFile(stateFile)
+            val restored = BookChapterDownloadStore.findByTaskId(cp2.taskId)
+            assertNotNull("Checkpoint must survive process restart", restored)
+            assertEquals(BookChapterDownloadStatus.INTERRUPTED, restored!!.status)
+            assertEquals(5, restored.nextChapterIndex)
+            assertEquals(5, restored.savedChapters)
+
+            // Pass 3: Server recovers -> resume from chapter 6 -> completes all 10 chapters WITHOUT re-fetching 1..5!
+            fetchedIndices.clear()
+            failChapter6With429 = false
+            val pass3 = WebBookExtractor.downloadChaptersResumable(
+                title = restored.title,
+                sourceUrl = restored.sourceUrl,
+                summaryHint = "",
+                chapters = chapters,
+                maxChapters = WebBookExtractor.DOWNLOAD_ALL_CHAPTERS,
+                destDir = outDir,
+                existingCheckpoint = restored,
+                politeDelayMs = 0L
+            )
+            assertTrue("Pass 3 must complete cleanly: $pass3", pass3 is ResumableChapterDownloadOutcome.Completed)
+            val completed = (pass3 as ResumableChapterDownloadOutcome.Completed).result
+            assertEquals(10, completed.savedChapters)
+            assertEquals(listOf(6, 7, 8, 9, 10), fetchedIndices)
+            val finalTxt = completed.file.readText(StandardCharsets.UTF_8)
+            for (i in 1..10) {
+                assertTrue("Final TXT must contain chapter $i", finalTxt.contains("断点续传第${i}章正文内容"))
+            }
+            assertEquals(null, BookChapterDownloadStore.findByTaskId(cp2.taskId))
+            assertFalse("Temp .body.part must be cleaned on completion", File(cp2.bodyTempFilePath).exists())
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
     }
 
     private fun parseQueryParams(raw: String): Map<String, String> {

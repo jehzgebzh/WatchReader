@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -83,12 +84,16 @@ import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.update.ApkInstallerHelper
+import com.watchreader.engine.web.BookChapterDownloadCheckpoint
+import com.watchreader.engine.web.BookChapterDownloadStatus
+import com.watchreader.engine.web.BookChapterDownloadStore
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.BrowserDownloadManager
 import com.watchreader.engine.web.BrowserDownloadPolicy
 import com.watchreader.engine.web.BrowserDownloadRecord
 import com.watchreader.engine.web.BrowserDownloadStatus
 import com.watchreader.engine.web.NativeWebEngine
+import com.watchreader.engine.web.ResumableChapterDownloadOutcome
 import com.watchreader.engine.web.WebBookExtractor
 import com.watchreader.engine.web.WebDownloadProgress
 import com.watchreader.engine.web.WebPageAnalysis
@@ -155,10 +160,13 @@ fun WebBookBrowserScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    val loadedSettings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val settings = loadedSettings ?: ReaderSettings()
+    val settingsReady = loadedSettings != null
     val latestSettings by rememberUpdatedState(settings)
     val history by bookRepository.observeBrowserHistory().collectAsStateWithLifecycle(initialValue = emptyList())
     val downloads by BrowserDownloadHistoryStore.recordsFlow.collectAsStateWithLifecycle()
+    val chapterCheckpoints by BookChapterDownloadStore.checkpointsFlow.collectAsStateWithLifecycle()
     val shapeSpec = rememberScreenShapeSpec(settings)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -310,10 +318,11 @@ fun WebBookBrowserScreen(
         isLegacyAndroid7OutdatedWebView = isLegacyAndroid7Outdated
     ) == BrowserEngineMode.BUILTIN_NATIVE && !systemWebViewBlockedByHealth
 
-    // Create WebView safely only when effective mode is System WebView and system WebView is usable;
+    // Create WebView safely only AFTER DataStore settings loaded (prevents Frame-1 create-then-destroy crash),
+    // when effective mode is System WebView and system WebView is usable;
     // skipping WebView allocation in Built-in Native / Android 7 outdated-WebView auto mode saves 40-80 MB RAM.
-    val webView = remember(context, preferBuiltinNative, systemWebViewBlockedByHealth) {
-        if (preferBuiltinNative) {
+    val webView = remember(context, settingsReady, preferBuiltinNative, systemWebViewBlockedByHealth) {
+        if (!settingsReady || preferBuiltinNative) {
             webViewInitError = null
             null
         } else if (systemWebViewBlockedByHealth) {
@@ -348,9 +357,18 @@ fun WebBookBrowserScreen(
                 if (isDesktopMode) setInitialScale(42)
 
                 setDownloadListener { url, _, contentDisposition, mimetype, _ ->
-                    val decision = BrowserDownloadPolicy.evaluateDownload(url, contentDisposition, mimetype)
-                    downloadBrowserFile(url, decision, currentUrl)
-                    if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                    runCatching {
+                        val cleanUrl = url?.trim().orEmpty()
+                        if (!(cleanUrl.startsWith("http://", true) || cleanUrl.startsWith("https://", true))) {
+                            showToast("该链接为非直链资源（${cleanUrl.substringBefore(':')}），请点「识别目录」或「保存正文」", danger = true)
+                            return@runCatching
+                        }
+                        val decision = BrowserDownloadPolicy.evaluateDownload(cleanUrl, contentDisposition, mimetype)
+                        downloadBrowserFile(cleanUrl, decision, currentUrl)
+                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                    }.onFailure { err ->
+                        showToast("触发下载失败：${err.message ?: "链接格式异常"}", danger = true)
+                    }
                 }
 
                 webViewClient = object : WebViewClient() {
@@ -358,18 +376,36 @@ fun WebBookBrowserScreen(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val uriStr = request?.url?.toString().orEmpty()
-                        if (!(uriStr.startsWith("http://", true) || uriStr.startsWith("https://", true))) {
-                            return true
+                        return runCatching {
+                            val uriStr = request?.url?.toString().orEmpty()
+                            if (!(uriStr.startsWith("http://", true) || uriStr.startsWith("https://", true))) {
+                                return@runCatching true
+                            }
+                            // Direct downloadable file link -> download immediately and track in Download History
+                            if (BrowserDownloadPolicy.isDirectDownloadFileUrl(uriStr)) {
+                                val dec = BrowserDownloadPolicy.evaluateDownload(uriStr)
+                                downloadBrowserFile(uriStr, dec, currentUrl)
+                                return@runCatching true
+                            }
+                            hasManualNavigation = true
+                            false
+                        }.getOrDefault(false)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        // CRITICAL: returning true prevents Android from killing the whole WatchReader process
+                        // when the WebView renderer crashes or is OOM-killed on low-RAM smartwatches.
+                        runCatching {
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                            view?.destroy()
                         }
-                        // Direct downloadable file link -> download immediately and track in Download History
-                        if (BrowserDownloadPolicy.isDirectDownloadFileUrl(uriStr)) {
-                            val dec = BrowserDownloadPolicy.evaluateDownload(uriStr)
-                            downloadBrowserFile(uriStr, dec, currentUrl)
-                            return true
-                        }
-                        hasManualNavigation = true
-                        return false
+                        webViewRef.value = null
+                        webViewInitError = "系统 WebView 渲染进程内存不足已退出，已自动切换至腕阅自带原生浏览器"
+                        showToast("WebView 内存不足，已自动切至自带原生浏览器", danger = false)
+                        return true
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -438,19 +474,23 @@ fun WebBookBrowserScreen(
         }
     }
 
-    // Thorough cleanup on exit so WebView never drains watch battery or RAM
+    // Thorough & crash-safe cleanup on exit so WebView never leaks or SIGSEGVs while attached
     DisposableEffect(webView) {
         onDispose {
             webView?.let { wv ->
                 runCatching {
                     wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.clearHistory()
+                    wv.onPause()
+                    wv.setDownloadListener(null)
+                    wv.webChromeClient = null
+                    (wv.parent as? ViewGroup)?.removeView(wv)
                     wv.removeAllViews()
                     wv.destroy()
                 }
             }
-            webViewRef.value = null
+            if (webViewRef.value === webView) {
+                webViewRef.value = null
+            }
         }
     }
 
@@ -460,7 +500,8 @@ fun WebBookBrowserScreen(
             activeOverlay != BrowserOverlay.NONE -> activeOverlay = BrowserOverlay.NONE
             analysisResult != null -> analysisResult = null
             savedBookId != null -> savedBookId = null
-            webViewRef.value?.canGoBack() == true -> webViewRef.value?.goBack()
+            runCatching { webViewRef.value?.canGoBack() == true }.getOrDefault(false) ->
+                runCatching { webViewRef.value?.goBack() }
             else -> onBack()
         }
     }
@@ -477,29 +518,35 @@ fun WebBookBrowserScreen(
                 },
                 onFrameDelta = { dy ->
                     val px = dy.toInt()
-                    if (px != 0) webView?.scrollBy(0, px)
+                    if (px != 0) runCatching { webView?.scrollBy(0, px) }
                 }
             )
         }
     }
 
     fun navigateTo(rawInput: String) {
-        val target = WebBookExtractor.normalizeInputUrl(rawInput)
+        val target = WebBookExtractor.sanitizeHttpUrl(WebBookExtractor.normalizeInputUrl(rawInput))
         hasManualNavigation = true
         currentUrl = target
         activeOverlay = BrowserOverlay.NONE
         savedBanner = null
         savedBookId = null
-        webViewRef.value?.loadUrl(target)
+        runCatching { webViewRef.value?.loadUrl(target) }
     }
 
     suspend fun captureRenderedHtml(): String {
         val wv = webViewRef.value ?: return ""
-        val rawJsResult = suspendCancellableCoroutine<String?> { cont ->
-            wv.evaluateJavascript(
-                "(function(){ return document.documentElement ? document.documentElement.outerHTML : ''; })()"
-            ) { value ->
-                if (cont.isActive) cont.resume(value)
+        val rawJsResult = withTimeoutOrNull(4_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                val submitted = runCatching {
+                    wv.evaluateJavascript(
+                        "(function(){ return document.documentElement ? document.documentElement.outerHTML : ''; })()"
+                    ) { value ->
+                        if (cont.isActive) cont.resume(value)
+                    }
+                    true
+                }.getOrDefault(false)
+                if (!submitted && cont.isActive) cont.resume(null)
             }
         }
         if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return ""
@@ -625,55 +672,111 @@ fun WebBookBrowserScreen(
         }
     }
 
-    fun startChapterDownload(analysis: WebPageAnalysis, maxCount: Int) {
+    fun startChapterDownload(
+        analysis: WebPageAnalysis,
+        maxCount: Int,
+        existingCheckpoint: BookChapterDownloadCheckpoint? = null
+    ) {
         if (isDownloading) return
-        val totalTarget = if (maxCount <= 0) {
-            minOf(analysis.detectedChapters.size, WebBookExtractor.MAX_BATCH_CHAPTERS)
-        } else {
-            minOf(maxCount, analysis.detectedChapters.size)
+        val totalTarget = when {
+            existingCheckpoint != null && existingCheckpoint.totalChapters > 0 -> existingCheckpoint.totalChapters
+            maxCount <= 0 -> minOf(analysis.detectedChapters.size, WebBookExtractor.MAX_BATCH_CHAPTERS)
+            else -> minOf(maxCount, analysis.detectedChapters.size)
         }
+        val startDone = existingCheckpoint?.nextChapterIndex ?: 0
+        val startSaved = existingCheckpoint?.savedChapters ?: 0
         isDownloading = true
         cancelFlag.set(false)
         savedBanner = null
         savedBookId = null
-        downloadProgress = WebDownloadProgress(0, totalTarget, "准备抓取...", 0)
+        analysisResult = null
+        activeOverlay = BrowserOverlay.NONE
+        downloadProgress = WebDownloadProgress(
+            completed = startDone,
+            total = totalTarget.coerceAtLeast(1),
+            currentTitle = if (startDone > 0) "正在从第 ${startDone + 1} 章接续下载..." else "准备抓取...",
+            succeeded = startSaved
+        )
 
         scope.launch {
             runCatching {
-                val webViewCookie = runCatching { CookieManager.getInstance().getCookie(analysis.pageUrl).orEmpty() }.getOrDefault("")
+                val targetSourceUrl = existingCheckpoint?.sourceUrl?.ifBlank { analysis.pageUrl } ?: analysis.pageUrl
+                val webViewCookie = runCatching { CookieManager.getInstance().getCookie(targetSourceUrl).orEmpty() }.getOrDefault("")
                 val extra = if (webViewCookie.isNotBlank()) mapOf("Cookie" to webViewCookie) else emptyMap()
-                val dl = WebBookExtractor.downloadChaptersAsTxt(
-                    title = analysis.title,
-                    sourceUrl = analysis.pageUrl,
-                    summaryHint = analysis.summary,
-                    chapters = analysis.detectedChapters,
-                    maxChapters = maxCount,
-                    destDir = booksDir,
-                    sourceId = sourceId,
-                    extraHeaders = extra,
-                    isCancelled = { cancelFlag.get() },
-                    onProgress = { p -> downloadProgress = p }
-                )
-                val imported = bookRepository.importLocalFile(dl.file)
-                BrowserDownloadHistoryStore.upsert(
-                    BrowserDownloadRecord(
-                        fileName = dl.file.name,
-                        url = analysis.pageUrl,
-                        localPath = dl.file.absolutePath,
-                        extension = "txt",
-                        sizeBytes = dl.file.length(),
-                        status = BrowserDownloadStatus.SUCCESS,
-                        importedBookId = imported.id,
-                        note = "批量分章抓取入架（${dl.savedChapters}章）"
+                when (
+                    val outcome = WebBookExtractor.downloadChaptersResumable(
+                        title = existingCheckpoint?.title?.ifBlank { analysis.title } ?: analysis.title,
+                        sourceUrl = targetSourceUrl,
+                        summaryHint = existingCheckpoint?.summaryHint?.ifBlank { analysis.summary } ?: analysis.summary,
+                        chapters = analysis.detectedChapters,
+                        maxChapters = maxCount,
+                        destDir = booksDir,
+                        existingCheckpoint = existingCheckpoint,
+                        sourceId = existingCheckpoint?.sourceId ?: sourceId,
+                        extraHeaders = extra,
+                        isCancelled = { cancelFlag.get() },
+                        onProgress = { p -> downloadProgress = p }
                     )
-                )
-                savedBookId = imported.id
-                savedBanner = "已打包下载《${imported.title}》（${dl.savedChapters}章，自动分章完成）"
-                analysisResult = null
+                ) {
+                    is ResumableChapterDownloadOutcome.Completed -> {
+                        val dl = outcome.result
+                        val imported = bookRepository.importLocalFile(dl.file)
+                        BrowserDownloadHistoryStore.upsert(
+                            BrowserDownloadRecord(
+                                fileName = dl.file.name,
+                                url = targetSourceUrl,
+                                localPath = dl.file.absolutePath,
+                                extension = "txt",
+                                sizeBytes = dl.file.length(),
+                                status = BrowserDownloadStatus.SUCCESS,
+                                importedBookId = imported.id,
+                                note = "批量分章抓取入架（${dl.savedChapters}章）"
+                            )
+                        )
+                        savedBookId = imported.id
+                        savedBanner = "已打包下载《${imported.title}》（${dl.savedChapters}章，自动分章完成）"
+                    }
+                    is ResumableChapterDownloadOutcome.StoppedWithCheckpoint -> {
+                        showToast(outcome.reason, danger = outcome.checkpoint.status == BookChapterDownloadStatus.INTERRUPTED)
+                        activeOverlay = BrowserOverlay.DOWNLOADS
+                    }
+                }
             }.onFailure { err ->
                 showToast(err.message ?: "分章下载失败", danger = true)
             }
             isDownloading = false
+        }
+    }
+
+    fun resumeChapterCheckpoint(cp: BookChapterDownloadCheckpoint) {
+        val dummyAnalysis = WebPageAnalysis(
+            pageUrl = cp.sourceUrl,
+            title = cp.title,
+            summary = cp.summaryHint,
+            singlePageText = "",
+            singlePageCharCount = 0,
+            inlineChapterCount = 0,
+            detectedChapters = cp.chapters
+        )
+        startChapterDownload(dummyAnalysis, WebBookExtractor.DOWNLOAD_ALL_CHAPTERS, existingCheckpoint = cp)
+    }
+
+    fun finalizePartialCheckpointToShelf(cp: BookChapterDownloadCheckpoint) {
+        if (isExtracting || isDownloading) return
+        isExtracting = true
+        scope.launch {
+            runCatching {
+                val dl = withContext(Dispatchers.IO) {
+                    WebBookExtractor.finalizePartialCheckpointToTxt(cp, booksDir, removeCheckpointAfter = false)
+                }
+                val imported = bookRepository.importLocalFile(dl.file)
+                savedBookId = imported.id
+                savedBanner = "已先将前 ${dl.savedChapters} 章入书架（剩余进度仍保留可续下）"
+                activeOverlay = BrowserOverlay.NONE
+            }.onFailure { err ->
+                showToast(err.message ?: "导出已下章节失败", danger = true)
+            }
+            isExtracting = false
         }
     }
 
@@ -682,7 +785,11 @@ fun WebBookBrowserScreen(
             .fillMaxSize()
             .background(WatchPalette.PureBlack)
     ) {
-        if (preferBuiltinNative || webViewInitError != null || webView == null) {
+        if (!settingsReady) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(text = "正在打开浏览器...", color = WatchPalette.TextSecondary, fontSize = 11.sp)
+            }
+        } else if (preferBuiltinNative || webViewInitError != null || webView == null) {
             NativeWebBrowserView(
                 currentUrl = currentUrl,
                 sourceId = sourceId,
@@ -690,7 +797,7 @@ fun WebBookBrowserScreen(
                 shapeSpec = shapeSpec,
                 isChapterRescueMode = isChapterRescueMode,
                 isExtracting = isExtracting,
-                downloadsCount = downloads.size,
+                downloadsCount = downloads.size + chapterCheckpoints.size,
                 historyCount = history.size,
                 webViewNotice = when {
                     preferredEngineMode == BrowserEngineMode.BUILTIN_NATIVE ->
@@ -765,9 +872,12 @@ fun WebBookBrowserScreen(
                 onBack = onBack
             )
         } else {
-            // Full-screen unobstructed WebView canvas
+            // Full-screen unobstructed WebView canvas (detach any stale parent to prevent IllegalStateException crash)
             AndroidView(
-                factory = { webView },
+                factory = {
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView
+                },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -966,8 +1076,8 @@ fun WebBookBrowserScreen(
                         }
                     )
                     CompactActionPill(
-                        text = "下载记录 (${downloads.size} 条)",
-                        accent = downloads.isNotEmpty(),
+                        text = "下载记录 (${downloads.size + chapterCheckpoints.size} 条)",
+                        accent = downloads.isNotEmpty() || chapterCheckpoints.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { activeOverlay = BrowserOverlay.DOWNLOADS }
                     )
@@ -1359,10 +1469,10 @@ fun WebBookBrowserScreen(
                         )
                     }
 
-                    if (downloads.isEmpty()) {
+                    if (downloads.isEmpty() && chapterCheckpoints.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "暂无下载记录\n（已解除格式限制，任意下载文件都会记录于此）",
+                                text = "暂无下载记录\n（已解除格式限制，文件与中断书章进度均会保留于此）",
                                 color = WatchPalette.TextSecondary,
                                 fontSize = 11.5.sp,
                                 textAlign = TextAlign.Center,
@@ -1376,6 +1486,69 @@ fun WebBookBrowserScreen(
                             contentPadding = PaddingValues(bottom = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
+                            // Unfinished resumable book-chapter download checkpoints (survive network drop, pause & app kill)
+                            items(chapterCheckpoints, key = { "cp_${it.taskId}" }, contentType = { "chapter_checkpoint" }) { cp ->
+                                IosTactileCard(
+                                    accentGlow = WatchPalette.AccentAmber,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "《${cp.title}》（可接续下载）",
+                                        color = WatchPalette.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "进度：${cp.nextChapterIndex}/${cp.totalChapters} 章（已存 ${cp.savedChapters} 章 · ${cp.progressPercent}%）",
+                                        color = WatchPalette.AccentAmber,
+                                        fontSize = 10.sp
+                                    )
+                                    if (cp.stopReason.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = cp.stopReason,
+                                            color = WatchPalette.TextSecondary,
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 13.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    IosProgressBar(
+                                        progress = (cp.progressPercent / 100f).coerceIn(0.03f, 1f),
+                                        color = WatchPalette.AccentAmber,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    if (cp.kind == BookChapterDownloadCheckpoint.KIND_WEB_BROWSER) {
+                                        CompactActionPill(
+                                            text = "继续下载（从第 ${cp.nextChapterIndex + 1} 章续下）",
+                                            accent = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { resumeChapterCheckpoint(cp) }
+                                        )
+                                    }
+                                    if (cp.savedChapters > 0) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        CompactActionPill(
+                                            text = "先将已下 ${cp.savedChapters} 章入书架",
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { finalizePartialCheckpointToShelf(cp) }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    CompactActionPill(
+                                        text = "删除此未完成进度",
+                                        danger = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { BookChapterDownloadStore.remove(cp.taskId, deleteTempFile = true) }
+                                    )
+                                }
+                            }
                             items(downloads, key = { it.id }, contentType = { "download_record" }) { rec ->
                                 val statusColor = when (rec.status) {
                                     BrowserDownloadStatus.SUCCESS -> WatchPalette.AccentGreen
@@ -1792,16 +1965,30 @@ fun WebBookBrowserScreen(
                         )
                     }
                     val totalDetected = analysis.detectedChapters.size
+                    val resumableCp = remember(analysis.pageUrl, chapterCheckpoints) {
+                        BookChapterDownloadStore.findResumableByUrl(
+                            BookChapterDownloadCheckpoint.KIND_WEB_BROWSER,
+                            analysis.pageUrl
+                        )
+                    }
                     Text(
                         text = "检测到目录章节：$totalDetected 章",
                         color = WatchPalette.AccentBlue,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
+                    if (resumableCp != null && resumableCp.nextChapterIndex > 0 && resumableCp.nextChapterIndex < resumableCp.totalChapters) {
+                        CompactActionPill(
+                            text = "继续下载剩余章节（已下 ${resumableCp.savedChapters}/${resumableCp.totalChapters} 章）",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { resumeChapterCheckpoint(resumableCp) }
+                        )
+                    }
                     if (totalDetected > 0) {
                         CompactActionPill(
                             text = "直接下载全部目录（共 $totalDetected 章）",
-                            accent = true,
+                            accent = resumableCp == null,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { startChapterDownload(analysis, WebBookExtractor.DOWNLOAD_ALL_CHAPTERS) }
                         )
@@ -1909,7 +2096,7 @@ fun WebBookBrowserScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     CompactActionPill(
-                        text = "停止下载",
+                        text = "暂停并保留进度（可接续下载）",
                         danger = true,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { cancelFlag.set(true) }

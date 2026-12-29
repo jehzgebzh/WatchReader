@@ -66,6 +66,17 @@ data class WebDownloadResult(
     val stoppedReason: String? = null
 )
 
+sealed class ResumableChapterDownloadOutcome {
+    data class Completed(
+        val result: WebDownloadResult
+    ) : ResumableChapterDownloadOutcome()
+
+    data class StoppedWithCheckpoint(
+        val checkpoint: BookChapterDownloadCheckpoint,
+        val reason: String
+    ) : ResumableChapterDownloadOutcome()
+}
+
 /**
  * Pure-Kotlin reader-mode web extractor & chapter packager:
  * - Extracts clean main article text via readability density scoring
@@ -232,6 +243,30 @@ object WebBookExtractor {
     }
 
     /**
+     * Sanitizes raw scraped/user URLs before passing to OkHttp so stray spaces, brackets, or
+     * control characters never crash `Request.Builder().url(...)` with `IllegalArgumentException`.
+     */
+    fun sanitizeHttpUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\t", "")
+        if (trimmed.isEmpty()) return trimmed
+        return trimmed
+            .replace(" ", "%20")
+            .replace("[", "%5B")
+            .replace("]", "%5D")
+            .replace("|", "%7C")
+            .replace("<", "%3C")
+            .replace(">", "%3E")
+            .replace("\"", "%22")
+            .replace("{", "%7B")
+            .replace("}", "%7D")
+            .replace("^", "%5E")
+            .replace("`", "%60")
+    }
+
+    /**
      * Fetches a webpage with full Cookie/Referer headers, absorbs returned Set-Cookie entries,
      * and automatically follows up to [maxMetaRedirects] lightweight HTML `<meta refresh>` or
      * inline JS redirect shells (e.g., Bing `/ck/a` or novel-site jump pages).
@@ -243,8 +278,8 @@ object WebBookExtractor {
         extraHeaders: Map<String, String> = emptyMap(),
         maxMetaRedirects: Int = 2
     ): com.watchreader.engine.source.HttpTextResponse = withContext(Dispatchers.IO) {
-        var currentUrl = NativeWebEngine.unwrapSearchResultUrl(normalizeInputUrl(url))
-        var currentReferer = refererUrl
+        var currentUrl = sanitizeHttpUrl(NativeWebEngine.unwrapSearchResultUrl(normalizeInputUrl(url)))
+        var currentReferer = sanitizeHttpUrl(refererUrl)
         var resp = SourceHttpClient.getText(
             currentUrl,
             headers = buildFetchHeaders(currentUrl, currentReferer, sourceId, extraHeaders)
@@ -254,7 +289,8 @@ object WebBookExtractor {
         var hops = 0
         while (hops < maxMetaRedirects && resp.code in 200..299 && resp.bodyText.isNotBlank()) {
             val baseUrl = resp.finalUrl.ifBlank { currentUrl }
-            val nextUrl = extractRedirectUrl(resp.bodyText, baseUrl)?.let { NativeWebEngine.unwrapSearchResultUrl(it) }
+            val nextUrl = extractRedirectUrl(resp.bodyText, baseUrl)
+                ?.let { sanitizeHttpUrl(NativeWebEngine.unwrapSearchResultUrl(it)) }
             if (nextUrl.isNullOrBlank() || nextUrl.equals(baseUrl, ignoreCase = true)) break
             currentReferer = baseUrl
             currentUrl = nextUrl
@@ -400,6 +436,329 @@ object WebBookExtractor {
             maxChapters.coerceIn(1, MAX_BATCH_CHAPTERS)
         }
         return chapters.take(limit)
+    }
+
+    /**
+     * Resumable chapter-level batch downloader backed by [BookChapterDownloadStore] + a persistent
+     * `.body.part` append file.
+     * - On manual pause, network failure (3 consecutive chapter failures), HTTP 401/403/429,
+     *   CAPTCHA, paywall, IO error, or coroutine cancellation/process kill, preserves exact
+     *   `nextChapterIndex` and `.body.part` on disk and returns [ResumableChapterDownloadOutcome.StoppedWithCheckpoint].
+     * - Calling again with the saved checkpoint resumes seamlessly from `nextChapterIndex` without
+     *   re-downloading earlier chapters.
+     */
+    suspend fun downloadChaptersResumable(
+        title: String,
+        sourceUrl: String,
+        summaryHint: String,
+        chapters: List<WebChapterLink>,
+        maxChapters: Int,
+        destDir: File,
+        existingCheckpoint: BookChapterDownloadCheckpoint? = null,
+        sourceId: Long = 0L,
+        extraHeaders: Map<String, String> = emptyMap(),
+        politeDelayMs: Long = POLITE_DELAY_MS,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (WebDownloadProgress) -> Unit = {}
+    ): ResumableChapterDownloadOutcome = withContext(Dispatchers.IO) {
+        val cleanTitle = (existingCheckpoint?.title ?: title).trim().ifBlank { "网页连载" }
+        val targetList = if (existingCheckpoint != null && existingCheckpoint.chapters.isNotEmpty()) {
+            existingCheckpoint.chapters
+        } else {
+            resolveTargetChapters(chapters, maxChapters)
+        }
+        if (targetList.isEmpty()) {
+            throw IllegalStateException("未识别到可下载的章节目录")
+        }
+
+        val checkpointDir = File(destDir, ".book_checkpoints").apply { mkdirs() }
+        val taskId = existingCheckpoint?.taskId
+            ?: BookChapterDownloadStore.buildTaskId(BookChapterDownloadCheckpoint.KIND_WEB_BROWSER, sourceUrl, sourceId)
+        val tempBodyFile = existingCheckpoint?.bodyTempFilePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?: File(checkpointDir, "$taskId.body.part")
+        tempBodyFile.parentFile?.mkdirs()
+
+        val canAppend = existingCheckpoint != null &&
+            existingCheckpoint.nextChapterIndex > 0 &&
+            existingCheckpoint.savedChapters > 0 &&
+            tempBodyFile.exists() &&
+            tempBodyFile.length() > 0L
+
+        var cursor = if (canAppend) existingCheckpoint!!.nextChapterIndex.coerceIn(0, targetList.size) else 0
+        var savedCount = if (canAppend) existingCheckpoint!!.savedChapters else 0
+        var skipped = if (canAppend) existingCheckpoint!!.skippedChapters else 0
+        var firstChapterSnippet = if (canAppend) existingCheckpoint!!.firstChapterSnippet else ""
+        if (!canAppend && tempBodyFile.exists()) {
+            runCatching { tempBodyFile.delete() }
+        }
+
+        var checkpoint = BookChapterDownloadCheckpoint(
+            taskId = taskId,
+            kind = BookChapterDownloadCheckpoint.KIND_WEB_BROWSER,
+            title = cleanTitle,
+            sourceUrl = existingCheckpoint?.sourceUrl?.ifBlank { sourceUrl } ?: sourceUrl,
+            sourceId = existingCheckpoint?.sourceId ?: sourceId,
+            summaryHint = existingCheckpoint?.summaryHint?.ifBlank { summaryHint } ?: summaryHint,
+            chapters = targetList,
+            nextChapterIndex = cursor,
+            savedChapters = savedCount,
+            skippedChapters = skipped,
+            firstChapterSnippet = firstChapterSnippet,
+            bodyTempFilePath = tempBodyFile.absolutePath,
+            status = BookChapterDownloadStatus.DOWNLOADING,
+            stopReason = ""
+        )
+        BookChapterDownloadStore.upsert(checkpoint)
+
+        var stoppedStatus: BookChapterDownloadStatus? = null
+        var stoppedReason: String? = null
+        var consecutiveNetworkErrors = 0
+
+        try {
+            java.io.BufferedWriter(
+                java.io.OutputStreamWriter(
+                    java.io.FileOutputStream(tempBodyFile, canAppend),
+                    StandardCharsets.UTF_8
+                )
+            ).use { bodyWriter ->
+                while (cursor < targetList.size) {
+                    if (isCancelled()) {
+                        stoppedStatus = BookChapterDownloadStatus.PAUSED
+                        stoppedReason = "已暂停，保留前 $savedCount 章进度（可从第 ${cursor + 1} 章续下）"
+                        break
+                    }
+                    val ch = targetList[cursor]
+                    onProgress(
+                        WebDownloadProgress(
+                            completed = cursor,
+                            total = targetList.size,
+                            currentTitle = ch.title,
+                            succeeded = savedCount
+                        )
+                    )
+
+                    val fetchAttempt = runCatching {
+                        fetchFollowingRedirects(
+                            url = ch.url,
+                            refererUrl = checkpoint.sourceUrl,
+                            sourceId = checkpoint.sourceId,
+                            extraHeaders = extraHeaders,
+                            maxMetaRedirects = 1
+                        )
+                    }
+                    val fetched = fetchAttempt.getOrNull()
+                    if (fetched == null) {
+                        consecutiveNetworkErrors++
+                        if (consecutiveNetworkErrors >= 3) {
+                            stoppedStatus = BookChapterDownloadStatus.INTERRUPTED
+                            stoppedReason = "网络连续异常（停在第 ${cursor + 1} 章「${ch.title}」），已保留前 $savedCount 章进度，联网后可接续下载"
+                            break
+                        }
+                        skipped++
+                        cursor++
+                    } else if (fetched.code == 401 || fetched.code == 403 || fetched.code == 429) {
+                        stoppedStatus = BookChapterDownloadStatus.INTERRUPTED
+                        stoppedReason = "抓取至第 ${cursor + 1} 章「${ch.title}」遇到 HTTP ${fetched.code} 访问限制，已保留前 $savedCount 章进度，可稍后接续下载"
+                        break
+                    } else if (fetched.code !in 200..299 || fetched.bodyText.isBlank()) {
+                        consecutiveNetworkErrors++
+                        if (consecutiveNetworkErrors >= 3) {
+                            stoppedStatus = BookChapterDownloadStatus.INTERRUPTED
+                            stoppedReason = "站点连续返回 HTTP ${fetched.code}（第 ${cursor + 1} 章），已保留前 $savedCount 章进度，可稍后接续下载"
+                            break
+                        }
+                        skipped++
+                        cursor++
+                    } else {
+                        consecutiveNetworkErrors = 0
+                        val finalChUrl = fetched.finalUrl.ifBlank { ch.url }
+                        val doc = Jsoup.parse(fetched.bodyText, finalChUrl)
+                        if (isLikelyChallengePage(doc, fetched.bodyText.lowercase())) {
+                            stoppedStatus = BookChapterDownloadStatus.INTERRUPTED
+                            stoppedReason = "抓取至第 ${cursor + 1} 章「${ch.title}」触发人机校验，已保留前 $savedCount 章进度，通过验证后可接续下载"
+                            break
+                        }
+                        val standardText = extractMainReadableText(doc)
+                        val text = if (standardText.length >= 20) {
+                            standardText
+                        } else {
+                            val deep = extractDeepChapterContent(fetched.bodyText, finalChUrl, aggressive = false)
+                            if (deep.length > standardText.length) deep else standardText
+                        }
+                        val paywallReason = com.watchreader.engine.source.PaywallDetector.detectReason(
+                            fetched.code, finalChUrl, text
+                        )
+                        if (paywallReason != null) {
+                            stoppedStatus = BookChapterDownloadStatus.INTERRUPTED
+                            stoppedReason = "抓取至第 ${cursor + 1} 章「${ch.title}」遇到付费墙，已保留前 $savedCount 章进度（登录后可续下或直接入架）"
+                            break
+                        }
+                        if (text.length >= 20) {
+                            savedCount++
+                            if (firstChapterSnippet.isEmpty()) {
+                                firstChapterSnippet = text.replace("\n", " ").take(130)
+                            }
+                            val normalizedHeading = ensureChapterHeading(savedCount, ch.title)
+                            bodyWriter.write(normalizedHeading)
+                            bodyWriter.write("\n\n")
+                            bodyWriter.write(text)
+                            bodyWriter.write("\n\n")
+                            bodyWriter.flush()
+                        } else {
+                            skipped++
+                        }
+                        cursor++
+                    }
+
+                    // Persist resumable checkpoint immediately after each chapter advance
+                    checkpoint = checkpoint.copy(
+                        nextChapterIndex = cursor,
+                        savedChapters = savedCount,
+                        skippedChapters = skipped,
+                        firstChapterSnippet = firstChapterSnippet,
+                        status = BookChapterDownloadStatus.DOWNLOADING
+                    )
+                    BookChapterDownloadStore.upsert(checkpoint)
+
+                    onProgress(
+                        WebDownloadProgress(
+                            completed = cursor,
+                            total = targetList.size,
+                            currentTitle = ch.title,
+                            succeeded = savedCount
+                        )
+                    )
+                    if (politeDelayMs > 0L && cursor < targetList.size) {
+                        delay(politeDelayMs)
+                    }
+                }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            val pausedCp = checkpoint.copy(
+                nextChapterIndex = cursor,
+                savedChapters = savedCount,
+                skippedChapters = skipped,
+                firstChapterSnippet = firstChapterSnippet,
+                status = BookChapterDownloadStatus.INTERRUPTED,
+                stopReason = "下载已中断，已保留前 $savedCount 章进度（可从第 ${cursor + 1} 章续下）"
+            )
+            BookChapterDownloadStore.upsert(pausedCp)
+            throw ce
+        } catch (err: Exception) {
+            val errCp = checkpoint.copy(
+                nextChapterIndex = cursor,
+                savedChapters = savedCount,
+                skippedChapters = skipped,
+                firstChapterSnippet = firstChapterSnippet,
+                status = BookChapterDownloadStatus.INTERRUPTED,
+                stopReason = "下载异常中断（${err.message ?: "存储/网络异常"}），已保留前 $savedCount 章进度，可接续下载"
+            )
+            BookChapterDownloadStore.upsert(errCp)
+            return@withContext ResumableChapterDownloadOutcome.StoppedWithCheckpoint(
+                checkpoint = errCp,
+                reason = errCp.stopReason
+            )
+        }
+
+        if (stoppedStatus != null) {
+            val savedCp = checkpoint.copy(
+                nextChapterIndex = cursor,
+                savedChapters = savedCount,
+                skippedChapters = skipped,
+                firstChapterSnippet = firstChapterSnippet,
+                status = stoppedStatus!!,
+                stopReason = stoppedReason.orEmpty()
+            )
+            BookChapterDownloadStore.upsert(savedCp)
+            return@withContext ResumableChapterDownloadOutcome.StoppedWithCheckpoint(
+                checkpoint = savedCp,
+                reason = savedCp.stopReason
+            )
+        }
+
+        if (savedCount == 0) {
+            BookChapterDownloadStore.remove(taskId, deleteTempFile = true)
+            throw IllegalStateException("未能从目录链接中提取到正文内容，可能目标站点依赖登录或动态加密")
+        }
+
+        val finalResult = assembleCheckpointToFinalTxt(
+            checkpoint = checkpoint.copy(
+                nextChapterIndex = cursor,
+                savedChapters = savedCount,
+                skippedChapters = skipped,
+                firstChapterSnippet = firstChapterSnippet
+            ),
+            destDir = destDir,
+            stoppedReason = null
+        )
+        BookChapterDownloadStore.remove(taskId, deleteTempFile = true)
+        ResumableChapterDownloadOutcome.Completed(finalResult)
+    }
+
+    /**
+     * Converts an existing paused/interrupted [BookChapterDownloadCheckpoint] into a readable
+     * offline UTF-8 TXT book right away (without waiting to finish remaining chapters).
+     */
+    fun finalizePartialCheckpointToTxt(
+        checkpoint: BookChapterDownloadCheckpoint,
+        destDir: File,
+        removeCheckpointAfter: Boolean = false
+    ): WebDownloadResult {
+        if (checkpoint.savedChapters <= 0) {
+            throw IllegalStateException("当前尚无已下载的完整章节可导出")
+        }
+        val tempFile = File(checkpoint.bodyTempFilePath)
+        if (!tempFile.exists() || tempFile.length() <= 0L) {
+            throw IllegalStateException("章节缓存文件不存在，请点继续下载重新获取")
+        }
+        val res = assembleCheckpointToFinalTxt(
+            checkpoint = checkpoint,
+            destDir = destDir,
+            stoppedReason = checkpoint.stopReason.ifBlank { "已保存前 ${checkpoint.savedChapters} 章" }
+        )
+        if (removeCheckpointAfter) {
+            BookChapterDownloadStore.remove(checkpoint.taskId, deleteTempFile = true)
+        }
+        return res
+    }
+
+    private fun assembleCheckpointToFinalTxt(
+        checkpoint: BookChapterDownloadCheckpoint,
+        destDir: File,
+        stoppedReason: String?
+    ): WebDownloadResult {
+        val tempBodyFile = File(checkpoint.bodyTempFilePath)
+        val effectiveSummary = checkpoint.summaryHint.ifBlank { checkpoint.firstChapterSnippet }
+        val file = buildSafeTxtFile(destDir, checkpoint.title)
+        file.parentFile?.mkdirs()
+        file.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+            writer.write(
+                buildHeaderBlock(
+                    title = checkpoint.title,
+                    sourceUrl = checkpoint.sourceUrl,
+                    summary = effectiveSummary,
+                    chapterCount = checkpoint.savedChapters
+                )
+            )
+            writer.write("\n\n")
+            tempBodyFile.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                val buf = CharArray(8192)
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n <= 0) break
+                    writer.write(buf, 0, n)
+                }
+            }
+        }
+        return WebDownloadResult(
+            file = file,
+            title = checkpoint.title,
+            savedChapters = checkpoint.savedChapters,
+            skippedChapters = checkpoint.skippedChapters,
+            stoppedReason = stoppedReason
+        )
     }
 
     suspend fun downloadChaptersAsTxt(

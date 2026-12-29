@@ -102,10 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.2.6（Android 7.0/7.1 深度修复与专项优化：补齐桌面图标 + 存储/媒体库/旧 WebView/TLS/低内存全修复）\n" +
-            "• 修复 Android 7.0/7.1（API 24/25）桌面图标显示不出问题：此前仅含 Android 8+ 的 mipmap-anydpi-v26 自适应图标，现已补齐全套 5 档分辨率（mdpi/hdpi/xhdpi/xxhdpi/xxxhdpi）方形与圆形 PNG 桌面图标\n" +
-            "• 修复 Android 7 核心兼容缺陷：API 24–28 存储授权补齐同步申请读写权限；修复媒体库扫描 _display_name 为空漏书；修复 Android 7 WebView 运行时崩溃自纠错；预装过旧 WebView（<v80）自动模式智能切入自带原生浏览器防白屏；OkHttp 补齐 COMPATIBLE_TLS 套件兼容\n" +
-            "• Android 7 低配专项流畅与内存优化：Wi-Fi 助手网卡探测/启服/二维码生成全异步下沉（省 63% 二维码内存）；原生网页插图低配改用 RGB_565 + 300px 上限（省 75% 内存）；悬浮校准按钮零重组优化\n" +
+        "v3.2.7（根治搜书浏览器闪退 + 书籍下载任意中断保留进度并支持断点接续下载）\n" +
+            "• 根治搜书浏览器闪退：等待配置就绪后再初始化 WebView 避免首帧建毁冲突；AndroidView 挂载与退出前强制解绑父容器防重复挂载崩溃；实现 WebView onRenderProcessGone 进程防崩护盾（渲染进程 OOM 自动平滑切至自带原生浏览器不闪退）；全面兜底 evaluateJavascript（4 秒超时）、下载监听非直链与含空格/括号畸形 URL\n" +
+            "• 全链路书籍章节断点接续下载（BookChapterDownloadStore）：搜书浏览器目录抓章与在线书源离线下载均支持持久化章节断点与 .body.part 流式落盘；无论手动暂停、网络中断、HTTP 429/403、人机校验、付费墙还是进程被杀重启，均完整保留已下章节进度，再次点击即可从下一章无缝续下，也支持先将已下章节提前导入书架阅读\n" +
+            "• 持续保留全套 5 档 Android 7 方形/圆形 PNG 桌面图标与零 WebView 原生浏览体验\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**
