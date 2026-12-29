@@ -102,10 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.1.10（360px 小圆表书源置顶搜索与导入弹窗防裁切、防窄宽挤断优化）\n" +
-            "• 修复 360px 圆表书源管理页与本地压缩包/JSON 导入弹窗顶栏在紧凑/均衡边距下边角超出表圈的问题（补齐 listHeaderInsetDp 圆弦内缩）\n" +
-            "• 优化 360px 窄表盘下的本地书源搜索体验：命中后的「锁定首项 / 启用命中 / 重置搜索」操作在 <=200dp 圆表自动改为全宽堆叠不折断，并精炼搜索占位词与筛选按钮文案避免截断\n" +
-            "• 新增 360px 圆表书源顶栏与置顶搜索栏三档边距几何证明单元测试，159/159 单元测试与 lintVitalRelease 零警告全通过\n" +
+        "v3.2.0（华为 Watch 4 无 WebView 彻底解法：零 WebView 原生网页渲染器 + 表单搜索/登录 + Wi-Fi 助手同步 Cookie）\n" +
+            "• 全新零 WebView 原生网页引擎（NativeWebEngine + NativeWebBrowserView）：彻底不依赖系统 WebView 服务，在华为 Watch 4 最新鸿蒙 4 上直接用原生 Compose 渲染网页标题、分段正文、按需下采样插图、智能上下页/目录翻页与站内可点击链接，包体仍保持 ~2.3MB 轻量 60fps\n" +
+            "• 原生网页 <form> 表单搜索与登录：自动识别网页搜索框与登录表单（含隐藏 CSRF 字段），支持 GET/POST 直接提交与域名级 Cookie 持久化，无需 WebView 即可在小说网站内直接搜书、翻页与直链下载\n" +
+            "• 补齐书源免 WebView 双通道登录：书源登录弹窗支持「免 WebView 探测表单直登并抓 Cookie」；Wi-Fi 无线助手新增「同步书源 Cookie」接口与手机端网页入口，复杂 JS/滑块网站在手机登录后一键同步 Cookie 给手表即可生效\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

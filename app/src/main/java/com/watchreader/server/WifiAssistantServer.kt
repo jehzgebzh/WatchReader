@@ -71,6 +71,15 @@ interface WifiTransferDelegate {
     fun addCustomWebsiteSync(name: String, siteUrl: String, searchTemplate: String): String = "已添加"
     fun toggleSourceSync(sourceId: Long, enabled: Boolean) = Unit
     fun deleteSourceSync(sourceId: Long) = Unit
+    fun isSourceLoggedInSync(sourceId: Long): Boolean = false
+    fun saveSourceLoginSync(
+        sourceId: Long,
+        urlOrDomain: String,
+        cookieHeader: String,
+        authorization: String
+    ): String {
+        throw UnsupportedOperationException("未实现书源 Cookie 同步")
+    }
     fun searchOnlineSync(keyword: String, mode: SearchFilterMode): List<OnlineBookResult> = emptyList()
     fun pushOnlineBookSync(book: OnlineBookResult): BookEntity {
         throw UnsupportedOperationException("未实现在线推书")
@@ -277,6 +286,7 @@ class WifiAssistantServer(
                 method == Method.POST && uri == "/api/sources/add-legado-web" -> handleAddLegadoWeb(session)
                 method == Method.POST && uri == "/api/sources/add-website" -> handleAddWebsite(session)
                 method == Method.POST && uri == "/api/sources/toggle" -> handleToggleSource(session)
+                method == Method.POST && uri == "/api/sources/login-cookie" -> handleSaveSourceLoginCookie(session)
                 method == Method.DELETE && uri == "/api/sources" -> handleDeleteSource(session)
 
                 // Phase 3: Phone-assisted online search & push
@@ -469,11 +479,31 @@ class WifiAssistantServer(
     private fun handleListSources(): Response {
         val sources = delegate.listSourcesSync()
         val itemsJson = sources.joinToString(",") { s ->
+            val loggedIn = delegate.isSourceLoggedInSync(s.id)
             """{"id":${s.id},"name":"${escapeJson(s.name)}","type":"${escapeJson(s.type)}",""" +
                 """"baseUrl":"${escapeJson(s.baseUrl)}","enabled":${s.enabled},""" +
-                """"hasUnsupportedJs":${s.hasUnsupportedJs}}"""
+                """"loggedIn":$loggedIn,"hasUnsupportedJs":${s.hasUnsupportedJs}}"""
         }
         return jsonOk("""{"ok":true,"sources":[$itemsJson]}""")
+    }
+
+    private fun handleSaveSourceLoginCookie(session: IHTTPSession): Response {
+        val body = readRequestBodyText(session)
+        val obj = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+            ?: return jsonError(Response.Status.BAD_REQUEST, "请求体必须是有效 JSON")
+        val sourceId = obj.get("sourceId")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        if (sourceId <= 0L) {
+            return jsonError(Response.Status.BAD_REQUEST, "缺少有效书源 ID")
+        }
+        val cookie = obj.optStr("cookie")
+        val authorization = obj.optStr("authorization")
+        val urlOrDomain = obj.optStr("url")
+        if (cookie.isBlank() && authorization.isBlank()) {
+            return jsonError(Response.Status.BAD_REQUEST, "Cookie 与 Authorization 不能同时为空")
+        }
+        val msg = delegate.saveSourceLoginSync(sourceId, urlOrDomain, cookie, authorization)
+        _lastStatus.value = msg
+        return jsonOk("""{"ok":true,"message":"${escapeJson(msg)}"}""")
     }
 
     private fun handleImportLegado(session: IHTTPSession): Response {

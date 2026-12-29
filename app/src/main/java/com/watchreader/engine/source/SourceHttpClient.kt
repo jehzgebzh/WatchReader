@@ -183,7 +183,16 @@ object SourceHttpClient {
             val bytes = resp.body?.bytes() ?: ByteArray(0)
             val contentType = resp.header("Content-Type").orEmpty()
             val charset = resolveCharset(charsetHint, contentType, bytes)
-            val setCookies = resp.headers("Set-Cookie")
+            val responseChain = ArrayList<okhttp3.Response>()
+            var cur: okhttp3.Response? = resp
+            while (cur != null) {
+                responseChain.add(cur)
+                cur = cur.priorResponse
+            }
+            val setCookies = ArrayList<String>()
+            for (r in responseChain.asReversed()) {
+                setCookies.addAll(r.headers("Set-Cookie"))
+            }
             return HttpTextResponse(
                 code = resp.code,
                 finalUrl = resp.request.url.toString(),

@@ -770,22 +770,36 @@
               <div class="list-title"></div>
               <div class="list-meta"></div>
             </div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-sm ${s.loggedIn ? 'btn-green' : 'btn-ghost'}">${s.loggedIn ? 'Cookie✓' : '同步Cookie'}</button>
               <button class="btn btn-sm ${s.enabled ? 'btn-green' : 'btn-ghost'}">${s.enabled ? '已启用' : '已停用'}</button>
               <button class="btn btn-del btn-sm">删</button>
             </div>
           `;
           const titleDiv = item.querySelector('.list-title');
           titleDiv.innerHTML = '<span class="pill">' + s.type + '</span>' +
+            (s.loggedIn ? '<span class="pill" style="background:#16a34a;color:#fff;">已登录</span>' : '') +
             (s.hasUnsupportedJs ? '<span class="pill warn">含@js</span>' : '');
           titleDiv.appendChild(document.createTextNode(s.name));
           item.querySelector('.list-meta').textContent = s.baseUrl;
           const btns = item.querySelectorAll('button');
           btns[0].onclick = async () => {
-            await fetch('/api/sources/toggle?id=' + s.id + '&enabled=' + (!s.enabled), { method: 'POST' });
+            const cookie = prompt('粘贴手机浏览器登录「' + s.name + '」后复制的 Cookie 字符串（留空取消）：', '');
+            if (cookie === null || !cookie.trim()) return;
+            const r = await fetch('/api/sources/login-cookie', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify({ sourceId: s.id, url: s.baseUrl, cookie: cookie.trim() })
+            });
+            const d = await r.json();
+            alert(d.ok ? (d.message || '已同步到手表') : (d.error || '同步失败'));
             loadSources();
           };
           btns[1].onclick = async () => {
+            await fetch('/api/sources/toggle?id=' + s.id + '&enabled=' + (!s.enabled), { method: 'POST' });
+            loadSources();
+          };
+          btns[2].onclick = async () => {
             if (!confirm('删除书源「' + s.name + '」？')) return;
             await fetch('/api/sources?id=' + s.id, { method: 'DELETE' });
             loadSources();

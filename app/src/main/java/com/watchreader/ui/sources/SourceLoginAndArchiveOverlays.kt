@@ -54,6 +54,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,6 +74,8 @@ import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.LocalSourceSearchHelper
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceLoginInspector
+import com.watchreader.engine.web.NativeWebEngine
+import com.watchreader.engine.web.NativeWebForm
 import com.watchreader.engine.web.WebViewHealthManager
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosTactileCard
@@ -448,6 +452,7 @@ fun SourceLoginOverlay(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
     val loginSpec = remember(source.id, source.configJson, source.baseUrl) {
         SourceLoginInspector.extractLoginSpec(source.configJson, source.baseUrl)
@@ -466,6 +471,9 @@ fun SourceLoginOverlay(
         )
     }
     val loginUiValues = remember(source.id) { mutableStateMapOf<String, String>() }
+    var detectedNativeForm by remember(source.id) { mutableStateOf<NativeWebForm?>(null) }
+    val nativeFormValues = remember(source.id) { mutableStateMapOf<String, String>() }
+    var isNativeLoginBusy by remember { mutableStateOf(false) }
     var localHint by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -630,7 +638,9 @@ fun SourceLoginOverlay(
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -668,11 +678,129 @@ fun SourceLoginOverlay(
                     )
                 } else if (!webViewReady) {
                     Text(
-                        text = "当前手表缺少系统 WebView，已自动切换为手动 Cookie/Token 登录模式。",
-                        color = WatchPalette.TextSecondary,
+                        text = "当前手表无系统 WebView（如华为 Watch 4 鸿蒙 4），已启用「免 WebView 表单直登」与「Wi-Fi 助手手机同步 Cookie」双通道。",
+                        color = WatchPalette.AccentBlue,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
                     )
+                }
+
+                if (loginSpec.loginUrl.startsWith("http", ignoreCase = true)) {
+                    CompactActionPill(
+                        text = if (isNativeLoginBusy) "正在探测登录表单..." else "免 WebView 探测网页登录表单",
+                        accent = !webViewReady && detectedNativeForm == null,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (!isNativeLoginBusy) {
+                                scope.launch {
+                                    isNativeLoginBusy = true
+                                    localHint = null
+                                    runCatching {
+                                        NativeWebEngine.openUrl(loginSpec.loginUrl, sourceId = source.id)
+                                    }.onSuccess { doc ->
+                                        val form = doc.forms.firstOrNull { it.isLoginForm } ?: doc.forms.firstOrNull()
+                                        if (form != null) {
+                                            detectedNativeForm = form
+                                            form.fields.forEach { f ->
+                                                if (!nativeFormValues.containsKey(f.name) && f.initialValue.isNotBlank()) {
+                                                    nativeFormValues[f.name] = f.initialValue
+                                                }
+                                            }
+                                            localHint = "已识别免 WebView 登录表单（${form.fields.size}项），填写后直接提交即可"
+                                        } else {
+                                            localHint = "该登录页为纯 JS 渲染或不含标准表单，请用手机浏览器登录后通过「Wi-Fi 无线助手」一键同步 Cookie"
+                                        }
+                                    }.onFailure { err ->
+                                        localHint = "探测失败：${err.message ?: "网络异常"}，可直接手动粘贴或走 Wi-Fi 助手同步 Cookie"
+                                    }
+                                    isNativeLoginBusy = false
+                                }
+                            }
+                        }
+                    )
+                }
+
+                val activeNativeForm = detectedNativeForm
+                if (activeNativeForm != null) {
+                    IosTactileCard(accentGlow = WatchPalette.AccentBlue, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "免 WebView 表单登录 (${activeNativeForm.method})",
+                            color = WatchPalette.AccentBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        activeNativeForm.fields.forEach { field ->
+                            val curVal = nativeFormValues[field.name].orEmpty()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 5.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(WatchPalette.SurfaceDark)
+                                    .border(0.8.dp, WatchPalette.BevelBorderBrush, RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                if (curVal.isEmpty()) {
+                                    Text(
+                                        text = field.label,
+                                        color = WatchPalette.TextSecondary.copy(alpha = 0.6f),
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                                BasicTextField(
+                                    value = curVal,
+                                    onValueChange = { nativeFormValues[field.name] = it },
+                                    singleLine = true,
+                                    visualTransformation = if (field.isPassword) {
+                                        PasswordVisualTransformation()
+                                    } else {
+                                        VisualTransformation.None
+                                    },
+                                    textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 11.sp),
+                                    cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        CompactActionPill(
+                            text = if (isNativeLoginBusy) "提交登录中..." else "免 WebView 提交并抓 Cookie",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (!isNativeLoginBusy) {
+                                    scope.launch {
+                                        isNativeLoginBusy = true
+                                        localHint = null
+                                        runCatching {
+                                            NativeWebEngine.submitLoginForm(
+                                                form = activeNativeForm,
+                                                userFieldValues = nativeFormValues.toMap(),
+                                                refererUrl = loginSpec.loginUrl,
+                                                sourceId = source.id
+                                            )
+                                        }.onSuccess { res ->
+                                            if (res.success && res.cookieHeader.isNotBlank()) {
+                                                SourceCookieStore.saveLoginCredentials(
+                                                    sourceId = source.id,
+                                                    urlOrDomain = res.finalUrl.ifBlank { source.baseUrl },
+                                                    cookieHeader = res.cookieHeader,
+                                                    customHeaders = existingCreds?.customHeaders.orEmpty()
+                                                )
+                                                cookieInput = res.cookieHeader
+                                                onSaved("免 WebView 登录成功，已保存「${source.name}」的 ${res.cookieCount} 项 Cookie")
+                                            } else {
+                                                localHint = res.message
+                                            }
+                                        }.onFailure { err ->
+                                            localHint = "表单提交失败：${err.message ?: "网络异常"}"
+                                        }
+                                        isNativeLoginBusy = false
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
 
                 if (loginSpec.loginUiFields.isNotEmpty()) {

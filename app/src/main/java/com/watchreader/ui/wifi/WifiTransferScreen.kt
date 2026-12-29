@@ -172,6 +172,31 @@ private class AndroidWifiTransferDelegate(
         sourceRepository.deleteSource(sourceId)
     }
 
+    override fun isSourceLoggedInSync(sourceId: Long): Boolean {
+        return com.watchreader.engine.source.SourceCookieStore.hasSavedLogin(sourceId)
+    }
+
+    override fun saveSourceLoginSync(
+        sourceId: Long,
+        urlOrDomain: String,
+        cookieHeader: String,
+        authorization: String
+    ): String = runBlocking(Dispatchers.IO) {
+        val src = sourceRepository.getAllSourcesSnapshot().firstOrNull { it.id == sourceId }
+        val targetDomain = urlOrDomain.ifBlank { src?.baseUrl.orEmpty() }
+        val extraHeaders = LinkedHashMap<String, String>()
+        if (authorization.isNotBlank()) {
+            extraHeaders["Authorization"] = authorization.trim()
+        }
+        com.watchreader.engine.source.SourceCookieStore.saveLoginCredentials(
+            sourceId = sourceId,
+            urlOrDomain = targetDomain,
+            cookieHeader = cookieHeader.trim(),
+            customHeaders = extraHeaders
+        )
+        "已同步「${src?.name ?: "书源#$sourceId"}」的登录 Cookie"
+    }
+
     override fun searchOnlineSync(keyword: String, mode: SearchFilterMode): List<OnlineBookResult> =
         runBlocking(Dispatchers.IO) {
             sourceRepository.ensureDefaultPublicOpdsSeeded()
