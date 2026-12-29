@@ -114,6 +114,7 @@ fun SourceManagerScreen(
         if (activeSourceId > 0L) sources.firstOrNull { it.id == activeSourceId } else null
     }
     val isSingleSourceMode = pinnedSource != null
+    val isCompactRound = shapeSpec.isRound && minOf(shapeSpec.screenWidthDp, shapeSpec.screenHeightDp) <= 200
     val isSearchingLocal = filterQuery.isNotBlank() || activeFilter != LocalSourceFilterCategory.ALL
     val filteredSources = remember(sources, filterQuery, activeFilter) {
         LocalSourceSearchHelper.filterAndRankSources(
@@ -186,14 +187,16 @@ fun SourceManagerScreen(
         ) {
             item(key = "header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "书源管理 (${sources.size})",
+                        text = if (isCompactRound) "书源 (${sources.size})" else "书源管理 (${sources.size})",
                         color = WatchPalette.TextPrimary,
-                        fontSize = 15.sp,
+                        fontSize = if (isCompactRound) 14.sp else 15.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -216,15 +219,15 @@ fun SourceManagerScreen(
                                 color = if (filterQuery.isNotBlank()) WatchPalette.AccentBlue else WatchPalette.GlassBorderSubtle,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                            .padding(horizontal = if (isCompactRound) 8.dp else 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
                             if (filterQuery.isEmpty()) {
                                 Text(
-                                    text = "搜索本地书源（名称/域名/类型）",
+                                    text = if (isCompactRound) "搜书源（名/域名/类型）" else "搜索本地书源（名称/域名/类型）",
                                     color = WatchPalette.TextSecondary,
-                                    fontSize = 11.sp,
+                                    fontSize = if (isCompactRound) 10.5.sp else 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -253,7 +256,11 @@ fun SourceManagerScreen(
                         }
                     }
                     CompactActionPill(
-                        text = "分组筛选：${activeFilter.label}（${filteredSources.size}/${sources.size} · 点此切换）",
+                        text = if (isCompactRound) {
+                            "筛选：${activeFilter.label} (${filteredSources.size}/${sources.size})"
+                        } else {
+                            "分组筛选：${activeFilter.label}（${filteredSources.size}/${sources.size} · 点此切换）"
+                        },
                         accent = activeFilter != LocalSourceFilterCategory.ALL,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -264,48 +271,78 @@ fun SourceManagerScreen(
                     if (isSearchingLocal && filteredSources.isNotEmpty()) {
                         val firstMatch = filteredSources.first()
                         val disabledMatches = filteredSources.filter { !it.enabled }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            CompactActionPill(
-                                text = "锁定首项",
-                                accent = true,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    scope.launch {
-                                        if (!firstMatch.enabled) {
-                                            sourceRepository.setSourceEnabled(firstMatch.id, true)
-                                        }
-                                        readerPreferences.updateActiveSearchSourceId(firstMatch.id)
-                                        feedbackBanner = "已锁定搜索命中源：${firstMatch.name}"
-                                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                    }
+                        val onLockFirst: () -> Unit = {
+                            scope.launch {
+                                if (!firstMatch.enabled) {
+                                    sourceRepository.setSourceEnabled(firstMatch.id, true)
                                 }
-                            )
-                            if (disabledMatches.isNotEmpty()) {
+                                readerPreferences.updateActiveSearchSourceId(firstMatch.id)
+                                feedbackBanner = "已锁定搜索命中源：${firstMatch.name}"
+                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            }
+                        }
+                        val onEnableMatches: () -> Unit = {
+                            scope.launch {
+                                disabledMatches.forEach { src ->
+                                    sourceRepository.setSourceEnabled(src.id, true)
+                                }
+                                feedbackBanner = "已批量启用 ${disabledMatches.size} 个命中书源"
+                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            }
+                        }
+                        val onResetSearch: () -> Unit = {
+                            filterQuery = ""
+                            activeFilter = LocalSourceFilterCategory.ALL
+                        }
+                        if (isCompactRound) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
                                 CompactActionPill(
-                                    text = "启用命中(${disabledMatches.size})",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        scope.launch {
-                                            disabledMatches.forEach { src ->
-                                                sourceRepository.setSourceEnabled(src.id, true)
-                                            }
-                                            feedbackBanner = "已批量启用 ${disabledMatches.size} 个命中书源"
-                                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                                        }
-                                    }
+                                    text = "锁定首项：${firstMatch.name}",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = onLockFirst
                                 )
-                            } else if (filterQuery.isNotEmpty() || activeFilter != LocalSourceFilterCategory.ALL) {
+                                if (disabledMatches.isNotEmpty()) {
+                                    CompactActionPill(
+                                        text = "启用全部命中 (${disabledMatches.size})",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = onEnableMatches
+                                    )
+                                } else {
+                                    CompactActionPill(
+                                        text = "重置搜索",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = onResetSearch
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
                                 CompactActionPill(
-                                    text = "重置搜索",
+                                    text = "锁定首项",
+                                    accent = true,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        filterQuery = ""
-                                        activeFilter = LocalSourceFilterCategory.ALL
-                                    }
+                                    onClick = onLockFirst
                                 )
+                                if (disabledMatches.isNotEmpty()) {
+                                    CompactActionPill(
+                                        text = "启用命中(${disabledMatches.size})",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onEnableMatches
+                                    )
+                                } else if (filterQuery.isNotEmpty() || activeFilter != LocalSourceFilterCategory.ALL) {
+                                    CompactActionPill(
+                                        text = "重置搜索",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onResetSearch
+                                    )
+                                }
                             }
                         }
                     }

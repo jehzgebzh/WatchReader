@@ -212,15 +212,18 @@ fun LocalSourceArchivePickerOverlay(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item(key = "header") {
+                val isCompactRound = shapeSpec.isRound && minOf(shapeSpec.screenWidthDp, shapeSpec.screenHeightDp) <= 200
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "本地压缩包/JSON导入",
+                        text = if (isCompactRound) "导入书源文件" else "本地压缩包/JSON导入",
                         color = WatchPalette.TextPrimary,
-                        fontSize = 14.sp,
+                        fontSize = if (isCompactRound) 13.5.sp else 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -240,6 +243,7 @@ fun LocalSourceArchivePickerOverlay(
             }
 
             item(key = "archive_search_bar") {
+                val isCompactRound = shapeSpec.isRound && minOf(shapeSpec.screenWidthDp, shapeSpec.screenHeightDp) <= 200
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier
@@ -251,15 +255,15 @@ fun LocalSourceArchivePickerOverlay(
                                 color = if (searchQuery.isNotBlank()) WatchPalette.AccentBlue else WatchPalette.GlassBorderSubtle,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                            .padding(horizontal = if (isCompactRound) 8.dp else 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
                             if (searchQuery.isEmpty()) {
                                 Text(
-                                    text = "搜索本地书源文件（文件名/目录/zip）",
+                                    text = if (isCompactRound) "搜书源文件（zip/json）" else "搜索本地书源文件（文件名/目录/zip）",
                                     color = WatchPalette.TextSecondary,
-                                    fontSize = 11.sp,
+                                    fontSize = if (isCompactRound) 10.5.sp else 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

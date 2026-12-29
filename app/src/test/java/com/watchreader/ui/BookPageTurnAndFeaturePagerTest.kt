@@ -381,4 +381,64 @@ class BookPageTurnAndFeaturePagerTest {
             }
         }
     }
+
+    @Test
+    fun roundWatch360_sourceManagerHeaderAndPinnedSearchBarNeverClip() {
+        val px = 360
+        val dp = 180
+        val diameter = dp.toFloat()
+        val detected = WatchDeviceDetector.detectRaw(
+            manufacturer = "HUAWEI",
+            brand = "HUAWEI",
+            model = "WATCH-360",
+            device = "watch_360",
+            systemIsRound = true,
+            widthDp = dp,
+            heightDp = dp,
+            densityDpi = 320,
+            widthPx = px,
+            heightPx = px
+        )
+
+        for (marginMode in RoundMarginMode.entries) {
+            val spec = RoundScreenGeometry.buildSpec(
+                detected = detected,
+                presetId = WatchBrandPreset.AUTO.id,
+                shapeOverrideId = ScreenShapeOverride.AUTO.id,
+                roundMarginModeId = marginMode.id
+            )
+            // 1. Header row (padded by listHorizontalDp + listHeaderInsetDp) sits strictly inside 360px top chord
+            val headerHInset = spec.listHorizontalDp.value + spec.listHeaderInsetDp.value
+            val headerInside = RoundScreenGeometry.isRectInsideCircle(
+                diameterDp = diameter,
+                horizontalInsetDp = headerHInset,
+                topInsetDp = spec.listVerticalEdgeDp.value,
+                bottomInsetDp = spec.listVerticalEdgeDp.value
+            )
+            assertTrue(
+                "SourceManager header (hInset=${headerHInset}dp, top=${spec.listVerticalEdgeDp}) must not clip on 360px (${marginMode.id})",
+                headerInside
+            )
+
+            // 2. Pinned search bar directly below header (top = listVerticalEdgeDp + 26dp header + 8dp spacing)
+            val searchTopOffset = spec.listVerticalEdgeDp.value + 34f
+            val searchInside = RoundScreenGeometry.isRectInsideCircle(
+                diameterDp = diameter,
+                horizontalInsetDp = spec.listHorizontalDp.value,
+                topInsetDp = searchTopOffset,
+                bottomInsetDp = searchTopOffset
+            )
+            assertTrue(
+                "SourceManager pinned search bar (hInset=${spec.listHorizontalDp}, top=${searchTopOffset}dp) must not clip on 360px (${marginMode.id})",
+                searchInside
+            )
+
+            // 3. Usable search box width stays roomy (>= 130dp on 360px) for full-width stacked actions & compact labels
+            val usableSearchWidthDp = diameter - spec.listHorizontalDp.value * 2f
+            assertTrue(
+                "Usable pinned search width ${usableSearchWidthDp}dp too narrow on 360px (${marginMode.id})",
+                usableSearchWidthDp >= 130f
+            )
+        }
+    }
 }
