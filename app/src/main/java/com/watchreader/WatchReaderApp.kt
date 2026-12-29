@@ -12,6 +12,7 @@ import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.layout.PageSplitter
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SourceCookieStore
+import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.update.WatchUpdateManager
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.engine.web.WebViewHealthManager
@@ -60,41 +61,53 @@ class WatchReaderApp : Application() {
             runCatching { BrowserDownloadHistoryStore.init(this@WatchReaderApp) }
             val perf = WatchPerfProfile.current
             if (perf.coldStartDeferMs > 0L) {
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
                 delay(perf.coldStartDeferMs)
             }
-            runCatching {
-                OnlineCacheQueueManager.init(
-                    this@WatchReaderApp,
-                    bookRepository.asOnlineChapterDownloadDelegate()
-                )
+            val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            try {
+                runCatching {
+                    OnlineCacheQueueManager.init(
+                        this@WatchReaderApp,
+                        bookRepository.asOnlineChapterDownloadDelegate()
+                    )
+                }
+                runCatching { WebViewHealthManager.inspect(this@WatchReaderApp) }
+                runCatching { WatchUpdateManager.restorePausedStateIfPresent(this@WatchReaderApp) }
+            } finally {
+                if (prevPriority != null) {
+                    runCatching { Process.setThreadPriority(prevPriority) }
+                }
             }
             runCatching { readerPreferences.ensureDefaultUpdateSourceMigrated() }
-            runCatching { WebViewHealthManager.inspect(this@WatchReaderApp) }
-            runCatching { WatchUpdateManager.restorePausedStateIfPresent(this@WatchReaderApp) }
             runCatching { bookRepository.ensureSampleBookInstalled() }
             runCatching { sourceRepository.ensureDefaultPublicOpdsSeeded() }
         }
     }
 
+    private fun evictMemoryCaches() {
+        PageSplitter.clearCache()
+        if (::bookRepository.isInitialized) {
+            runCatching { bookRepository.clearMemoryChapterCache() }
+        }
+        runCatching { SourceHttpClient.evictIdleConnections() }
+    }
+
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+        val lowSpecTrim = WatchPerfProfile.current.isLowSpecSmoothMode &&
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
+        if (lowSpecTrim ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         ) {
-            PageSplitter.clearCache()
-            if (::bookRepository.isInitialized) {
-                runCatching { bookRepository.clearMemoryChapterCache() }
-            }
+            evictMemoryCaches()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        PageSplitter.clearCache()
-        if (::bookRepository.isInitialized) {
-            runCatching { bookRepository.clearMemoryChapterCache() }
-        }
+        evictMemoryCaches()
     }
 }

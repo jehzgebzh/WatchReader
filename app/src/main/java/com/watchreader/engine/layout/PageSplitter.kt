@@ -55,6 +55,10 @@ object PageSplitter {
         val maxHeightPx: Int
     )
 
+    private val threadLocalTextPaint = object : ThreadLocal<TextPaint>() {
+        override fun initialValue(): TextPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
+    }
+
     private val pageCacheLock = Any()
     private val pageCache = object : LinkedHashMap<PageCacheKey, List<ReaderPage>>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PageCacheKey, List<ReaderPage>>?): Boolean {
@@ -103,8 +107,14 @@ object PageSplitter {
         // Exact number of Compose lines that fit cleanly in maxHeightPx without bottom clipping
         val maxLinesPerPage = ((maxHeightPx - 2f) / safeLineHeightPx).toInt().coerceAtLeast(1)
 
-        val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-            textSize = fontSizePx.coerceAtLeast(8f)
+        val textSizePx = fontSizePx.coerceAtLeast(8f)
+        val paint = (threadLocalTextPaint.get() ?: TextPaint(TextPaint.ANTI_ALIAS_FLAG).also {
+            threadLocalTextPaint.set(it)
+        }).apply {
+            isAntiAlias = true
+            textSize = textSizePx
+            typeface = null
+            letterSpacing = 0f
         }
 
         val pages = mutableListOf<ReaderPage>()

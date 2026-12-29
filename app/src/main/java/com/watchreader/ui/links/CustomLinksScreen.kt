@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,11 +47,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.WatchToastBanner
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.data.prefs.CustomLinkMemo
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.web.WebViewHealthManager
 import com.watchreader.engine.web.WebViewHealthStatus
@@ -93,6 +96,7 @@ fun CustomLinksScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var showAddOverlay by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -385,41 +389,40 @@ fun CustomLinksScreen(
         }
 
         if (!toastMessage.isNullOrBlank()) {
-            Box(
+            WatchToastBanner(
+                text = toastMessage.orEmpty(),
+                isAccent = true,
+                slideFromTop = true,
+                lowSpec = lowSpec,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = shapeSpec.listVerticalEdgeDp, start = 14.dp, end = 14.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(WatchPalette.AccentGreen.copy(alpha = 0.94f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = toastMessage.orEmpty(),
-                    color = WatchPalette.PureBlack,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2
-                )
-            }
+            )
         }
 
         if (showAddOverlay) {
-            AddLinkMemoOverlay(
-                shapeSpec = shapeSpec,
-                onSave = { title, url, note ->
-                    scope.launch {
-                        runCatching {
-                            readerPreferences.addCustomLinkMemo(title, url, note)
-                        }.onSuccess { saved ->
-                            showAddOverlay = false
-                            toastMessage = "已保存：${saved.title}"
-                        }.onFailure { err ->
-                            toastMessage = err.message ?: "保存失败"
+            WatchOverlayEntrance(
+                entranceKey = "add_link_memo_overlay",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                AddLinkMemoOverlay(
+                    shapeSpec = shapeSpec,
+                    onSave = { title, url, note ->
+                        scope.launch {
+                            runCatching {
+                                readerPreferences.addCustomLinkMemo(title, url, note)
+                            }.onSuccess { saved ->
+                                showAddOverlay = false
+                                toastMessage = "已保存：${saved.title}"
+                            }.onFailure { err ->
+                                toastMessage = err.message ?: "保存失败"
+                            }
                         }
-                    }
-                },
-                onCancel = { showAddOverlay = false }
-            )
+                    },
+                    onCancel = { showAddOverlay = false }
+                )
+            }
         }
     }
 }
@@ -444,10 +447,10 @@ private fun WebViewInstallGuideCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .watchTactilePress(onClick = onReopenPrompt)
                 .clip(RoundedCornerShape(12.dp))
                 .background(WatchPalette.SurfaceDark)
                 .border(0.8.dp, WatchPalette.AccentAmber.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                .clickable(onClick = onReopenPrompt)
                 .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(

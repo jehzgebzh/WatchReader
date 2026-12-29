@@ -214,6 +214,46 @@ class BookPageTurnAndFeaturePagerTest {
     }
 
     @Test
+    fun bookPageTurnPhysics_computeUnderPageScaleMatchesEvaluateFrameAcrossAllDirectionsAndTiers() {
+        val width = 466f
+        val progressSamples = listOf(-0.25f, 0f, 0.25f, 0.5f, 0.75f, 1f, 1.35f)
+        val directions = listOf(
+            BookPageTurnDirection.NEXT,
+            BookPageTurnDirection.PREV,
+            BookPageTurnDirection.NONE
+        )
+
+        for (lowSpec in listOf(false, true)) {
+            for (dir in directions) {
+                for (rawProgress in progressSamples) {
+                    val expected = BookPageTurnPhysics.evaluateFrame(
+                        progress = rawProgress,
+                        widthPx = width,
+                        direction = dir,
+                        lowSpec = lowSpec
+                    ).underPageScale
+                    val actual = BookPageTurnPhysics.computeUnderPageScale(
+                        progress = rawProgress,
+                        direction = dir,
+                        lowSpec = lowSpec
+                    )
+                    assertEquals(
+                        "computeUnderPageScale parity mismatch (dir=$dir, p=$rawProgress, lowSpec=$lowSpec)",
+                        expected,
+                        actual,
+                        0.0001f
+                    )
+                    if (lowSpec || dir == BookPageTurnDirection.NONE) {
+                        assertEquals(1f, actual, 0.0001f)
+                    } else {
+                        assertTrue("Scale must stay in [0.982f, 1f] (was $actual)", actual in 0.982f..1f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun bookPageTurnPhysics_zeroAllocPrimitivesMatchEvaluateFrameAndStaySubMillisecond() {
         val width = 466f
         val steps = 10_000
@@ -228,7 +268,8 @@ class BookPageTurnAndFeaturePagerTest {
             val shadow = BookPageTurnPhysics.computeCastShadowWidthPx(p, width, dir)
             val spine = BookPageTurnPhysics.computeSpineHighlightAlpha(p)
             val dim = BookPageTurnPhysics.computeUnderPageDimAlpha(p, dir)
-            checksum += tx + foldX + lip + shadow + spine + dim
+            val scale = BookPageTurnPhysics.computeUnderPageScale(p, dir, lowSpec = false)
+            checksum += tx + foldX + lip + shadow + spine + dim + scale
             if (i % 1000 == 0) {
                 val frame = BookPageTurnPhysics.evaluateFrame(p, width, dir, lowSpec = false)
                 assertEquals(frame.topPageTranslationX, tx, 0.01f)
@@ -237,6 +278,7 @@ class BookPageTurnAndFeaturePagerTest {
                 assertEquals(frame.castShadowWidthPx, shadow, 0.01f)
                 assertEquals(frame.spineHighlightAlpha, spine, 0.001f)
                 assertEquals(frame.underPageDimAlpha, dim, 0.001f)
+                assertEquals(frame.underPageScale, scale, 0.0001f)
             }
         }
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0

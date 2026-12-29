@@ -16,7 +16,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,9 +55,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.repo.ArchiveImportReport
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceLoginInspector
 import com.watchreader.engine.web.WebViewHealthManager
@@ -94,6 +95,7 @@ fun LocalSourceArchivePickerOverlay(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var scannedFiles by remember { mutableStateOf<List<LocalSourceFileItem>>(emptyList()) }
     var isScanning by remember { mutableStateOf(true) }
@@ -158,7 +160,10 @@ fun LocalSourceArchivePickerOverlay(
         isScanning = false
     }
 
-    Box(
+    WatchOverlayEntrance(
+        entranceKey = "local_source_archive_picker",
+        applyScale = true,
+        lowSpec = lowSpec,
         modifier = Modifier
             .fillMaxSize()
             .background(WatchPalette.PureBlack.copy(alpha = 0.98f))
@@ -327,6 +332,7 @@ fun SourceLoginOverlay(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
     val loginSpec = remember(source.id, source.configJson, source.baseUrl) {
         SourceLoginInspector.extractLoginSpec(source.configJson, source.baseUrl)
     }
@@ -363,17 +369,23 @@ fun SourceLoginOverlay(
             .background(WatchPalette.PureBlack)
     ) {
         if (useWebMode) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        start = if (shapeSpec.isRound) 10.dp else 4.dp,
-                        end = if (shapeSpec.isRound) 10.dp else 4.dp,
-                        top = if (shapeSpec.isRound) 22.dp else 6.dp,
-                        bottom = if (shapeSpec.isRound) 18.dp else 6.dp
-                    ),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+            WatchOverlayEntrance(
+                entranceKey = "source_login_web_${source.id}",
+                applyScale = false,
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = if (shapeSpec.isRound) 10.dp else 4.dp,
+                            end = if (shapeSpec.isRound) 10.dp else 4.dp,
+                            top = if (shapeSpec.isRound) 22.dp else 6.dp,
+                            bottom = if (shapeSpec.isRound) 18.dp else 6.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -480,20 +492,27 @@ fun SourceLoginOverlay(
                         }
                     }
                 )
+                }
             }
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        start = shapeSpec.listHorizontalDp,
-                        end = shapeSpec.listHorizontalDp,
-                        top = shapeSpec.listVerticalEdgeDp,
-                        bottom = shapeSpec.listVerticalEdgeDp + 16.dp
-                    )
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+            WatchOverlayEntrance(
+                entranceKey = "source_login_manual_${source.id}",
+                applyScale = true,
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = shapeSpec.listHorizontalDp,
+                            end = shapeSpec.listHorizontalDp,
+                            top = shapeSpec.listVerticalEdgeDp,
+                            bottom = shapeSpec.listVerticalEdgeDp + 16.dp
+                        )
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -673,6 +692,7 @@ fun SourceLoginOverlay(
                             onCleared("已清除「${source.name}」的登录凭证")
                         }
                     )
+                }
                 }
             }
         }

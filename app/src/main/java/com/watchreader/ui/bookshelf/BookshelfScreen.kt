@@ -1,15 +1,11 @@
 package com.watchreader.ui.bookshelf
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +60,9 @@ import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosTactileCard
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
+import com.watchreader.ui.components.watchTactileScale
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.launch
@@ -355,106 +353,108 @@ fun BookshelfScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                IosTactileCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        text = targetBook.title,
-                        color = WatchPalette.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "${targetBook.author} · ${if (targetBook.isOnlineBook) "在线书籍" else targetBook.format}",
-                        color = WatchPalette.TextSecondary,
-                        fontSize = 10.sp
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    CompactActionPill(
-                        text = "自由选择想看章节（${targetBook.totalChapters.coerceAtLeast(1)}章）›",
-                        accent = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val id = targetBook.id
-                            pendingManageBook = null
-                            onOpenBookToc(id)
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    if (targetBook.isOnlineBook) {
+                WatchOverlayEntrance(entranceKey = targetBook.id) {
+                    IosTactileCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = targetBook.title,
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "${targetBook.author} · ${if (targetBook.isOnlineBook) "在线书籍" else targetBook.format}",
+                            color = WatchPalette.TextSecondary,
+                            fontSize = 10.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         CompactActionPill(
-                            text = "整本加入后台缓存队列（断点续传）",
+                            text = "自由选择想看章节（${targetBook.totalChapters.coerceAtLeast(1)}章）›",
+                            accent = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                scope.launch {
-                                    OnlineCacheQueueManager.enqueueFullBook(targetBook.id)
-                                        .onSuccess {
-                                            statusBanner = "《${targetBook.title}》整本已加入后台缓存队列"
-                                        }
-                                        .onFailure { e ->
-                                            statusBanner = "加入队列失败：${e.message}"
-                                        }
-                                    pendingManageBook = null
-                                }
+                                val id = targetBook.id
+                                pendingManageBook = null
+                                onOpenBookToc(id)
                             }
                         )
                         Spacer(modifier = Modifier.height(5.dp))
-                    }
-                    CompactActionPill(
-                        text = if (targetBook.isOnlineBook) "再次分章 / 刷新目录（保留进度）" else "智能再次分章节（保留原书与进度）",
-                        accent = !targetBook.isOnlineBook,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                runCatching { bookRepository.reSplitBookChapters(targetBook.id) }
-                                    .onSuccess { res ->
-                                        statusBanner = "《${targetBook.title}》再次分章完成：共 ${res.totalChapters} 章（已定位第 ${res.preservedChapterIndex + 1} 章）"
-                                    }
-                                    .onFailure { e -> statusBanner = "再次分章失败：${e.message}" }
-                                pendingManageBook = null
-                            }
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        CompactActionPill(
-                            text = "仅移出书架（保留文件）",
-                            danger = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                scope.launch {
-                                    bookRepository.deleteBook(targetBook, deleteSourceFile = false)
-                                    statusBanner = "已移出《${targetBook.title}》"
-                                    pendingManageBook = null
-                                }
-                            }
-                        )
-                        if (!targetBook.isOnlineBook) {
+                        if (targetBook.isOnlineBook) {
                             CompactActionPill(
-                                text = "删除书籍及本地源文件",
-                                danger = true,
+                                text = "整本加入后台缓存队列（断点续传）",
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     scope.launch {
-                                        bookRepository.deleteBook(targetBook, deleteSourceFile = true)
-                                        statusBanner = "已删除《${targetBook.title}》及源文件"
+                                        OnlineCacheQueueManager.enqueueFullBook(targetBook.id)
+                                            .onSuccess {
+                                                statusBanner = "《${targetBook.title}》整本已加入后台缓存队列"
+                                            }
+                                            .onFailure { e ->
+                                                statusBanner = "加入队列失败：${e.message}"
+                                            }
                                         pendingManageBook = null
                                     }
                                 }
                             )
+                            Spacer(modifier = Modifier.height(5.dp))
                         }
+                        CompactActionPill(
+                            text = if (targetBook.isOnlineBook) "再次分章 / 刷新目录（保留进度）" else "智能再次分章节（保留原书与进度）",
+                            accent = !targetBook.isOnlineBook,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                scope.launch {
+                                    runCatching { bookRepository.reSplitBookChapters(targetBook.id) }
+                                        .onSuccess { res ->
+                                            statusBanner = "《${targetBook.title}》再次分章完成：共 ${res.totalChapters} 章（已定位第 ${res.preservedChapterIndex + 1} 章）"
+                                        }
+                                        .onFailure { e -> statusBanner = "再次分章失败：${e.message}" }
+                                    pendingManageBook = null
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            CompactActionPill(
+                                text = "仅移出书架（保留文件）",
+                                danger = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    scope.launch {
+                                        bookRepository.deleteBook(targetBook, deleteSourceFile = false)
+                                        statusBanner = "已移出《${targetBook.title}》"
+                                        pendingManageBook = null
+                                    }
+                                }
+                            )
+                            if (!targetBook.isOnlineBook) {
+                                CompactActionPill(
+                                    text = "删除书籍及本地源文件",
+                                    danger = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        scope.launch {
+                                            bookRepository.deleteBook(targetBook, deleteSourceFile = true)
+                                            statusBanner = "已删除《${targetBook.title}》及源文件"
+                                            pendingManageBook = null
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        CompactActionPill(
+                            text = "取消",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { pendingManageBook = null }
+                        )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    CompactActionPill(
-                        text = "取消",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { pendingManageBook = null }
-                    )
                 }
             }
         }
@@ -472,13 +472,17 @@ private fun BookItemCard(
     onLongClick: () -> Unit,
     onManageClick: () -> Unit
 ) {
+    val cardInteractionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .watchTactileScale(interactionSource = cardInteractionSource, enabled = true)
             .clip(BookCardShape)
             .background(WatchPalette.CardSurfaceFlat)
             .border(0.8.dp, WatchPalette.BevelBorderFlat, BookCardShape)
             .combinedClickable(
+                interactionSource = cardInteractionSource,
+                indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -584,14 +588,12 @@ fun CompactActionPill(
         accent -> WatchPalette.AccentPillFlat
         else -> WatchPalette.NeutralPillFlat
     }
-    val pillModifier = modifier
-        .clip(SharedPillShape)
-        .background(flatColor)
-        .border(0.8.dp, WatchPalette.BevelBorderFlat, SharedPillShape)
-
     Box(
-        modifier = pillModifier
-            .clickable(onClick = onClick)
+        modifier = modifier
+            .watchTactilePress(onClick = onClick)
+            .clip(SharedPillShape)
+            .background(flatColor)
+            .border(0.8.dp, WatchPalette.BevelBorderFlat, SharedPillShape)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {

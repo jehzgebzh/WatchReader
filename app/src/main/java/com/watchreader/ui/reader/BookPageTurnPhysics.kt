@@ -238,6 +238,20 @@ object BookPageTurnPhysics {
         }
     }
 
+    fun computeUnderPageScale(
+        progress: Float,
+        direction: BookPageTurnDirection,
+        lowSpec: Boolean
+    ): Float {
+        if (lowSpec || direction == BookPageTurnDirection.NONE) return 1f
+        val p = progress.coerceIn(0f, 1f)
+        return when (direction) {
+            BookPageTurnDirection.NEXT -> 0.982f + 0.018f * p
+            BookPageTurnDirection.PREV -> 1f - 0.018f * p
+            BookPageTurnDirection.NONE -> 1f
+        }
+    }
+
     /**
      * Scales the remaining animation duration proportionally to remaining distance so fast drags
      * finish crisply without feeling sluggish.

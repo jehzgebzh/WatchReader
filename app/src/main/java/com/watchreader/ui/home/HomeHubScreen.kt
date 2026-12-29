@@ -1,8 +1,10 @@
 package com.watchreader.ui.home
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -29,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +43,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -86,12 +90,18 @@ import com.watchreader.engine.web.WebViewInstallStage
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.ui.theme.ScreenShapeSpec
+import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import com.watchreader.ui.update.ExpandableChangelogBox
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -121,6 +131,7 @@ enum class HomeHorizontalPage(
 }
 
 private val HOME_PAGES: List<HomeHorizontalPage> = HomeHorizontalPage.entries
+private var startupUpdateCheckCompletedInSession = false
 private val HeroCardShape = RoundedCornerShape(15.dp)
 private val CompactRowShape = RoundedCornerShape(12.dp)
 private val MiniBadgeShape = RoundedCornerShape(7.dp)
@@ -183,13 +194,20 @@ fun HomeHubScreen(
     val latestOnPageChanged by rememberUpdatedState(onActivePageChanged)
     val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
-    // Silent autonomous background update check ONLY after DataStore has emitted persisted settings
-    var startupUpdateChecked by remember { mutableStateOf(false) }
-    LaunchedEffect(persistedSettings) {
-        val loaded = persistedSettings ?: return@LaunchedEffect
-        if (!startupUpdateChecked && loaded.autoCheckUpdates && loaded.updateManifestUrl.isNotBlank()) {
-            startupUpdateChecked = true
-            WatchUpdateManager.checkForUpdate(context, loaded.updateManifestUrl, silent = true)
+    // Deferred silent autonomous background update check: runs at most once per app session
+    // after DataStore emits persisted settings and WatchReaderApp's startup migration settles.
+    val latestPersistedSettings by rememberUpdatedState(persistedSettings)
+    LaunchedEffect(Unit) {
+        if (startupUpdateCheckCompletedInSession) return@LaunchedEffect
+        val loaded = snapshotFlow { persistedSettings }.filterNotNull().first()
+        delay(if (lowSpec) 1800L else 600L)
+        val currentLoaded = latestPersistedSettings ?: loaded
+        if (!startupUpdateCheckCompletedInSession &&
+            currentLoaded.autoCheckUpdates &&
+            currentLoaded.updateManifestUrl.isNotBlank()
+        ) {
+            startupUpdateCheckCompletedInSession = true
+            WatchUpdateManager.checkForUpdate(context, currentLoaded.updateManifestUrl, silent = true)
         }
     }
 
@@ -270,15 +288,10 @@ fun HomeHubScreen(
                     if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
                     scrollAnimJob?.cancel()
                     scrollAnimJob = launch {
-                        val animSpec = if (lowSpec) {
-                            tween<Float>(durationMillis = 165, easing = FastOutSlowInEasing)
-                        } else {
-                            spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        }
-                        pagerState.animateScrollToPage(page = nextPage, animationSpec = animSpec)
+                        pagerState.animateScrollToPage(
+                            page = nextPage,
+                            animationSpec = WatchMotion.pagerCrownSpec(lowSpec)
+                        )
                     }
                 }
             }
@@ -292,14 +305,7 @@ fun HomeHubScreen(
     val pagerFlingBehavior = PagerDefaults.flingBehavior(
         state = pagerState,
         snapPositionalThreshold = 0.25f,
-        snapAnimationSpec = if (lowSpec) {
-            tween(durationMillis = 155, easing = FastOutSlowInEasing)
-        } else {
-            spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
-        }
+        snapAnimationSpec = WatchMotion.pagerSnapSpec(lowSpec)
     )
 
     Box(
@@ -405,7 +411,12 @@ fun HomeHubScreen(
                     onJumpToPage = { idx ->
                         crownTargetPage = idx
                         latestOnPageChanged(idx)
-                        scope.launch { pagerState.animateScrollToPage(idx) }
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                page = idx,
+                                animationSpec = WatchMotion.pagerCrownSpec(lowSpec)
+                            )
+                        }
                     },
                     onOpenBookshelf = onOpenBookshelf,
                     onOpenBook = onOpenBook,
@@ -455,50 +466,57 @@ fun HomeHubScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(HeroCardShape)
-                        .background(WatchPalette.CardSurfaceFlat)
-                        .border(0.9.dp, WatchPalette.AccentGreen.copy(alpha = 0.65f), HeroCardShape)
-                        .padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                WatchOverlayEntrance(
+                    entranceKey = showFirstLaunchCard,
+                    applyScale = true,
+                    slideFromTop = false,
+                    lowSpec = lowSpec
                 ) {
-                    Text(
-                        text = "已完成设备自动适配",
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Text(
-                        text = "设备：${detected.displayLabel}\n形状：${if (shapeSpec.isRound) "圆屏" else "方屏"} · ${shapeSpec.activePreset.displayName}",
-                        color = WatchPalette.TextPrimary,
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.5.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(9.dp))
-                    CompactActionPill(
-                        text = "确认使用当前适配",
-                        accent = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            showFirstLaunchCard = false
-                            scope.launch { readerPreferences.markFirstLaunchConfirmed() }
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    CompactActionPill(
-                        text = "切换品牌/方圆预设",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            showFirstLaunchCard = false
-                            scope.launch { readerPreferences.markFirstLaunchConfirmed() }
-                            onOpenDeviceAdapt()
-                        }
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(HeroCardShape)
+                            .background(WatchPalette.CardSurfaceFlat)
+                            .border(0.9.dp, WatchPalette.AccentGreen.copy(alpha = 0.65f), HeroCardShape)
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "已完成设备自动适配",
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Text(
+                            text = "设备：${detected.displayLabel}\n形状：${if (shapeSpec.isRound) "圆屏" else "方屏"} · ${shapeSpec.activePreset.displayName}",
+                            color = WatchPalette.TextPrimary,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.5.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(9.dp))
+                        CompactActionPill(
+                            text = "确认使用当前适配",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showFirstLaunchCard = false
+                                scope.launch { readerPreferences.markFirstLaunchConfirmed() }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        CompactActionPill(
+                            text = "切换品牌/方圆预设",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showFirstLaunchCard = false
+                                scope.launch { readerPreferences.markFirstLaunchConfirmed() }
+                                onOpenDeviceAdapt()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -876,10 +894,10 @@ private fun StandaloneReadingHomePage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .watchTactilePress { onOpenBook(recentBook.id) }
                     .clip(HeroCardShape)
                     .background(WatchPalette.CardSurfaceFlat)
                     .border(0.9.dp, WatchPalette.AccentBlue.copy(alpha = 0.58f), HeroCardShape)
-                    .clickable { onOpenBook(recentBook.id) }
                     .padding(horizontal = 11.dp, vertical = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -948,10 +966,10 @@ private fun StandaloneReadingHomePage(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .watchTactilePress(onClick = onOpenBookshelf)
                     .clip(CompactRowShape)
                     .background(WatchPalette.CardSurfaceFlat)
                     .border(0.8.dp, WatchPalette.BevelBorderFlat, CompactRowShape)
-                    .clickable(onClick = onOpenBookshelf)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1070,10 +1088,10 @@ private fun CompactHomeFeatureRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .watchTactilePress(onClick = onClick)
             .clip(CompactRowShape)
             .background(WatchPalette.CardSurfaceFlat)
             .border(0.75.dp, WatchPalette.BevelBorderFlat, CompactRowShape)
-            .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 7.dp else 9.dp, vertical = if (compact) 5.5.dp else 6.5.dp)
     ) {
         Row(
@@ -1128,14 +1146,47 @@ private fun HomeAlertPill(
     color: Color,
     onClick: () -> Unit
 ) {
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
+    val pulseAlphaState: State<Float>? = if (WatchMotion.allowAmbientPulse(lowSpec)) {
+        val transition = rememberInfiniteTransition(label = "home_alert_pulse")
+        transition.animateFloat(
+            initialValue = WatchMotion.AMBIENT_PULSE_MIN_ALPHA,
+            targetValue = WatchMotion.AMBIENT_PULSE_MAX_ALPHA,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = WatchMotion.AMBIENT_PULSE_DURATION_MS,
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "home_alert_alpha"
+        )
+    } else {
+        null
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .watchTactilePress(lowSpec = lowSpec, onClick = onClick)
             .clip(StatusChipShape)
             .background(color.copy(alpha = 0.16f))
-            .border(0.8.dp, color.copy(alpha = 0.55f), StatusChipShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+            .drawBehind {
+                val pulseAlpha = pulseAlphaState?.value ?: 0.55f
+                val cornerPx = 9.dp.toPx()
+                drawRoundRect(
+                    color = color.copy(alpha = pulseAlpha * 0.68f),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(width = 0.8.dp.toPx())
+                )
+                val dotRadius = 2.1.dp.toPx()
+                drawCircle(
+                    color = color.copy(alpha = pulseAlpha),
+                    radius = dotRadius,
+                    center = Offset(7.5.dp.toPx() + dotRadius, size.height / 2f)
+                )
+            }
+            .padding(start = 15.dp, end = 8.dp, top = 3.5.dp, bottom = 3.5.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1194,15 +1245,17 @@ private fun HorizontalPageDotIndicator(
                 val rad = deg * (PI / 180.0)
                 val px = cx + (r * cos(rad)).toFloat()
                 val py = cy + (r * sin(rad)).toFloat()
+                val proximity = (1f - abs(exactPage - i)).coerceIn(0f, 1f)
                 drawCircle(
                     color = inactiveColor,
-                    radius = dotRadius,
+                    radius = dotRadius * (1f + 0.45f * proximity),
                     center = Offset(px, py)
                 )
             }
 
             val activeCenterDeg = leftStartDeg - exactPage * stepDeg
-            val activeSweepDeg = 7.2f
+            val swipeStretch = (abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f)
+            val activeSweepDeg = 7.2f + (13.5f - 7.2f) * swipeStretch
             drawArc(
                 color = activeColor,
                 startAngle = activeCenterDeg - activeSweepDeg / 2f,

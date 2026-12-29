@@ -1,5 +1,7 @@
 package com.watchreader.ui.sources
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,10 +15,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -33,10 +38,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +58,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.db.BookSourceSummary
 import com.watchreader.data.prefs.ReaderPreferences
@@ -56,10 +67,12 @@ import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.engine.source.SourceType
 import com.watchreader.server.LanAddressResolver
 import com.watchreader.ui.bookshelf.CompactActionPill
+import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.launch
@@ -91,6 +104,7 @@ fun SourceManagerScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
     var showAddLegadoWebDialog by remember { mutableStateOf(false) }
     var showAddWebsiteDialog by remember { mutableStateOf(false) }
@@ -232,14 +246,24 @@ fun SourceManagerScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        val pillColorState = animateColorAsState(
+                            targetValue = if (isSingleSourceMode) WatchPalette.AccentBlue else WatchPalette.AccentGreen,
+                            animationSpec = WatchMotion.switchTrackColorSpec(lowSpec),
+                            label = "source_mode_pill_color"
+                        )
+                        val modeFractionState = animateFloatAsState(
+                            targetValue = if (isSingleSourceMode) 1f else 0f,
+                            animationSpec = WatchMotion.switchThumbSpec(lowSpec),
+                            label = "source_mode_thumb"
+                        )
+                        val density = LocalDensity.current
+                        val dotTravelPx = remember(density) { with(density) { 44.dp.toPx() } }
+                        val textShiftPx = remember(density) { with(density) { 12.dp.toPx() } }
+
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isSingleSourceMode) WatchPalette.AccentBlue
-                                    else WatchPalette.AccentGreen
-                                )
-                                .clickable {
+                                .width(66.dp)
+                                .watchTactilePress(lowSpec = lowSpec) {
                                     scope.launch {
                                         if (isSingleSourceMode) {
                                             readerPreferences.updateActiveSearchSourceId(0L)
@@ -257,13 +281,33 @@ fun SourceManagerScreen(
                                         if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
                                     }
                                 }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .drawBehind {
+                                    drawRoundRect(
+                                        color = pillColorState.value,
+                                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                                    )
+                                }
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.CenterStart
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        translationX = dotTravelPx * modeFractionState.value
+                                    }
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(WatchPalette.PureBlack)
+                            )
                             Text(
-                                text = if (isSingleSourceMode) "单源 ●" else "○ 聚合",
+                                text = if (isSingleSourceMode) "单源" else "聚合",
                                 color = WatchPalette.PureBlack,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.graphicsLayer {
+                                    translationX = textShiftPx * (1f - modeFractionState.value)
+                                }
                             )
                         }
                     }
@@ -415,7 +459,7 @@ fun SourceManagerScreen(
                                 color = WatchPalette.AccentBlue,
                                 fontSize = 10.sp,
                                 modifier = Modifier
-                                    .clickable { filterQuery = "" }
+                                    .watchTactilePress(lowSpec = lowSpec) { filterQuery = "" }
                                     .padding(start = 6.dp)
                             )
                         }
@@ -434,12 +478,19 @@ fun SourceManagerScreen(
 
             if (feedbackBanner != null) {
                 item(key = "feedback") {
-                    Text(
-                        text = feedbackBanner.orEmpty(),
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
-                    )
+                    WatchOverlayEntrance(
+                        entranceKey = feedbackBanner,
+                        applyScale = false,
+                        slideFromTop = false,
+                        lowSpec = lowSpec
+                    ) {
+                        Text(
+                            text = feedbackBanner.orEmpty(),
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
                 }
             }
 
@@ -447,9 +498,9 @@ fun SourceManagerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress(lowSpec = lowSpec) { showLocalArchivePicker = true }
                         .clip(RoundedCornerShape(12.dp))
                         .background(WatchPalette.AccentAmber.copy(alpha = 0.2f))
-                        .clickable { showLocalArchivePicker = true }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
@@ -472,9 +523,9 @@ fun SourceManagerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress(lowSpec = lowSpec) { showAddWebsiteDialog = true }
                         .clip(RoundedCornerShape(12.dp))
                         .background(WatchPalette.AccentPurple.copy(alpha = 0.2f))
-                        .clickable { showAddWebsiteDialog = true }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
@@ -497,9 +548,9 @@ fun SourceManagerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress(lowSpec = lowSpec) { showAddLegadoWebDialog = true }
                         .clip(RoundedCornerShape(12.dp))
                         .background(WatchPalette.AccentGreen.copy(alpha = 0.16f))
-                        .clickable { showAddLegadoWebDialog = true }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
@@ -522,9 +573,9 @@ fun SourceManagerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress(lowSpec = lowSpec, onClick = onOpenWifiAssistant)
                         .clip(RoundedCornerShape(12.dp))
                         .background(WatchPalette.AccentBlue.copy(alpha = 0.2f))
-                        .clickable(onClick = onOpenWifiAssistant)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -650,49 +701,59 @@ fun SourceManagerScreen(
         }
 
         if (showAddWebsiteDialog) {
-            AddCustomWebsiteOverlay(
-                shapeSpec = shapeSpec,
-                onAdd = { name, siteUrl, searchTemplate ->
-                    scope.launch {
-                        runCatching {
-                            sourceRepository.importWebsiteOrSourceAuto(
-                                rawUrl = siteUrl,
-                                customName = name,
-                                searchTemplate = searchTemplate
-                            )
-                        }.onSuccess { msg ->
-                            showAddWebsiteDialog = false
-                            feedbackBanner = msg
-                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                        }.onFailure { err ->
-                            feedbackBanner = err.message ?: "导入网站源失败"
+            WatchOverlayEntrance(
+                entranceKey = "add_website_overlay",
+                lowSpec = lowSpec
+            ) {
+                AddCustomWebsiteOverlay(
+                    shapeSpec = shapeSpec,
+                    onAdd = { name, siteUrl, searchTemplate ->
+                        scope.launch {
+                            runCatching {
+                                sourceRepository.importWebsiteOrSourceAuto(
+                                    rawUrl = siteUrl,
+                                    customName = name,
+                                    searchTemplate = searchTemplate
+                                )
+                            }.onSuccess { msg ->
+                                showAddWebsiteDialog = false
+                                feedbackBanner = msg
+                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            }.onFailure { err ->
+                                feedbackBanner = err.message ?: "导入网站源失败"
+                            }
                         }
-                    }
-                },
-                onDismiss = { showAddWebsiteDialog = false }
-            )
+                    },
+                    onDismiss = { showAddWebsiteDialog = false }
+                )
+            }
         }
 
         if (showAddLegadoWebDialog) {
-            AddLegadoWebOverlay(
-                shapeSpec = shapeSpec,
-                onAdd = { name, url, token ->
-                    scope.launch {
-                        runCatching {
-                            val newId = sourceRepository.addLegadoWebSource(name, url, token)
-                            readerPreferences.updateActiveSearchSourceId(newId)
-                        }.onSuccess {
-                            showAddLegadoWebDialog = false
-                            feedbackBanner = "已添加并设为默认：${name.ifBlank { "手机 Legado 书架" }}（去搜书输入 * 可看全书架）"
-                            if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
-                        }.onFailure { err ->
-                            feedbackBanner = err.message ?: "添加失败"
-                            showAddLegadoWebDialog = false
+            WatchOverlayEntrance(
+                entranceKey = "add_legado_web_overlay",
+                lowSpec = lowSpec
+            ) {
+                AddLegadoWebOverlay(
+                    shapeSpec = shapeSpec,
+                    onAdd = { name, url, token ->
+                        scope.launch {
+                            runCatching {
+                                val newId = sourceRepository.addLegadoWebSource(name, url, token)
+                                readerPreferences.updateActiveSearchSourceId(newId)
+                            }.onSuccess {
+                                showAddLegadoWebDialog = false
+                                feedbackBanner = "已添加并设为默认：${name.ifBlank { "手机 Legado 书架" }}（去搜书输入 * 可看全书架）"
+                                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                            }.onFailure { err ->
+                                feedbackBanner = err.message ?: "添加失败"
+                                showAddLegadoWebDialog = false
+                            }
                         }
-                    }
-                },
-                onDismiss = { showAddLegadoWebDialog = false }
-            )
+                    },
+                    onDismiss = { showAddLegadoWebDialog = false }
+                )
+            }
         }
     }
 }

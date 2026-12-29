@@ -383,6 +383,15 @@ fun BookPageTurnViewport(
                 textStyle = readerTextStyle,
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        val s = BookPageTurnPhysics.computeUnderPageScale(
+                            progress = controller.currentProgress(),
+                            direction = direction,
+                            lowSpec = lowSpec
+                        )
+                        scaleX = s
+                        scaleY = s
+                    }
                     .drawWithCache {
                         val baseShadowW = (size.width * 0.22f).coerceAtLeast(1f)
                         val cachedShadowBrush = Brush.horizontalGradient(

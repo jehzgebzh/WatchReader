@@ -1,6 +1,16 @@
 package com.watchreader.ui.navigation
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -12,13 +22,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,6 +44,8 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
+import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.ui.bookshelf.BookshelfScreen
 import com.watchreader.ui.browser.BrowserSettingsScreen
@@ -47,10 +61,14 @@ import com.watchreader.ui.reader.ReaderScreen
 import com.watchreader.ui.search.OnlineSearchScreen
 import com.watchreader.ui.sources.SourceManagerScreen
 import com.watchreader.ui.storage.StorageManagerScreen
+import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.update.AppUpdateScreen
 import com.watchreader.ui.webview.WebViewDownloadScreen
 import com.watchreader.ui.wifi.WifiTransferScreen
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Immutable
 private sealed interface WatchRoute {
@@ -111,34 +129,75 @@ fun WatchReaderNavHost(
     val backStack = remember {
         mutableStateListOf(WatchBackStackEntry(id = 1L, route = WatchRoute.Home))
     }
+    val pendingDisposeEntries = remember { mutableStateListOf<WatchBackStackEntry>() }
+    var snapExitEntryId by remember { mutableLongStateOf(-1L) }
     val currentEntry = backStack.lastOrNull() ?: WatchBackStackEntry(id = 0L, route = WatchRoute.Home)
     val currentRoute = (currentEntry.route as? WatchRoute) ?: WatchRoute.Home
     val canGoBack = backStack.size > 1
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
+    val scope = rememberCoroutineScope()
+    val transition = updateTransition(targetState = currentEntry, label = "watch_nav_transition")
 
-    DisposableEffect(Unit) {
-        onDispose {
-            backStack.forEach { it.dispose() }
+    // Defer ViewModelStore disposal until AnimatedContent finishes transitioning so exiting
+    // screens never lose ViewModel state mid-slide.
+    LaunchedEffect(transition.currentState, transition.targetState, transition.isRunning) {
+        if (!transition.isRunning && transition.currentState == transition.targetState) {
+            snapExitEntryId = -1L
+            if (pendingDisposeEntries.isNotEmpty()) {
+                val toDispose = pendingDisposeEntries.toList()
+                pendingDisposeEntries.clear()
+                toDispose.forEach { it.dispose() }
+            }
         }
     }
 
+    // Reconcile hardware key consumer flag authoritatively across route transitions (e.g. Reader <-> Calibration
+    // or Reader -> WebBrowser) so an exiting route's onDispose never clobbers the entering route.
+    val shouldConsumeHardwareKeys =
+        currentRoute is WatchRoute.Reader || currentRoute is WatchRoute.Calibration
+    DisposableEffect(shouldConsumeHardwareKeys, currentEntry.id, transition.currentState, transition.isRunning) {
+        CrownEventBus.hardwareKeyConsumerActive = shouldConsumeHardwareKeys
+        onDispose { }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            CrownEventBus.hardwareKeyConsumerActive = false
+            backStack.forEach { it.dispose() }
+            pendingDisposeEntries.forEach { it.dispose() }
+        }
+    }
+
+    // Read exclusively inside graphicsLayer draw phase so back-swipe dragging causes ZERO recompositions!
+    val swipeOffsetAnim = remember(currentEntry.id) { Animatable(0f) }
+    val swipeDragOffsetState = remember(currentEntry.id) { mutableFloatStateOf(0f) }
+    val isDraggingSwipeState = remember(currentEntry.id) { mutableStateOf(false) }
+    var swipeAnimJob by remember(currentEntry.id) { mutableStateOf<Job?>(null) }
+
     fun navigate(route: WatchRoute) {
         if (backStack.lastOrNull()?.route != route) {
+            swipeAnimJob?.cancel()
             backStack.add(WatchBackStackEntry(id = nextEntryId++, route = route))
         }
     }
 
     fun navigateReplacingToHome(route: WatchRoute) {
+        swipeAnimJob?.cancel()
         while (backStack.size > 1) {
             val popped = backStack.removeAt(backStack.lastIndex)
-            popped.dispose()
+            pendingDisposeEntries.add(popped)
         }
         backStack.add(WatchBackStackEntry(id = nextEntryId++, route = route))
     }
 
-    fun popBackStack() {
+    fun popBackStack(fromEdgeSwipe: Boolean = false) {
         if (backStack.size > 1) {
+            swipeAnimJob?.cancel()
             val popped = backStack.removeAt(backStack.lastIndex)
-            popped.dispose()
+            if (fromEdgeSwipe) {
+                snapExitEntryId = popped.id
+            }
+            pendingDisposeEntries.add(popped)
         }
     }
 
@@ -150,8 +209,6 @@ fun WatchReaderNavHost(
     val allowSwipeDismiss = canGoBack && currentRoute !is WatchRoute.WebBrowser
     val density = LocalDensity.current
     val edgeZonePx = with(density) { 36.dp.toPx() }
-    // Read exclusively inside graphicsLayer draw phase so back-swipe dragging causes ZERO recompositions!
-    val swipeOffsetXState = remember(currentRoute) { mutableFloatStateOf(0f) }
 
     Box(
         modifier = Modifier
@@ -159,37 +216,68 @@ fun WatchReaderNavHost(
             .background(WatchPalette.PureBlack)
             .then(
                 if (allowSwipeDismiss) {
-                    Modifier.pointerInput(currentRoute, edgeZonePx) {
+                    Modifier.pointerInput(currentEntry.id, edgeZonePx, lowSpec) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             if (down.position.x > edgeZonePx) {
                                 return@awaitEachGesture
                             }
-                            var totalDragX = 0f
+                            swipeAnimJob?.cancel()
+                            var totalDragX = swipeOffsetAnim.value.coerceAtLeast(0f)
+                            var didStartDrag = false
                             val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                                if (over > 0f) {
+                                if (over > 0f || totalDragX > 0f) {
                                     change.consume()
-                                    totalDragX = over
-                                    swipeOffsetXState.floatValue = totalDragX.coerceAtLeast(0f)
+                                    didStartDrag = true
+                                    totalDragX = (totalDragX + over).coerceAtLeast(0f)
+                                    isDraggingSwipeState.value = true
+                                    swipeDragOffsetState.floatValue = totalDragX
                                 }
                             }
-                            if (drag != null && totalDragX > 0f) {
+                            if (drag != null && didStartDrag) {
                                 val completed = horizontalDrag(drag.id) { change ->
                                     val dx = change.positionChange().x
                                     if (dx != 0f) {
                                         change.consume()
                                         totalDragX = (totalDragX + dx).coerceAtLeast(0f)
-                                        swipeOffsetXState.floatValue = totalDragX
+                                        swipeDragOffsetState.floatValue = totalDragX
                                     }
                                 }
-                                val dismissThreshold = (size.width * 0.28f).coerceAtLeast(48f)
+                                val widthF = size.width.toFloat().coerceAtLeast(1f)
+                                val dismissThreshold = (widthF * 0.28f).coerceAtLeast(48f)
                                 val shouldDismiss = completed && totalDragX >= dismissThreshold
-                                swipeOffsetXState.floatValue = 0f
-                                if (shouldDismiss) {
-                                    popBackStack()
+                                val releaseX = totalDragX.coerceIn(0f, widthF)
+                                swipeDragOffsetState.floatValue = releaseX
+                                swipeAnimJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    swipeOffsetAnim.snapTo(releaseX)
+                                    isDraggingSwipeState.value = false
+                                    if (shouldDismiss) {
+                                        val remainingRatio = (1f - releaseX / widthF).coerceIn(0.08f, 1f)
+                                        val maxDur = WatchMotion.navSlideDurationMs(lowSpec)
+                                        val durationMs = (maxDur * remainingRatio).toInt().coerceIn(45, maxDur)
+                                        swipeOffsetAnim.animateTo(
+                                            targetValue = widthF,
+                                            animationSpec = tween(
+                                                durationMillis = durationMs,
+                                                easing = FastOutSlowInEasing
+                                            )
+                                        )
+                                        popBackStack(fromEdgeSwipe = true)
+                                    } else {
+                                        swipeOffsetAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = WatchMotion.navCancelSpring(lowSpec)
+                                        )
+                                    }
                                 }
-                            } else {
-                                swipeOffsetXState.floatValue = 0f
+                            } else if (swipeOffsetAnim.value > 0.5f) {
+                                isDraggingSwipeState.value = false
+                                swipeAnimJob = scope.launch {
+                                    swipeOffsetAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = WatchMotion.navCancelSpring(lowSpec)
+                                    )
+                                }
                             }
                         }
                     }
@@ -198,13 +286,43 @@ fun WatchReaderNavHost(
                 }
             )
     ) {
-        Box(
+        transition.AnimatedContent(
+            contentKey = { it.id },
+            transitionSpec = {
+                val isWebBrowserTransition =
+                    initialState.route is WatchRoute.WebBrowser ||
+                        targetState.route is WatchRoute.WebBrowser
+                val isSnapPop = initialState.id == snapExitEntryId
+                if (isWebBrowserTransition || isSnapPop) {
+                    (EnterTransition.None togetherWith ExitTransition.None).apply {
+                        targetContentZIndex = 0f
+                    }
+                } else {
+                    val isForward = targetState.id > initialState.id
+                    val slideSpec = WatchMotion.navSlideSpec(lowSpec)
+                    if (isForward) {
+                        (slideInHorizontally(animationSpec = slideSpec) { width -> width } togetherWith
+                            slideOutHorizontally(animationSpec = slideSpec) { width -> -width / 4 }).apply {
+                            targetContentZIndex = 1f
+                        }
+                    } else {
+                        (slideInHorizontally(animationSpec = slideSpec) { width -> -width / 4 } togetherWith
+                            slideOutHorizontally(animationSpec = slideSpec) { width -> width }).apply {
+                            targetContentZIndex = -1f
+                        }
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .then(
                     if (allowSwipeDismiss) {
                         Modifier.graphicsLayer {
-                            val ox = swipeOffsetXState.floatValue
+                            val ox = if (isDraggingSwipeState.value) {
+                                swipeDragOffsetState.floatValue
+                            } else {
+                                swipeOffsetAnim.value
+                            }
                             if (ox > 0.5f) {
                                 translationX = ox
                             }
@@ -213,10 +331,10 @@ fun WatchReaderNavHost(
                         Modifier
                     }
                 )
-        ) {
-            key(currentEntry.id) {
-                CompositionLocalProvider(LocalViewModelStoreOwner provides currentEntry) {
-                    when (val route = currentRoute) {
+        ) { entry ->
+            val route = (entry.route as? WatchRoute) ?: WatchRoute.Home
+            CompositionLocalProvider(LocalViewModelStoreOwner provides entry) {
+                when (route) {
                     WatchRoute.Home -> HomeHubScreen(
                         bookRepository = bookRepository,
                         sourceRepository = sourceRepository,
@@ -377,7 +495,6 @@ fun WatchReaderNavHost(
                         onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
                         onBack = { popBackStack() }
                     )
-                    }
                 }
             }
         }

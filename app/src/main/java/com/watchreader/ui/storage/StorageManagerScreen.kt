@@ -34,12 +34,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.BuildConfig
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
@@ -59,6 +61,7 @@ fun StorageManagerScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var usage by remember { mutableStateOf<BookRepository.StorageUsageInfo?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -154,12 +157,19 @@ fun StorageManagerScreen(
 
             if (statusBanner != null) {
                 item(key = "status") {
-                    Text(
-                        text = statusBanner.orEmpty(),
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp
-                    )
+                    WatchOverlayEntrance(
+                        entranceKey = statusBanner,
+                        applyScale = false,
+                        slideFromTop = false,
+                        lowSpec = lowSpec
+                    ) {
+                        Text(
+                            text = statusBanner.orEmpty(),
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
                 }
             }
 

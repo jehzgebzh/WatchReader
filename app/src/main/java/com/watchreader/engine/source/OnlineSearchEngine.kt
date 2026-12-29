@@ -238,12 +238,14 @@ class OnlineSearchEngine {
             emit(SearchProgressEvent(emptyList(), 0, 0, finished = true, warningMessage = "暂无可检索书源"))
             return@flow
         }
-        val (cappedSources, _) = selectSourcesForSearch(sources, MAX_SIMILAR_SOURCES_PER_SEARCH)
+        val activeFanOut = WatchPerfProfile.current.searchFanOutLimit.coerceIn(1, MAX_SIMILAR_SOURCES_PER_SEARCH)
+        val activeConcurrency = WatchPerfProfile.current.searchConcurrentThreads.coerceIn(1, MAX_CONCURRENT_SOURCES)
+        val (cappedSources, _) = selectSourcesForSearch(sources, activeFanOut)
         val total = cappedSources.size * queries.size
         emit(SearchProgressEvent(emptyList(), 0, total, finished = false))
 
         val channel = Channel<SourceSearchBatch>(Channel.UNLIMITED)
-        val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
+        val semaphore = Semaphore(activeConcurrency)
         val seedKey = "${seedBook.sourceId}|${seedBook.bookUrl}"
 
         coroutineScope {

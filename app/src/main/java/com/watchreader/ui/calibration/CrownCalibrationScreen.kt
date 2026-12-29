@@ -1,5 +1,10 @@
 package com.watchreader.ui.calibration
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,12 +44,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchToastBanner
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.crown.HardwareKeyAction
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.bookshelf.CompactActionPill
+import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.launch
@@ -62,6 +74,7 @@ fun CrownCalibrationScreen(
     val shapeSpec = rememberScreenShapeSpec(settings)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var lastChannel by remember { mutableStateOf("等待拧动表冠或按侧键...") }
     var lastRawAxis by remember { mutableFloatStateOf(0f) }
@@ -72,9 +85,17 @@ fun CrownCalibrationScreen(
     var testTriggerCount by remember { mutableIntStateOf(0) }
     var savedBanner by remember { mutableStateOf<String?>(null) }
 
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        CrownEventBus.hardwareKeyConsumerActive = true
-        onDispose { CrownEventBus.hardwareKeyConsumerActive = false }
+    val triggerPulse = remember { Animatable(0f) }
+    LaunchedEffect(testTriggerCount, lowSpec) {
+        if (testTriggerCount > 0) {
+            if (lowSpec) {
+                triggerPulse.snapTo(0.85f)
+                triggerPulse.animateTo(0f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+            } else {
+                triggerPulse.snapTo(1f)
+                triggerPulse.animateTo(0f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+            }
+        }
     }
 
     LaunchedEffect(lifecycleOwner) {
@@ -168,22 +189,51 @@ fun CrownCalibrationScreen(
             Spacer(modifier = Modifier.height(3.dp))
             val ratio = (abs(liveAccumulated) / settings.crownPageThreshold.coerceAtLeast(10f))
                 .coerceIn(0f, 1f)
+            val animatedRatio = animateFloatAsState(
+                targetValue = ratio,
+                animationSpec = WatchMotion.progressSpec(lowSpec),
+                label = "crown_cal_ratio"
+            )
+            val barColor = animateColorAsState(
+                targetValue = if (ratio >= 0.99f) WatchPalette.AccentGreen else WatchPalette.AccentBlue,
+                animationSpec = WatchMotion.switchTrackColorSpec(lowSpec),
+                label = "crown_cal_color"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(WatchPalette.Divider)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(ratio)
-                        .height(5.dp)
-                        .background(
-                            if (ratio >= 0.99f) WatchPalette.AccentGreen else WatchPalette.AccentBlue
+                    .height(6.dp)
+                    .graphicsLayer {
+                        if (!lowSpec) {
+                            val s = 1f + 0.025f * triggerPulse.value
+                            scaleX = s
+                            scaleY = 1f + 0.18f * triggerPulse.value
+                        }
+                    }
+                    .drawBehind {
+                        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(
+                            color = WatchPalette.Divider,
+                            cornerRadius = radius
                         )
-                )
-            }
+                        val p = animatedRatio.value.coerceIn(0f, 1f)
+                        val fillWidth = size.width * p
+                        if (fillWidth > 0.5f) {
+                            drawRoundRect(
+                                color = barColor.value,
+                                size = Size(fillWidth, size.height),
+                                cornerRadius = radius
+                            )
+                        }
+                        val pulse = triggerPulse.value
+                        if (pulse > 0.01f) {
+                            drawRoundRect(
+                                color = WatchPalette.AccentGreen.copy(alpha = 0.45f * pulse),
+                                cornerRadius = radius
+                            )
+                        }
+                    }
+            )
         }
 
         CompactActionPill(
@@ -287,10 +337,12 @@ fun CrownCalibrationScreen(
         )
 
         if (savedBanner != null) {
-            Text(
+            WatchToastBanner(
                 text = savedBanner.orEmpty(),
-                color = WatchPalette.AccentGreen,
-                fontSize = 11.sp
+                isAccent = true,
+                slideFromTop = false,
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

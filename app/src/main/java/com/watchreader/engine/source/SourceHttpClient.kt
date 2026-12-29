@@ -1,7 +1,14 @@
 package com.watchreader.engine.source
 
+import android.os.Looper
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.download.ResumableDownloadOutcome
 import com.watchreader.engine.download.ResumableHttpDownloader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,8 +34,15 @@ object SourceHttpClient {
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 11; WatchReader) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
+    @Volatile
+    private var initializedClient: OkHttpClient? = null
+
+    private val evictionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val client: OkHttpClient by lazy {
+        val maxIdleConnections = if (WatchPerfProfile.current.isLowSpecSmoothMode) 3 else 5
         OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(maxIdleConnections, 2, TimeUnit.MINUTES))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(9, TimeUnit.SECONDS)
             .writeTimeout(9, TimeUnit.SECONDS)
@@ -36,6 +50,21 @@ object SourceHttpClient {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+            .also { initializedClient = it }
+    }
+
+    fun evictIdleConnections() {
+        val activeClient = initializedClient ?: return
+        val isMainThread = runCatching {
+            Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper()
+        }.getOrDefault(false)
+        if (isMainThread) {
+            evictionScope.launch {
+                runCatching { activeClient.connectionPool.evictAll() }
+            }
+        } else {
+            runCatching { activeClient.connectionPool.evictAll() }
+        }
     }
 
     fun getText(

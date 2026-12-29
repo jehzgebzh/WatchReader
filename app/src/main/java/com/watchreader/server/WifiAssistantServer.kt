@@ -20,6 +20,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 data class ReceivedBookRecord(
     val bookId: Long,
@@ -143,7 +144,7 @@ class WifiAssistantServer(
                     '\r' -> sb.append("\\r")
                     '\t' -> sb.append("\\t")
                     else -> if (ch.code < 0x20) {
-                        sb.append(String.format("\\u%04x", ch.code))
+                        sb.append(String.format(Locale.US, "\\u%04x", ch.code))
                     } else {
                         sb.append(ch)
                     }

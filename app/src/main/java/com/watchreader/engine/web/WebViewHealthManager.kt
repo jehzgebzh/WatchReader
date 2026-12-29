@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -1516,6 +1517,6 @@ object WebViewHealthManager {
 
     private fun formatMb(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
-        return String.format("%.1fMB", mb)
+        return String.format(Locale.US, "%.1fMB", mb)
     }
 }

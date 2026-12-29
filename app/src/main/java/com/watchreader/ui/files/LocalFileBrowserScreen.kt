@@ -13,7 +13,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,10 +52,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.update.WatchUpdateManager
 import com.watchreader.ui.bookshelf.CompactActionPill
@@ -105,6 +107,7 @@ fun LocalFileBrowserScreen(
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val latestSettings by rememberUpdatedState(settings)
     val shapeSpec = rememberScreenShapeSpec(settings)
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     val externalStorageRoot = remember { Environment.getExternalStorageDirectory() }
     val downloadDir = remember {
@@ -293,7 +296,11 @@ fun LocalFileBrowserScreen(
         }
         refreshToken++
         scope.launch {
-            listState.animateScrollToItem(fileSectionIndex)
+            if (lowSpec) {
+                listState.scrollToItem(fileSectionIndex)
+            } else {
+                listState.animateScrollToItem(fileSectionIndex)
+            }
         }
     }
 
@@ -328,9 +335,9 @@ fun LocalFileBrowserScreen(
                     )
                     Box(
                         modifier = Modifier
+                            .watchTactilePress(lowSpec = lowSpec, onClick = onBack)
                             .clip(RoundedCornerShape(10.dp))
                             .background(WatchPalette.SurfaceElevated)
-                            .clickable(onClick = onBack)
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
@@ -424,12 +431,19 @@ fun LocalFileBrowserScreen(
                         lineHeight = 16.sp
                     )
                     if (statusMessage != null) {
-                        Text(
-                            text = statusMessage.orEmpty(),
-                            color = if (isError) WatchPalette.DangerRed else WatchPalette.AccentGreen,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
+                        WatchOverlayEntrance(
+                            entranceKey = statusMessage,
+                            applyScale = false,
+                            slideFromTop = false,
+                            lowSpec = lowSpec
+                        ) {
+                            Text(
+                                text = statusMessage.orEmpty(),
+                                color = if (isError) WatchPalette.DangerRed else WatchPalette.AccentGreen,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
                     }
                 }
             }
@@ -446,12 +460,12 @@ fun LocalFileBrowserScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WatchPalette.SurfaceElevated)
-                            .clickable {
+                            .watchTactilePress(lowSpec = lowSpec) {
                                 currentDir = parent
                                 statusMessage = null
                             }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WatchPalette.SurfaceElevated)
                             .padding(horizontal = 12.dp, vertical = 11.dp)
                     ) {
                         Text(
@@ -562,6 +576,11 @@ fun LocalFileBrowserScreen(
         // Interactive Add-to-Bookshelf (auto-split) vs Delete confirmation overlay (#12)
         val confirmItem = pendingConfirmFile
         if (confirmItem != null && confirmItem.file != null) {
+            WatchOverlayEntrance(
+                entranceKey = "confirm_book_${confirmItem.key}",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -643,6 +662,7 @@ fun LocalFileBrowserScreen(
                     )
                 }
             }
+            }
         }
 
         // Interactive APK Install / Export / Delete overlay for locally saved APK packages
@@ -655,6 +675,11 @@ fun LocalFileBrowserScreen(
             val hasDedicatedToggle = remember(apkItem.key) {
                 ApkInstallerHelper.hasDedicatedUnknownSourcesSettings(context)
             }
+            WatchOverlayEntrance(
+                entranceKey = "confirm_apk_${apkItem.key}",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -807,6 +832,7 @@ fun LocalFileBrowserScreen(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -821,12 +847,12 @@ private fun FullWidthMenuCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .watchTactilePress(onClick = onClick)
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) WatchPalette.AccentBlue.copy(alpha = 0.22f)
                 else WatchPalette.SurfaceDark
             )
-            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Text(
@@ -856,9 +882,9 @@ private fun FileRowCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .watchTactilePress(onClick = onClick)
             .clip(RoundedCornerShape(12.dp))
             .background(WatchPalette.SurfaceDark)
-            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Text(

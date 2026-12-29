@@ -31,6 +31,7 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.jar.JarFile
 
@@ -360,7 +361,7 @@ object WatchUpdateManager {
                 digest.update(buf, 0, read)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     /**
@@ -415,7 +416,7 @@ object WatchUpdateManager {
 
     private fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it) }
+        return digest.joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     private fun extractAllSignerSha256s(pkgInfo: PackageInfo?): Set<String> {
@@ -1342,6 +1343,6 @@ object WatchUpdateManager {
     }
 
     private fun formatMb(bytes: Long): String {
-        return String.format("%.2fMB", bytes / (1024.0 * 1024.0))
+        return String.format(Locale.US, "%.2fMB", bytes / (1024.0 * 1024.0))
     }
 }

@@ -46,11 +46,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosCapsuleSwitch
@@ -77,6 +79,7 @@ fun BrowserSettingsScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var showCalibrator by remember { mutableStateOf(false) }
     var showWebViewMirrorOverlay by remember { mutableStateOf(false) }
@@ -304,46 +307,65 @@ fun BrowserSettingsScreen(
 
             if (!statusBanner.isNullOrBlank()) {
                 item(key = "status") {
-                    Text(
-                        text = statusBanner.orEmpty(),
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 11.sp
-                    )
+                    WatchOverlayEntrance(
+                        entranceKey = statusBanner,
+                        applyScale = false,
+                        slideFromTop = false,
+                        lowSpec = lowSpec
+                    ) {
+                        Text(
+                            text = statusBanner.orEmpty(),
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }
 
         if (showCalibrator) {
-            BrowserMenuCalibratorOverlay(
-                isFirstLaunch = false,
-                initialSizeDp = settings.browserMenuSizeDp,
-                initialOffsetXDp = settings.browserMenuOffsetXDp,
-                initialOffsetYDp = settings.browserMenuOffsetYDp,
-                shapeSpec = shapeSpec,
-                onSave = { sizeDp, xDp, yDp ->
-                    scope.launch {
-                        readerPreferences.updateBrowserMenuLayout(sizeDp, xDp, yDp, markCalibrated = true)
-                        showCalibrator = false
-                        statusBanner = "菜单按键已更新（${sizeDp.toInt()}dp · X=${xDp.toInt()} Y=${yDp.toInt()}）"
-                    }
-                },
-                onCancel = { showCalibrator = false }
-            )
+            WatchOverlayEntrance(
+                entranceKey = "browser_settings_calibrator",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BrowserMenuCalibratorOverlay(
+                    isFirstLaunch = false,
+                    initialSizeDp = settings.browserMenuSizeDp,
+                    initialOffsetXDp = settings.browserMenuOffsetXDp,
+                    initialOffsetYDp = settings.browserMenuOffsetYDp,
+                    shapeSpec = shapeSpec,
+                    onSave = { sizeDp, xDp, yDp ->
+                        scope.launch {
+                            readerPreferences.updateBrowserMenuLayout(sizeDp, xDp, yDp, markCalibrated = true)
+                            showCalibrator = false
+                            statusBanner = "菜单按键已更新（${sizeDp.toInt()}dp · X=${xDp.toInt()} Y=${yDp.toInt()}）"
+                        }
+                    },
+                    onCancel = { showCalibrator = false }
+                )
+            }
         }
 
         if (showWebViewMirrorOverlay) {
-            WebViewMirrorConfigOverlay(
-                initialUrl = settings.webviewDownloadUrl,
-                shapeSpec = shapeSpec,
-                onSave = { url ->
-                    scope.launch {
-                        readerPreferences.updateWebViewDownloadUrl(url)
-                        showWebViewMirrorOverlay = false
-                        statusBanner = if (url.isBlank()) "已恢复默认 WebView 下载源" else "已保存自定义 WebView 镜像地址"
-                    }
-                },
-                onCancel = { showWebViewMirrorOverlay = false }
-            )
+            WatchOverlayEntrance(
+                entranceKey = "browser_settings_mirror",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                WebViewMirrorConfigOverlay(
+                    initialUrl = settings.webviewDownloadUrl,
+                    shapeSpec = shapeSpec,
+                    onSave = { url ->
+                        scope.launch {
+                            readerPreferences.updateWebViewDownloadUrl(url)
+                            showWebViewMirrorOverlay = false
+                            statusBanner = if (url.isBlank()) "已恢复默认 WebView 下载源" else "已保存自定义 WebView 镜像地址"
+                        }
+                    },
+                    onCancel = { showWebViewMirrorOverlay = false }
+                )
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,10 +43,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchToastBanner
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.web.WebViewDownloadService
 import com.watchreader.engine.web.WebViewHealthManager
@@ -83,6 +86,7 @@ fun WebViewDownloadScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     val (abiLabel, defaultDownloadUrl) = remember {
         WebViewHealthManager.resolveDownloadAssetForAbis(Build.SUPPORTED_ABIS)
@@ -373,10 +377,12 @@ fun WebViewDownloadScreen(
                         (progress.stage == WebViewInstallStage.FAILED && progress.hasPartialDownload)
                     ) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        IosProgressBar(
-                            progress = (progress.percent / 100f).coerceIn(0.04f, 1f),
-                            color = stageColor
-                        )
+                        key(progress.stage) {
+                            IosProgressBar(
+                                progress = (progress.percent / 100f).coerceIn(0.04f, 1f),
+                                color = stageColor
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(7.dp))
@@ -635,7 +641,11 @@ fun WebViewDownloadScreen(
         }
 
         if (!toastMessage.isNullOrBlank()) {
-            Box(
+            WatchToastBanner(
+                text = toastMessage.orEmpty(),
+                isAccent = true,
+                slideFromTop = true,
+                lowSpec = lowSpec,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(
@@ -643,18 +653,7 @@ fun WebViewDownloadScreen(
                         start = shapeSpec.modalHorizontalDp,
                         end = shapeSpec.modalHorizontalDp
                     )
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(WatchPalette.AccentGreen.copy(alpha = 0.94f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = toastMessage.orEmpty(),
-                    color = WatchPalette.PureBlack,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2
-                )
-            }
+            )
         }
     }
 }

@@ -2,7 +2,6 @@ package com.watchreader.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +50,7 @@ import com.watchreader.engine.crown.CrownSpeedPreset
 import com.watchreader.engine.crown.CrownThresholdPreset
 import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.ui.bookshelf.CompactActionPill
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import java.util.Locale
@@ -427,7 +427,7 @@ fun ReaderTocOverlay(
                     color = WatchPalette.AccentBlue,
                     fontSize = 9.5.sp,
                     modifier = Modifier
-                        .clickable { searchQuery = "" }
+                        .watchTactilePress { searchQuery = "" }
                         .padding(start = 6.dp)
                 )
             }
@@ -618,6 +618,10 @@ fun ReaderTocOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .watchTactilePress {
+                                keyboardController?.hide()
+                                onSelectChapter(chapter.chapterIndex)
+                            }
                             .clip(TocRowShape)
                             .background(
                                 if (isCurrent) WatchPalette.AccentBlue.copy(alpha = 0.22f)
@@ -628,10 +632,6 @@ fun ReaderTocOverlay(
                                 color = if (isCurrent) WatchPalette.AccentBlue.copy(alpha = 0.55f) else WatchPalette.BevelBorderFlat,
                                 shape = TocRowShape
                             )
-                            .clickable {
-                                keyboardController?.hide()
-                                onSelectChapter(chapter.chapterIndex)
-                            }
                             .padding(horizontal = 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -675,6 +675,7 @@ private fun TocMiniChip(
 ) {
     Box(
         modifier = modifier
+            .watchTactilePress(onClick = onClick)
             .clip(TocChipShape)
             .background(if (accent) WatchPalette.AccentBlue.copy(alpha = 0.22f) else WatchPalette.SurfaceDark)
             .border(
@@ -682,7 +683,6 @@ private fun TocMiniChip(
                 if (accent) WatchPalette.AccentBlue.copy(alpha = 0.55f) else WatchPalette.BevelBorderFlat,
                 TocChipShape
             )
-            .clickable(onClick = onClick)
             .padding(vertical = 4.5.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1125,9 +1125,9 @@ fun ReaderSwitchSourceOverlay(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .watchTactilePress { onSelectCandidate(item) }
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(WatchPalette.SurfaceDark)
-                                .clickable { onSelectCandidate(item) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Text(

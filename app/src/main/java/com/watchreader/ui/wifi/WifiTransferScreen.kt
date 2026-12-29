@@ -8,7 +8,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +47,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.db.BookSourceEntity
 import com.watchreader.data.prefs.CustomLinkMemo
@@ -57,6 +58,7 @@ import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.ImportSourceReport
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.memo.ParsedMemoDraft
 import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.engine.source.OnlineSearchEngine
@@ -267,6 +269,7 @@ fun WifiTransferScreen(
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val latestSettings by rememberUpdatedState(settings)
     val shapeSpec = rememberScreenShapeSpec(settings)
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var server by remember { mutableStateOf<WifiAssistantServer?>(null) }
     var serverPort by remember { mutableIntStateOf(WifiAssistantServer.DEFAULT_PORT) }
@@ -403,9 +406,9 @@ fun WifiTransferScreen(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 6.dp)
+                        .watchTactilePress(lowSpec = lowSpec) { showCrossSubnetDetail = !showCrossSubnetDetail }
                         .clip(RoundedCornerShape(8.dp))
                         .background(WatchPalette.AccentAmber.copy(alpha = 0.2f))
-                        .clickable { showCrossSubnetDetail = !showCrossSubnetDetail }
                         .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -551,7 +554,7 @@ fun WifiTransferScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = if (isCrossSubnet) {
-                            Modifier.clickable { showCrossSubnetDetail = !showCrossSubnetDetail }
+                            Modifier.watchTactilePress(lowSpec = lowSpec) { showCrossSubnetDetail = !showCrossSubnetDetail }
                         } else {
                             Modifier
                         }
@@ -560,27 +563,35 @@ fun WifiTransferScreen(
 
                 // Detailed cross-subnet warning collapsed by default; expands cleanly below QR on tap
                 if (showCrossSubnetDetail && crossSubnetConn != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WatchPalette.AccentAmber.copy(alpha = 0.18f))
-                            .clickable { showCrossSubnetDetail = false }
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    WatchOverlayEntrance(
+                        entranceKey = "cross_subnet_detail",
+                        applyScale = true,
+                        slideFromTop = true,
+                        lowSpec = lowSpec,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "⚠ 手机与手表不在同一网段",
-                            color = WatchPalette.AccentAmber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "手机 IP：${crossSubnetConn.clientIp}\n手表网段：${netInfo.subnetHint}\n建议将手机和手表切到同一 Wi-Fi，避免传输卡顿或中断（点击收起）。",
-                            color = WatchPalette.AccentAmber,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .watchTactilePress(lowSpec = lowSpec) { showCrossSubnetDetail = false }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(WatchPalette.AccentAmber.copy(alpha = 0.18f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "⚠ 手机与手表不在同一网段",
+                                color = WatchPalette.AccentAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "手机 IP：${crossSubnetConn.clientIp}\n手表网段：${netInfo.subnetHint}\n建议将手机和手表切到同一 Wi-Fi，避免传输卡顿或中断（点击收起）。",
+                                color = WatchPalette.AccentAmber,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
                     }
                 }
 
@@ -691,9 +702,9 @@ fun WifiTransferScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress(lowSpec = lowSpec) { onOpenBook(rec.bookId) }
                         .clip(RoundedCornerShape(12.dp))
                         .background(WatchPalette.SurfaceElevated)
-                        .clickable { onOpenBook(rec.bookId) }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(

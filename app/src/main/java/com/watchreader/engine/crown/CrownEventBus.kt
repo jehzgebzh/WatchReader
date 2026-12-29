@@ -2,13 +2,13 @@ package com.watchreader.engine.crown
 
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 data class CrownRawEvent(
@@ -53,35 +53,56 @@ object CrownEventBus {
     )
     val hardwareKeys: SharedFlow<HardwareKeyEvent> = _hardwareKeys.asSharedFlow()
 
+    private val ZERO_FLOAT_BITS = java.lang.Float.floatToRawIntBits(0f)
+
+    private fun addPendingDelta(bits: AtomicInteger, delta: Float) {
+        while (true) {
+            val prevBits = bits.get()
+            val nextBits = java.lang.Float.floatToRawIntBits(
+                java.lang.Float.intBitsToFloat(prevBits) + delta
+            )
+            if (bits.compareAndSet(prevBits, nextBits)) return
+        }
+    }
+
+    private fun peekPendingDelta(bits: AtomicInteger): Float =
+        java.lang.Float.intBitsToFloat(bits.get())
+
+    private fun takePendingDelta(bits: AtomicInteger): Float =
+        java.lang.Float.intBitsToFloat(bits.getAndSet(ZERO_FLOAT_BITS))
+
     /**
      * Frame-coalesced crown scroll collector:
      * High-frequency optical crowns (60-120 Hz) can fire multiple events per 16ms vsync frame.
      * Accumulating all deltas within a frame and dispatching ONCE on the next vsync preserves
-     * 100% of total rotation distance while eliminating multi-layout-pass frame drops.
+     * 100% of total rotation distance while eliminating multi-layout-pass frame drops and
+     * performing zero per-frame coroutine allocations via a single persistent drain loop.
      */
     suspend fun collectCoalescedScrollDeltas(
         transform: (CrownRawEvent) -> Float,
         onFrameDelta: (Float) -> Unit
     ): Nothing = coroutineScope {
-        val pendingDelta = AtomicReference(0f)
-        val flushScheduled = AtomicBoolean(false)
+        val pendingBits = AtomicInteger(ZERO_FLOAT_BITS)
+        val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+        launch {
+            while (true) {
+                if (abs(peekPendingDelta(pendingBits)) <= 0.0001f) {
+                    wakeSignal.receive()
+                    continue
+                }
+                withFrameNanos { }
+                wakeSignal.tryReceive()
+                val batch = takePendingDelta(pendingBits)
+                if (abs(batch) > 0.0001f) {
+                    onFrameDelta(batch)
+                }
+            }
+        }
         events.collect { raw ->
             val d = transform(raw)
             if (abs(d) > 0.0001f) {
-                while (true) {
-                    val prev = pendingDelta.get()
-                    if (pendingDelta.compareAndSet(prev, prev + d)) break
-                }
-                if (flushScheduled.compareAndSet(false, true)) {
-                    launch {
-                        withFrameNanos { }
-                        flushScheduled.set(false)
-                        val batch = pendingDelta.getAndSet(0f)
-                        if (abs(batch) > 0.0001f) {
-                            onFrameDelta(batch)
-                        }
-                    }
-                }
+                addPendingDelta(pendingBits, d)
+                wakeSignal.trySend(Unit)
             }
         }
     }

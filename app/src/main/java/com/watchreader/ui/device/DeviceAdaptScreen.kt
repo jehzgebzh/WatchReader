@@ -1,5 +1,6 @@
 package com.watchreader.ui.device
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
@@ -53,6 +55,7 @@ import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosSectionHeader
 import com.watchreader.ui.components.IosTactileCard
 import com.watchreader.ui.theme.ScreenShapeSpec
+import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.launch
@@ -84,6 +87,7 @@ fun DeviceAdaptScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
@@ -175,7 +179,7 @@ fun DeviceAdaptScreen(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center
                         ) {
-                            RoundSafeAreaPreviewCanvas(shapeSpec = shapeSpec)
+                            RoundSafeAreaPreviewCanvas(shapeSpec = shapeSpec, lowSpec = lowSpec)
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                     }
@@ -246,12 +250,19 @@ fun DeviceAdaptScreen(
 
             if (!statusBanner.isNullOrBlank()) {
                 item(key = "banner") {
-                    Text(
-                        text = statusBanner.orEmpty(),
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
-                    )
+                    WatchOverlayEntrance(
+                        entranceKey = statusBanner,
+                        applyScale = false,
+                        slideFromTop = false,
+                        lowSpec = lowSpec
+                    ) {
+                        Text(
+                            text = statusBanner.orEmpty(),
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
                 }
             }
 
@@ -321,18 +332,32 @@ fun DeviceAdaptScreen(
 }
 
 @Composable
-private fun RoundSafeAreaPreviewCanvas(shapeSpec: ScreenShapeSpec) {
+private fun RoundSafeAreaPreviewCanvas(
+    shapeSpec: ScreenShapeSpec,
+    lowSpec: Boolean
+) {
     val diameterDp = minOf(shapeSpec.screenWidthDp, shapeSpec.screenHeightDp).coerceAtLeast(180).toFloat()
-    val bodyHFrac = (shapeSpec.readerHorizontalBaseDp.value / diameterDp).coerceIn(0.05f, 0.30f)
-    val barVFrac = (shapeSpec.readerTopDp.value / diameterDp).coerceIn(0.03f, 0.20f)
-    val barHFrac = ((shapeSpec.readerHorizontalBaseDp.value + shapeSpec.readerHeaderInsetDp.value) / diameterDp)
-        .coerceIn(bodyHFrac, 0.36f)
-    val bodyTopFrac = (barVFrac + 18f / diameterDp).coerceIn(0.10f, 0.26f)
+    val targetBodyHFrac = (shapeSpec.readerHorizontalBaseDp.value / diameterDp).coerceIn(0.05f, 0.30f)
+    val targetBarVFrac = (shapeSpec.readerTopDp.value / diameterDp).coerceIn(0.03f, 0.20f)
+    val targetBarHFrac = ((shapeSpec.readerHorizontalBaseDp.value + shapeSpec.readerHeaderInsetDp.value) / diameterDp)
+        .coerceIn(targetBodyHFrac, 0.36f)
+    val targetBodyTopFrac = (targetBarVFrac + 18f / diameterDp).coerceIn(0.10f, 0.26f)
+
+    val spec = remember(lowSpec) { WatchMotion.progressSpec(lowSpec) }
+    val bodyHFracState = animateFloatAsState(targetValue = targetBodyHFrac, animationSpec = spec, label = "preview_body_h")
+    val barVFracState = animateFloatAsState(targetValue = targetBarVFrac, animationSpec = spec, label = "preview_bar_v")
+    val barHFracState = animateFloatAsState(targetValue = targetBarHFrac, animationSpec = spec, label = "preview_bar_h")
+    val bodyTopFracState = animateFloatAsState(targetValue = targetBodyTopFrac, animationSpec = spec, label = "preview_body_top")
 
     Canvas(modifier = Modifier.size(88.dp)) {
         val d = size.minDimension
         val r = d / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
+
+        val bodyHFrac = bodyHFracState.value
+        val barVFrac = barVFracState.value
+        val barHFrac = barHFracState.value
+        val bodyTopFrac = bodyTopFracState.value
 
         // Outer circular watch bezel
         drawCircle(

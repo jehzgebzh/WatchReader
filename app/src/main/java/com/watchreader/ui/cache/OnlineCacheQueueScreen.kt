@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
@@ -44,6 +45,7 @@ import com.watchreader.engine.cache.CacheTaskStatus
 import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.cache.OnlineCacheTask
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosSectionHeader
@@ -74,6 +76,7 @@ fun OnlineCacheQueueScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
@@ -161,10 +164,12 @@ fun OnlineCacheQueueScreen(
                     )
                     if (running != null) {
                         Spacer(modifier = Modifier.height(5.dp))
-                        IosProgressBar(
-                            progress = running.progressFraction,
-                            color = WatchPalette.AccentBlue
-                        )
+                        key(running.bookId) {
+                            IosProgressBar(
+                                progress = running.progressFraction,
+                                color = WatchPalette.AccentBlue
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "${running.cachedCount}/${running.totalTargetChapters}章 (${running.progressPercent}%) · ${running.currentChapterTitle}",
@@ -286,12 +291,19 @@ fun OnlineCacheQueueScreen(
 
             if (!statusNotice.isNullOrBlank()) {
                 item(key = "queue_notice") {
-                    Text(
-                        text = statusNotice.orEmpty(),
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp
-                    )
+                    WatchOverlayEntrance(
+                        entranceKey = statusNotice,
+                        applyScale = false,
+                        slideFromTop = false,
+                        lowSpec = lowSpec
+                    ) {
+                        Text(
+                            text = statusNotice.orEmpty(),
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
                 }
             }
 
@@ -501,7 +513,9 @@ private fun CacheTaskCard(
             fontSize = 9.5.sp
         )
         Spacer(modifier = Modifier.height(4.dp))
-        IosProgressBar(progress = task.progressFraction, color = statusColor)
+        key(task.bookId) {
+            IosProgressBar(progress = task.progressFraction, color = statusColor)
+        }
 
         if (task.currentChapterTitle.isNotBlank()) {
             Spacer(modifier = Modifier.height(3.dp))

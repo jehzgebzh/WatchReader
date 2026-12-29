@@ -2,6 +2,10 @@ package com.watchreader.ui.reader
 
 import android.content.Context
 import android.os.BatteryManager
+import android.view.View
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -60,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
@@ -72,6 +77,7 @@ import com.watchreader.engine.crown.CrownPageAction
 import com.watchreader.engine.crown.CrownTurnAccumulator
 import com.watchreader.engine.crown.CrownTurnConfig
 import com.watchreader.engine.crown.HardwareKeyAction
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.layout.PageSplitter
 import com.watchreader.engine.layout.ReaderPage
 import com.watchreader.engine.layout.ScrollParagraph
@@ -82,13 +88,41 @@ import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.WeakHashMap
 import kotlin.math.abs
+
+private data class KeepScreenOnState(var count: Int, val originalValue: Boolean)
+
+private object ReaderScreenTransitionGuard {
+    private val keepScreenOnMap = WeakHashMap<View, KeepScreenOnState>()
+
+    fun acquireKeepScreenOn(view: View) {
+        val existing = keepScreenOnMap[view]
+        if (existing == null) {
+            keepScreenOnMap[view] = KeepScreenOnState(count = 1, originalValue = view.keepScreenOn)
+            view.keepScreenOn = true
+        } else {
+            existing.count++
+            view.keepScreenOn = true
+        }
+    }
+
+    fun releaseKeepScreenOn(view: View) {
+        val existing = keepScreenOnMap[view] ?: return
+        existing.count--
+        if (existing.count <= 0) {
+            keepScreenOnMap.remove(view)
+            view.keepScreenOn = existing.originalValue
+        }
+    }
+}
 
 enum class ReaderOverlay {
     NONE,
@@ -132,6 +166,7 @@ fun ReaderScreen(
     val view = LocalView.current
     val density = LocalDensity.current
     val shapeSpec = rememberScreenShapeSpec(settings)
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -165,11 +200,14 @@ fun ReaderScreen(
         )
     }
 
-    // Keep watch screen awake during reading when enabled
+    // Keep watch screen awake during reading when enabled (refcounted so overlapping transitions never clobber)
     DisposableEffect(view, settings.keepScreenOn) {
-        val prev = view.keepScreenOn
-        view.keepScreenOn = settings.keepScreenOn
-        onDispose { view.keepScreenOn = prev }
+        if (settings.keepScreenOn) {
+            ReaderScreenTransitionGuard.acquireKeepScreenOn(view)
+            onDispose { ReaderScreenTransitionGuard.releaseKeepScreenOn(view) }
+        } else {
+            onDispose { }
+        }
     }
 
     val horizontalPadding = shapeSpec.readerHorizontalBaseDp + settings.extraPaddingDp.dp
@@ -255,12 +293,6 @@ fun ReaderScreen(
     var pageCountState by remember { mutableIntStateOf(1) }
     val pageCallbacks = remember { PageCallbacks() }
     val latestIsLoading by rememberUpdatedState(uiState.isLoading)
-
-    // Enable physical side-button page turns (Huawei Watch 2 STEM_1/2, Volume/Page keys) while in Reader
-    DisposableEffect(Unit) {
-        CrownEventBus.hardwareKeyConsumerActive = true
-        onDispose { CrownEventBus.hardwareKeyConsumerActive = false }
-    }
 
     LaunchedEffect(lifecycleOwner, scrollListState) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -771,7 +803,10 @@ fun ReaderScreen(
 
                     // Draw-phase-only crown turn angle bar
                     if (settings.crownMode == CrownMode.PAGE_TURN) {
-                        CrownAngleProgressBar(progressState = crownProgressState)
+                        CrownAngleProgressBar(
+                            progressState = crownProgressState,
+                            lowSpec = lowSpec
+                        )
                     }
 
                     // Minimal bottom status bar (horizontally contracted on 466x466 round dials to prevent clipping)
@@ -865,204 +900,240 @@ fun ReaderScreen(
             }
         }
 
-        // Overlays
-        when (activeOverlay) {
-            ReaderOverlay.NONE -> Unit
-            ReaderOverlay.QUICK_MENU -> {
-                ReaderQuickMenuOverlay(
-                    bookTitle = uiState.book?.title.orEmpty(),
-                    chapterCount = maxOf(uiState.chapters.size, uiState.totalChaptersCount),
-                    isOnlineBook = uiState.book?.isOnlineBook == true,
-                    actionNotice = uiState.actionNotice,
-                    currentMode = settings.crownMode,
-                    invertCrownDirection = settings.invertCrownDirection,
-                    crownScrollSpeed = settings.crownScrollSpeed,
-                    autoPreloadEnabled = settings.autoPreloadNextChapter,
-                    autoPreloadCount = settings.autoPreloadChapterCount,
-                    preloadStatusText = cacheQueueSnapshot.preloadStatus
-                        ?.takeIf { it.bookId == uiState.book?.id }
-                        ?.statusText,
-                    shapeSpec = shapeSpec,
-                    onToggleCrownMode = {
-                        val nextMode = if (settings.crownMode == CrownMode.PAGE_TURN) {
-                            CrownMode.SCROLL
-                        } else {
-                            CrownMode.PAGE_TURN
-                        }
-                        toggleReadingModeSafely(nextMode)
-                    },
-                    onToggleInvertDirection = {
-                        scope.launch {
-                            readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
-                        }
-                    },
-                    onToggleAutoPreload = {
-                        scope.launch {
-                            readerPreferences.updateAutoPreloadNextChapter(!settings.autoPreloadNextChapter)
-                        }
-                    },
-                    onForceReloadChapter = {
-                        activeOverlay = ReaderOverlay.NONE
-                        viewModel.forceLoadCurrentChapter()
-                    },
-                    onOpenChapterInBrowser = uiState.book?.takeIf {
-                        it.isOnlineBook && uiState.currentChapterUrl.startsWith("http", ignoreCase = true)
-                    }?.let { onlineBook ->
-                        {
-                            activeOverlay = ReaderOverlay.NONE
-                            onOpenChapterInBrowser(
-                                uiState.currentChapterUrl,
-                                onlineBook.sourceId,
-                                onlineBook.id,
-                                uiState.currentChapterIndex,
-                                uiState.currentChapterTitle
-                            )
-                        }
-                    },
-                    onRefreshToc = { viewModel.refreshOnlineToc() },
-                    onEnqueueFullBookCache = { viewModel.enqueueFullBookCache() },
-                    onEnqueueRemainingCache = { viewModel.enqueueCacheFromCurrentToEnd() },
-                    onCacheNext50 = { viewModel.cacheUpcomingChapters(50) },
-                    onOpenCacheQueue = {
-                        activeOverlay = ReaderOverlay.NONE
-                        onOpenCacheQueue()
-                    },
-                    onOpenSwitchSource = {
-                        viewModel.searchAlternativeSources()
-                        activeOverlay = ReaderOverlay.SWITCH_SOURCE
-                    },
-                    onOpenToc = {
-                        viewModel.ensureChaptersLoaded()
-                        activeOverlay = ReaderOverlay.TOC
-                    },
-                    onPrevChapter = {
-                        activeOverlay = ReaderOverlay.NONE
-                        viewModel.prevChapter(landAtEnd = false)
-                    },
-                    onNextChapter = {
-                        activeOverlay = ReaderOverlay.NONE
-                        viewModel.nextChapter()
-                    },
-                    hasPrevChapter = uiState.currentChapterIndex > 0,
-                    hasNextChapter = uiState.currentChapterIndex + 1 < maxOf(uiState.chapters.size, uiState.totalChaptersCount),
-                    onOpenSettings = { activeOverlay = ReaderOverlay.SETTINGS },
-                    onOpenScrollSensitivity = { activeOverlay = ReaderOverlay.SCROLL_SENSITIVITY },
-                    onOpenCalibration = {
-                        activeOverlay = ReaderOverlay.NONE
-                        onOpenCalibration()
-                    },
-                    onBackToShelf = {
-                        flushProgressNow()
-                        onBackToShelf()
-                    },
-                    onDismiss = {
-                        viewModel.clearActionNotice()
-                        activeOverlay = ReaderOverlay.NONE
+        // Overlays (enter-only GPU entrance so closing disposes immediately and stops CrownEventBus collection)
+        if (activeOverlay != ReaderOverlay.NONE) {
+            WatchOverlayEntrance(
+                modifier = Modifier.fillMaxSize(),
+                entranceKey = activeOverlay,
+                applyScale = true,
+                slideFromTop = false,
+                lowSpec = lowSpec
+            ) {
+                when (activeOverlay) {
+                    ReaderOverlay.NONE -> Unit
+                    ReaderOverlay.QUICK_MENU -> {
+                        ReaderQuickMenuOverlay(
+                            bookTitle = uiState.book?.title.orEmpty(),
+                            chapterCount = maxOf(uiState.chapters.size, uiState.totalChaptersCount),
+                            isOnlineBook = uiState.book?.isOnlineBook == true,
+                            actionNotice = uiState.actionNotice,
+                            currentMode = settings.crownMode,
+                            invertCrownDirection = settings.invertCrownDirection,
+                            crownScrollSpeed = settings.crownScrollSpeed,
+                            autoPreloadEnabled = settings.autoPreloadNextChapter,
+                            autoPreloadCount = settings.autoPreloadChapterCount,
+                            preloadStatusText = cacheQueueSnapshot.preloadStatus
+                                ?.takeIf { it.bookId == uiState.book?.id }
+                                ?.statusText,
+                            shapeSpec = shapeSpec,
+                            onToggleCrownMode = {
+                                val nextMode = if (settings.crownMode == CrownMode.PAGE_TURN) {
+                                    CrownMode.SCROLL
+                                } else {
+                                    CrownMode.PAGE_TURN
+                                }
+                                toggleReadingModeSafely(nextMode)
+                            },
+                            onToggleInvertDirection = {
+                                scope.launch {
+                                    readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
+                                }
+                            },
+                            onToggleAutoPreload = {
+                                scope.launch {
+                                    readerPreferences.updateAutoPreloadNextChapter(!settings.autoPreloadNextChapter)
+                                }
+                            },
+                            onForceReloadChapter = {
+                                activeOverlay = ReaderOverlay.NONE
+                                viewModel.forceLoadCurrentChapter()
+                            },
+                            onOpenChapterInBrowser = uiState.book?.takeIf {
+                                it.isOnlineBook && uiState.currentChapterUrl.startsWith("http", ignoreCase = true)
+                            }?.let { onlineBook ->
+                                {
+                                    activeOverlay = ReaderOverlay.NONE
+                                    onOpenChapterInBrowser(
+                                        uiState.currentChapterUrl,
+                                        onlineBook.sourceId,
+                                        onlineBook.id,
+                                        uiState.currentChapterIndex,
+                                        uiState.currentChapterTitle
+                                    )
+                                }
+                            },
+                            onRefreshToc = { viewModel.refreshOnlineToc() },
+                            onEnqueueFullBookCache = { viewModel.enqueueFullBookCache() },
+                            onEnqueueRemainingCache = { viewModel.enqueueCacheFromCurrentToEnd() },
+                            onCacheNext50 = { viewModel.cacheUpcomingChapters(50) },
+                            onOpenCacheQueue = {
+                                activeOverlay = ReaderOverlay.NONE
+                                onOpenCacheQueue()
+                            },
+                            onOpenSwitchSource = {
+                                viewModel.searchAlternativeSources()
+                                activeOverlay = ReaderOverlay.SWITCH_SOURCE
+                            },
+                            onOpenToc = {
+                                viewModel.ensureChaptersLoaded()
+                                activeOverlay = ReaderOverlay.TOC
+                            },
+                            onPrevChapter = {
+                                activeOverlay = ReaderOverlay.NONE
+                                viewModel.prevChapter(landAtEnd = false)
+                            },
+                            onNextChapter = {
+                                activeOverlay = ReaderOverlay.NONE
+                                viewModel.nextChapter()
+                            },
+                            hasPrevChapter = uiState.currentChapterIndex > 0,
+                            hasNextChapter = uiState.currentChapterIndex + 1 < maxOf(uiState.chapters.size, uiState.totalChaptersCount),
+                            onOpenSettings = { activeOverlay = ReaderOverlay.SETTINGS },
+                            onOpenScrollSensitivity = { activeOverlay = ReaderOverlay.SCROLL_SENSITIVITY },
+                            onOpenCalibration = {
+                                activeOverlay = ReaderOverlay.NONE
+                                onOpenCalibration()
+                            },
+                            onBackToShelf = {
+                                flushProgressNow()
+                                onBackToShelf()
+                            },
+                            onDismiss = {
+                                viewModel.clearActionNotice()
+                                activeOverlay = ReaderOverlay.NONE
+                            }
+                        )
                     }
-                )
-            }
 
-            ReaderOverlay.TOC -> {
-                ReaderTocOverlay(
-                    chapters = uiState.chapters,
-                    currentChapterIndex = uiState.currentChapterIndex,
-                    invertCrownDirection = settings.invertCrownDirection,
-                    crownScrollSpeed = settings.crownScrollSpeed,
-                    shapeSpec = shapeSpec,
-                    isLocalBook = uiState.book?.isOnlineBook == false,
-                    isLoadingToc = uiState.isLoadingToc,
-                    tocErrorMessage = uiState.tocErrorMessage,
-                    onRefreshToc = if (uiState.book?.isOnlineBook == true) {
-                        { viewModel.refreshOnlineToc() }
-                    } else null,
-                    onSwitchSource = if (uiState.book?.isOnlineBook == true) {
-                        {
-                            viewModel.searchAlternativeSources()
-                            activeOverlay = ReaderOverlay.SWITCH_SOURCE
-                        }
-                    } else null,
-                    onReSplitChapters = if (uiState.book?.isOnlineBook == false) {
-                        { viewModel.reSplitLocalChapters() }
-                    } else null,
-                    onSelectChapter = { idx ->
-                        viewModel.goToChapter(idx, ChapterLanding.START)
-                        activeOverlay = ReaderOverlay.NONE
-                    },
-                    onDismiss = { activeOverlay = ReaderOverlay.NONE }
-                )
-            }
+                    ReaderOverlay.TOC -> {
+                        ReaderTocOverlay(
+                            chapters = uiState.chapters,
+                            currentChapterIndex = uiState.currentChapterIndex,
+                            invertCrownDirection = settings.invertCrownDirection,
+                            crownScrollSpeed = settings.crownScrollSpeed,
+                            shapeSpec = shapeSpec,
+                            isLocalBook = uiState.book?.isOnlineBook == false,
+                            isLoadingToc = uiState.isLoadingToc,
+                            tocErrorMessage = uiState.tocErrorMessage,
+                            onRefreshToc = if (uiState.book?.isOnlineBook == true) {
+                                { viewModel.refreshOnlineToc() }
+                            } else null,
+                            onSwitchSource = if (uiState.book?.isOnlineBook == true) {
+                                {
+                                    viewModel.searchAlternativeSources()
+                                    activeOverlay = ReaderOverlay.SWITCH_SOURCE
+                                }
+                            } else null,
+                            onReSplitChapters = if (uiState.book?.isOnlineBook == false) {
+                                { viewModel.reSplitLocalChapters() }
+                            } else null,
+                            onSelectChapter = { idx ->
+                                viewModel.goToChapter(idx, ChapterLanding.START)
+                                activeOverlay = ReaderOverlay.NONE
+                            },
+                            onDismiss = { activeOverlay = ReaderOverlay.NONE }
+                        )
+                    }
 
-            ReaderOverlay.SETTINGS -> {
-                ReaderSettingsOverlay(
-                    settings = settings,
-                    onUpdateFontSize = { size -> scope.launch { readerPreferences.updateFontSize(size) } },
-                    onUpdateLineHeight = { lh -> scope.launch { readerPreferences.updateLineHeightMultiplier(lh) } },
-                    onUpdatePadding = { pad -> scope.launch { readerPreferences.updateExtraPaddingDp(pad) } },
-                    onUpdateCrownMode = { mode -> toggleReadingModeSafely(mode) },
-                    onUpdateCrownThreshold = { t -> scope.launch { readerPreferences.updateCrownPageThreshold(t) } },
-                    onUpdateCrownSpeed = { s -> scope.launch { readerPreferences.updateCrownScrollSpeed(s) } },
-                    onUpdateInvertDirection = { inv ->
-                        scope.launch { readerPreferences.updateInvertCrownDirection(inv) }
-                    },
-                    onUpdateHaptics = { h ->
-                        if (h) CrownHaptics.tickPageTurn(context)
-                        scope.launch { readerPreferences.updateCrownHaptics(h) }
-                    },
-                    onUpdateKeepScreenOn = { k -> scope.launch { readerPreferences.updateKeepScreenOn(k) } },
-                    onUpdateTextBrightness = { lvl ->
-                        scope.launch { readerPreferences.updateTextBrightnessLevel(lvl) }
-                    },
-                    onOpenScrollSensitivity = { activeOverlay = ReaderOverlay.SCROLL_SENSITIVITY },
-                    onOpenCalibration = {
-                        activeOverlay = ReaderOverlay.NONE
-                        onOpenCalibration()
-                    },
-                    onDismiss = { activeOverlay = ReaderOverlay.QUICK_MENU }
-                )
-            }
+                    ReaderOverlay.SETTINGS -> {
+                        ReaderSettingsOverlay(
+                            settings = settings,
+                            onUpdateFontSize = { size -> scope.launch { readerPreferences.updateFontSize(size) } },
+                            onUpdateLineHeight = { lh -> scope.launch { readerPreferences.updateLineHeightMultiplier(lh) } },
+                            onUpdatePadding = { pad -> scope.launch { readerPreferences.updateExtraPaddingDp(pad) } },
+                            onUpdateCrownMode = { mode -> toggleReadingModeSafely(mode) },
+                            onUpdateCrownThreshold = { t -> scope.launch { readerPreferences.updateCrownPageThreshold(t) } },
+                            onUpdateCrownSpeed = { s -> scope.launch { readerPreferences.updateCrownScrollSpeed(s) } },
+                            onUpdateInvertDirection = { inv ->
+                                scope.launch { readerPreferences.updateInvertCrownDirection(inv) }
+                            },
+                            onUpdateHaptics = { h ->
+                                if (h) CrownHaptics.tickPageTurn(context)
+                                scope.launch { readerPreferences.updateCrownHaptics(h) }
+                            },
+                            onUpdateKeepScreenOn = { k -> scope.launch { readerPreferences.updateKeepScreenOn(k) } },
+                            onUpdateTextBrightness = { lvl ->
+                                scope.launch { readerPreferences.updateTextBrightnessLevel(lvl) }
+                            },
+                            onOpenScrollSensitivity = { activeOverlay = ReaderOverlay.SCROLL_SENSITIVITY },
+                            onOpenCalibration = {
+                                activeOverlay = ReaderOverlay.NONE
+                                onOpenCalibration()
+                            },
+                            onDismiss = { activeOverlay = ReaderOverlay.QUICK_MENU }
+                        )
+                    }
 
-            ReaderOverlay.SCROLL_SENSITIVITY -> {
-                ScrollSensitivityOverlay(
-                    settings = settings,
-                    onUpdateScrollSpeed = { s -> scope.launch { readerPreferences.updateCrownScrollSpeed(s) } },
-                    onToggleInvertDirection = {
-                        scope.launch {
-                            readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
-                        }
-                    },
-                    onDismiss = { activeOverlay = ReaderOverlay.NONE }
-                )
-            }
+                    ReaderOverlay.SCROLL_SENSITIVITY -> {
+                        ScrollSensitivityOverlay(
+                            settings = settings,
+                            onUpdateScrollSpeed = { s -> scope.launch { readerPreferences.updateCrownScrollSpeed(s) } },
+                            onToggleInvertDirection = {
+                                scope.launch {
+                                    readerPreferences.updateInvertCrownDirection(!settings.invertCrownDirection)
+                                }
+                            },
+                            onDismiss = { activeOverlay = ReaderOverlay.NONE }
+                        )
+                    }
 
-            ReaderOverlay.SWITCH_SOURCE -> {
-                ReaderSwitchSourceOverlay(
-                    bookTitle = uiState.book?.title.orEmpty(),
-                    isSearching = uiState.isSearchingAltSources,
-                    candidates = uiState.alternativeSources,
-                    invertCrownDirection = settings.invertCrownDirection,
-                    crownScrollSpeed = settings.crownScrollSpeed,
-                    shapeSpec = shapeSpec,
-                    onSelectCandidate = { cand ->
-                        viewModel.switchToSource(cand) {
-                            activeOverlay = ReaderOverlay.NONE
-                        }
-                    },
-                    onDismiss = { activeOverlay = ReaderOverlay.QUICK_MENU }
-                )
+                    ReaderOverlay.SWITCH_SOURCE -> {
+                        ReaderSwitchSourceOverlay(
+                            bookTitle = uiState.book?.title.orEmpty(),
+                            isSearching = uiState.isSearchingAltSources,
+                            candidates = uiState.alternativeSources,
+                            invertCrownDirection = settings.invertCrownDirection,
+                            crownScrollSpeed = settings.crownScrollSpeed,
+                            shapeSpec = shapeSpec,
+                            onSelectCandidate = { cand ->
+                                viewModel.switchToSource(cand) {
+                                    activeOverlay = ReaderOverlay.NONE
+                                }
+                            },
+                            onDismiss = { activeOverlay = ReaderOverlay.QUICK_MENU }
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CrownAngleProgressBar(progressState: State<Float>) {
+private fun CrownAngleProgressBar(
+    progressState: State<Float>,
+    lowSpec: Boolean
+) {
+    val displayProgress = remember { Animatable(0f) }
+    LaunchedEffect(progressState, lowSpec) {
+        var lastNonZero = 0f
+        snapshotFlow { progressState.value }.collectLatest { target ->
+            if (abs(target) > 0.001f) {
+                lastNonZero = target
+                displayProgress.snapTo(target)
+            } else if (abs(lastNonZero) > 0.001f) {
+                lastNonZero = 0f
+                if (lowSpec) {
+                    displayProgress.snapTo(0f)
+                } else {
+                    displayProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    )
+                }
+            } else {
+                displayProgress.snapTo(0f)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(3.dp)
             .padding(top = 1.dp)
             .drawBehind {
-                val ratio = progressState.value
+                val ratio = displayProgress.value
                 val absRatio = abs(ratio).coerceIn(0f, 1f)
                 if (absRatio > 0.04f) {
                     val barWidth = size.width * absRatio
@@ -1072,6 +1143,13 @@ private fun CrownAngleProgressBar(progressState: State<Float>) {
                         color = color,
                         topLeft = Offset(startX, 0f),
                         size = Size(barWidth, size.height)
+                    )
+                    val capWidth = 2.5.dp.toPx().coerceAtMost(barWidth)
+                    val capX = if (ratio >= 0f) (startX + barWidth - capWidth) else startX
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.72f * absRatio.coerceIn(0.25f, 1f)),
+                        topLeft = Offset(capX, 0f),
+                        size = Size(capWidth, size.height)
                     )
                 }
             }

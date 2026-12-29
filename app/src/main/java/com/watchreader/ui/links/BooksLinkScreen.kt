@@ -45,10 +45,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchToastBanner
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.server.QrCodeGenerator
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosTactileCard
@@ -78,6 +80,7 @@ fun BooksLinkScreen(
     val shapeSpec = rememberScreenShapeSpec(settings)
     val listState = rememberLazyListState()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var copiedToast by remember { mutableStateOf<String?>(null) }
 
@@ -148,11 +151,11 @@ fun BooksLinkScreen(
 
             if (copiedToast != null) {
                 item(key = "toast") {
-                    Text(
+                    WatchToastBanner(
                         text = copiedToast.orEmpty(),
-                        color = WatchPalette.AccentGreen,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center,
+                        isAccent = true,
+                        slideFromTop = true,
+                        lowSpec = lowSpec,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

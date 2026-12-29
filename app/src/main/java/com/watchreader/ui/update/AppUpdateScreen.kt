@@ -3,7 +3,6 @@ package com.watchreader.ui.update
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,6 +46,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.BuildConfig
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
@@ -86,6 +88,7 @@ fun AppUpdateScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     var showConfigOverlay by remember { mutableStateOf(false) }
     var savedApks by remember { mutableStateOf<List<ApkInstallerHelper.SavedApkEntry>>(emptyList()) }
@@ -293,7 +296,7 @@ fun AppUpdateScreen(
                         if (updateState.stage != UpdateStage.UP_TO_DATE) {
                             Spacer(modifier = Modifier.height(5.dp))
                             val mb = if (remote.sizeBytes > 0L) {
-                                String.format("%.2fMB", remote.sizeBytes / (1024.0 * 1024.0))
+                                String.format(Locale.US, "%.2fMB", remote.sizeBytes / (1024.0 * 1024.0))
                             } else "未知大小"
                             Text(
                                 text = "新版本：v${remote.versionName} (c${remote.versionCode}) · $mb",
@@ -320,10 +323,12 @@ fun AppUpdateScreen(
 
                     if (updateState.stage == UpdateStage.DOWNLOADING || updateState.stage == UpdateStage.VERIFYING) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        IosProgressBar(
-                            progress = (updateState.percent / 100f).coerceIn(0.05f, 1f),
-                            color = WatchPalette.AccentBlue
-                        )
+                        key(updateState.stage) {
+                            IosProgressBar(
+                                progress = (updateState.percent / 100f).coerceIn(0.05f, 1f),
+                                color = WatchPalette.AccentBlue
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             if (updateState.stage == UpdateStage.DOWNLOADING) {
@@ -668,20 +673,26 @@ fun AppUpdateScreen(
         }
 
         if (showConfigOverlay) {
-            UpdateUrlConfigOverlay(
-                initialUrl = settings.updateManifestUrl,
-                shapeSpec = shapeSpec,
-                onSave = { newUrl ->
-                    scope.launch {
-                        readerPreferences.updateManifestUrl(newUrl)
-                        showConfigOverlay = false
-                        if (newUrl.isNotBlank()) {
-                            WatchUpdateManager.checkForUpdate(context, newUrl, silent = false)
+            WatchOverlayEntrance(
+                entranceKey = "update_url_config_overlay",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                UpdateUrlConfigOverlay(
+                    initialUrl = settings.updateManifestUrl,
+                    shapeSpec = shapeSpec,
+                    onSave = { newUrl ->
+                        scope.launch {
+                            readerPreferences.updateManifestUrl(newUrl)
+                            showConfigOverlay = false
+                            if (newUrl.isNotBlank()) {
+                                WatchUpdateManager.checkForUpdate(context, newUrl, silent = false)
+                            }
                         }
-                    }
-                },
-                onCancel = { showConfigOverlay = false }
-            )
+                    },
+                    onCancel = { showConfigOverlay = false }
+                )
+            }
         }
     }
 }
@@ -790,11 +801,11 @@ fun ExpandableChangelogBox(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .watchTactilePress(lowSpec = lowSpec) { expanded = !expanded }
             .clip(RoundedCornerShape(10.dp))
             .background(WatchPalette.SurfaceDark)
             .border(0.7.dp, WatchPalette.GlassBorderSubtle, RoundedCornerShape(10.dp))
             .then(if (lowSpec) Modifier else Modifier.animateContentSize())
-            .clickable { expanded = !expanded }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {

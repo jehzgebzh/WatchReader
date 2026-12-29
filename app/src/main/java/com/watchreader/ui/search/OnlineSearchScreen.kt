@@ -56,6 +56,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.watchTactilePress
 import com.watchreader.data.db.BookSourceSummary
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
@@ -63,6 +65,7 @@ import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.cache.OnlineCacheQueueManager
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.BookSelectionWeights
 import com.watchreader.engine.source.OnlineBookResult
 import com.watchreader.engine.source.OnlineSearchEngine
@@ -98,6 +101,7 @@ fun OnlineSearchScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
     val savedBookKeys = remember(books) {
         books.map { it.bookUrl }.filter { it.isNotBlank() }.toSet() +
@@ -399,6 +403,7 @@ fun OnlineSearchScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress(lowSpec = lowSpec) { showSourcePicker = true }
                         .clip(RoundedCornerShape(10.dp))
                         .background(WatchPalette.SurfaceDark)
                         .border(
@@ -406,7 +411,6 @@ fun OnlineSearchScreen(
                             if (pinnedSource != null) WatchPalette.AccentBlue else WatchPalette.Divider,
                             RoundedCornerShape(10.dp)
                         )
-                        .clickable { showSourcePicker = true }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -634,13 +638,13 @@ fun OnlineSearchScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WatchPalette.SurfaceDark)
-                            .clickable {
+                            .watchTactilePress(lowSpec = lowSpec) {
                                 selectedBook = item
                                 addError = null
                                 downloadStatusText = null
                             }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WatchPalette.SurfaceDark)
                             .padding(horizontal = 11.dp, vertical = 9.dp)
                     ) {
                         Row(
@@ -754,7 +758,7 @@ fun OnlineSearchScreen(
                                 text = "清空",
                                 color = WatchPalette.DangerRed,
                                 fontSize = 11.sp,
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.watchTactilePress(lowSpec = lowSpec) {
                                     scope.launch { sourceRepository.clearSearchHistory() }
                                 }
                             )
@@ -766,9 +770,9 @@ fun OnlineSearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .watchTactilePress(lowSpec = lowSpec) { executeSearch(entry.keyword, mode) }
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(WatchPalette.SurfaceDark)
-                                .clickable { executeSearch(entry.keyword, mode) }
                                 .padding(horizontal = 11.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -794,39 +798,50 @@ fun OnlineSearchScreen(
 
         // Source Switcher Overlay
         if (showSourcePicker) {
-            SourcePickerOverlay(
-                sources = sources,
-                activeSourceId = settings.activeSearchSourceId,
-                searchedSourceIds = searchedSourceIds,
-                shapeSpec = shapeSpec,
-                onSelectSource = { selectedId ->
-                    showSourcePicker = false
-                    scope.launch {
-                        if (selectedId > 0L) {
-                            val chosen = sources.firstOrNull { it.id == selectedId }
-                            if (chosen != null && !chosen.enabled) {
-                                sourceRepository.setSourceEnabled(selectedId, true)
+            WatchOverlayEntrance(
+                entranceKey = "search_source_picker",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                SourcePickerOverlay(
+                    sources = sources,
+                    activeSourceId = settings.activeSearchSourceId,
+                    searchedSourceIds = searchedSourceIds,
+                    shapeSpec = shapeSpec,
+                    onSelectSource = { selectedId ->
+                        showSourcePicker = false
+                        scope.launch {
+                            if (selectedId > 0L) {
+                                val chosen = sources.firstOrNull { it.id == selectedId }
+                                if (chosen != null && !chosen.enabled) {
+                                    sourceRepository.setSourceEnabled(selectedId, true)
+                                }
+                            } else {
+                                searchedSourceIds = emptySet()
                             }
-                        } else {
-                            searchedSourceIds = emptySet()
+                            readerPreferences.updateActiveSearchSourceId(selectedId)
+                            if (keyword.isNotBlank()) {
+                                executeSearch(keyword, filterMode, overrideSourceId = selectedId)
+                            }
                         }
-                        readerPreferences.updateActiveSearchSourceId(selectedId)
-                        if (keyword.isNotBlank()) {
-                            executeSearch(keyword, filterMode, overrideSourceId = selectedId)
-                        }
-                    }
-                },
-                onManageSources = {
-                    showSourcePicker = false
-                    onOpenSources()
-                },
-                onDismiss = { showSourcePicker = false }
-            )
+                    },
+                    onManageSources = {
+                        showSourcePicker = false
+                        onOpenSources()
+                    },
+                    onDismiss = { showSourcePicker = false }
+                )
+            }
         }
 
         // Book Detail & Add-to-Shelf Overlay
         val detail = selectedBook
         if (detail != null) {
+            WatchOverlayEntrance(
+                entranceKey = "search_detail_${detail.sourceId}_${detail.bookUrl}",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1096,15 +1111,15 @@ fun OnlineSearchScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(WatchPalette.SurfaceDark)
-                                    .clickable {
+                                    .watchTactilePress(lowSpec = lowSpec) {
                                         if (!isAddingBook) {
                                             selectedBook = m.book
                                             addError = null
                                             downloadStatusText = null
                                         }
                                     }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(WatchPalette.SurfaceDark)
                                     .padding(horizontal = 9.dp, vertical = 7.dp)
                             ) {
                                 Text(
@@ -1137,15 +1152,15 @@ fun OnlineSearchScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(WatchPalette.SurfaceDark)
-                                    .clickable {
+                                    .watchTactilePress(lowSpec = lowSpec) {
                                         if (!isAddingBook) {
                                             selectedBook = m.book
                                             addError = null
                                             downloadStatusText = null
                                         }
                                     }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(WatchPalette.SurfaceDark)
                                     .padding(horizontal = 9.dp, vertical = 7.dp)
                             ) {
                                 Text(
@@ -1167,33 +1182,40 @@ fun OnlineSearchScreen(
                     }
                 }
             }
+            }
         }
         if (showSearchPrefs) {
-            OnlineSearchPrefsOverlay(
-                initialWeights = settings.bookSelectionWeights,
-                initialDownloadChapters = settings.onlineDownloadChapterCount,
-                shapeSpec = shapeSpec,
-                onSave = { newWeights, newChapterCount ->
-                    scope.launch {
-                        readerPreferences.updateBookSelectionWeights(
-                            original = newWeights.safeOriginal,
-                            spinOff = newWeights.safeSpinOff,
-                            fanfic = newWeights.safeFanfic
-                        )
-                        readerPreferences.updateOnlineDownloadChapterCount(newChapterCount)
-                        // Immediately re-sort currently displayed search results with new weights
-                        if (results.isNotEmpty() && keyword.isNotBlank()) {
-                            results = results.sortedByDescending {
-                                SearchResultFilter.relevanceScore(it, keyword, filterMode, newWeights)
+            WatchOverlayEntrance(
+                entranceKey = "search_prefs_overlay",
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                OnlineSearchPrefsOverlay(
+                    initialWeights = settings.bookSelectionWeights,
+                    initialDownloadChapters = settings.onlineDownloadChapterCount,
+                    shapeSpec = shapeSpec,
+                    onSave = { newWeights, newChapterCount ->
+                        scope.launch {
+                            readerPreferences.updateBookSelectionWeights(
+                                original = newWeights.safeOriginal,
+                                spinOff = newWeights.safeSpinOff,
+                                fanfic = newWeights.safeFanfic
+                            )
+                            readerPreferences.updateOnlineDownloadChapterCount(newChapterCount)
+                            // Immediately re-sort currently displayed search results with new weights
+                            if (results.isNotEmpty() && keyword.isNotBlank()) {
+                                results = results.sortedByDescending {
+                                    SearchResultFilter.relevanceScore(it, keyword, filterMode, newWeights)
+                                }
                             }
+                            val cntDesc = if (newChapterCount == 0) "全本" else "${newChapterCount}章"
+                            statusBanner = "已保存：权重 ${newWeights.summaryLabel()} · 下载 $cntDesc"
+                            showSearchPrefs = false
                         }
-                        val cntDesc = if (newChapterCount == 0) "全本" else "${newChapterCount}章"
-                        statusBanner = "已保存：权重 ${newWeights.summaryLabel()} · 下载 $cntDesc"
-                        showSearchPrefs = false
-                    }
-                },
-                onDismiss = { showSearchPrefs = false }
-            )
+                    },
+                    onDismiss = { showSearchPrefs = false }
+                )
+            }
         }
     }
 }
@@ -1523,6 +1545,7 @@ private fun SourcePickerOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress { onSelectSource(0L) }
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (isAllSelected) WatchPalette.AccentGreen.copy(alpha = 0.2f)
@@ -1533,7 +1556,6 @@ private fun SourcePickerOverlay(
                             if (isAllSelected) WatchPalette.AccentGreen else WatchPalette.Divider,
                             RoundedCornerShape(12.dp)
                         )
-                        .clickable { onSelectSource(0L) }
                         .padding(horizontal = 11.dp, vertical = 9.dp)
                 ) {
                     Text(
@@ -1557,6 +1579,7 @@ private fun SourcePickerOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .watchTactilePress { onSelectSource(src.id) }
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (selected) WatchPalette.AccentBlue.copy(alpha = 0.22f)
@@ -1567,7 +1590,6 @@ private fun SourcePickerOverlay(
                             if (selected) WatchPalette.AccentBlue else WatchPalette.Divider,
                             RoundedCornerShape(12.dp)
                         )
-                        .clickable { onSelectSource(src.id) }
                         .padding(horizontal = 11.dp, vertical = 9.dp)
                 ) {
                     Text(

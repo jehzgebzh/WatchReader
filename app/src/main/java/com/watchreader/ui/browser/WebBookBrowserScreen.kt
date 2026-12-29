@@ -10,9 +10,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +67,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
+import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.ui.components.WatchToastBanner
 import com.google.gson.Gson
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
@@ -74,6 +76,7 @@ import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
 import com.watchreader.engine.crown.CrownHaptics
+import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.SourceHttpClient
 import com.watchreader.engine.update.ApkInstallerHelper
 import com.watchreader.engine.web.BrowserDownloadHistoryStore
@@ -91,6 +94,7 @@ import com.watchreader.engine.web.WebViewInstallStage
 import com.watchreader.ui.bookshelf.CompactActionPill
 import com.watchreader.ui.components.IosProgressBar
 import com.watchreader.ui.components.IosTactileCard
+import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.theme.rememberScreenShapeSpec
 import kotlinx.coroutines.Dispatchers
@@ -155,6 +159,7 @@ fun WebBookBrowserScreen(
     val shapeSpec = rememberScreenShapeSpec(settings)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
 
     val hasExplicitInitialUrl = initialUrl.startsWith("http://", ignoreCase = true) ||
         initialUrl.startsWith("https://", ignoreCase = true)
@@ -1125,49 +1130,46 @@ fun WebBookBrowserScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Thin 2dp top loading progress indicator
+            // Thin 2dp top loading progress indicator (draw-phase only — zero layout passes on WebView ticks)
             if (loadProgress in 1..99) {
+                val animatedFraction = animateFloatAsState(
+                    targetValue = (loadProgress / 100f).coerceIn(0f, 1f),
+                    animationSpec = WatchMotion.progressSpec(lowSpec),
+                    label = "webview_load_progress"
+                )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .fillMaxWidth(loadProgress / 100f)
+                        .fillMaxWidth()
                         .height(2.dp)
-                        .background(WatchPalette.AccentBlue)
+                        .drawBehind {
+                            val w = size.width * animatedFraction.value.coerceIn(0f, 1f)
+                            if (w > 0.5f) {
+                                drawRect(
+                                    color = WatchPalette.AccentBlue,
+                                    size = Size(w, size.height)
+                                )
+                            }
+                        }
                 )
             }
 
-            // Transient status / download-rejection toast at top
-            AnimatedVisibility(
-                visible = statusNotice != null || isExtracting,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(
-                        start = shapeSpec.listHorizontalDp,
-                        end = shapeSpec.listHorizontalDp,
-                        top = shapeSpec.readerTopDp + 4.dp
-                    )
-            ) {
-                Box(
+            // Transient status / download-rejection toast at top (GPU-only slide, no FBO alpha/scale over WebView)
+            if (statusNotice != null || isExtracting) {
+                WatchToastBanner(
+                    text = if (isExtracting) "正在分析网页正文与目录..." else statusNotice.orEmpty(),
+                    isDanger = !isExtracting && isNoticeDanger,
+                    applyScale = false,
+                    slideFromTop = true,
+                    lowSpec = lowSpec,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (isNoticeDanger) WatchPalette.DangerRedDark.copy(alpha = 0.94f)
-                            else WatchPalette.SurfaceElevated.copy(alpha = 0.94f)
+                        .align(Alignment.TopCenter)
+                        .padding(
+                            start = shapeSpec.listHorizontalDp,
+                            end = shapeSpec.listHorizontalDp,
+                            top = shapeSpec.readerTopDp + 4.dp
                         )
-                        .border(0.8.dp, WatchPalette.BevelBorderBrush, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (isExtracting) "正在分析网页正文与目录..." else statusNotice.orEmpty(),
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 3
-                    )
-                }
+                )
             }
 
             // In chapter-rescue mode, offer a compact 1-tap pill at bottom-right to send live JS DOM text back to Reader
@@ -1228,6 +1230,12 @@ fun WebBookBrowserScreen(
 
         // Consolidated iOS-style Browser Menu Overlay (#3)
         if (activeOverlay == BrowserOverlay.MENU) {
+            WatchOverlayEntrance(
+                entranceKey = "browser_menu",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1395,20 +1403,34 @@ fun WebBookBrowserScreen(
                     )
                 }
             }
+            }
         }
 
         // Address / Search Input Overlay
         if (activeOverlay == BrowserOverlay.ADDRESS) {
-            BrowserAddressOverlay(
-                initialText = addressInput,
-                shapeSpec = shapeSpec,
-                onNavigate = { navigateTo(it) },
-                onCancel = { activeOverlay = BrowserOverlay.NONE }
-            )
+            WatchOverlayEntrance(
+                entranceKey = "browser_address",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BrowserAddressOverlay(
+                    initialText = addressInput,
+                    shapeSpec = shapeSpec,
+                    onNavigate = { navigateTo(it) },
+                    onCancel = { activeOverlay = BrowserOverlay.NONE }
+                )
+            }
         }
 
         // Persistent Browsing History Overlay (#13)
         if (activeOverlay == BrowserOverlay.HISTORY) {
+            WatchOverlayEntrance(
+                entranceKey = "browser_history",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1488,10 +1510,17 @@ fun WebBookBrowserScreen(
                     }
                 }
             }
+            }
         }
 
         // Proactive Download Sheet (v2.4.0 #1): trigger download on current page or any target resource URL
         if (activeOverlay == BrowserOverlay.PROACTIVE_DOWNLOAD) {
+            WatchOverlayEntrance(
+                entranceKey = "browser_proactive_dl",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1611,10 +1640,17 @@ fun WebBookBrowserScreen(
                     )
                 }
             }
+            }
         }
 
         // Persistent Download History Overlay (v2.3.3)
         if (activeOverlay == BrowserOverlay.DOWNLOADS) {
+            WatchOverlayEntrance(
+                entranceKey = "browser_downloads",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2007,32 +2043,46 @@ fun WebBookBrowserScreen(
                     }
                 }
             }
+            }
         }
 
         // First-launch & on-demand Menu Calibrator Overlay (#3)
         if (activeOverlay == BrowserOverlay.CALIBRATOR) {
-            BrowserMenuCalibratorOverlay(
-                isFirstLaunch = !settings.browserMenuCalibrated,
-                initialSizeDp = settings.browserMenuSizeDp,
-                initialOffsetXDp = settings.browserMenuOffsetXDp,
-                initialOffsetYDp = settings.browserMenuOffsetYDp,
-                shapeSpec = shapeSpec,
-                onSave = { sizeDp, xDp, yDp ->
-                    scope.launch {
-                        readerPreferences.updateBrowserMenuLayout(sizeDp, xDp, yDp, markCalibrated = true)
-                        activeOverlay = BrowserOverlay.NONE
-                        showToast("菜单位置已保存，随时可在菜单中重新调整")
-                    }
-                },
-                onCancel = if (settings.browserMenuCalibrated) {
-                    { activeOverlay = BrowserOverlay.MENU }
-                } else null
-            )
+            WatchOverlayEntrance(
+                entranceKey = "browser_calibrator",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BrowserMenuCalibratorOverlay(
+                    isFirstLaunch = !settings.browserMenuCalibrated,
+                    initialSizeDp = settings.browserMenuSizeDp,
+                    initialOffsetXDp = settings.browserMenuOffsetXDp,
+                    initialOffsetYDp = settings.browserMenuOffsetYDp,
+                    shapeSpec = shapeSpec,
+                    onSave = { sizeDp, xDp, yDp ->
+                        scope.launch {
+                            readerPreferences.updateBrowserMenuLayout(sizeDp, xDp, yDp, markCalibrated = true)
+                            activeOverlay = BrowserOverlay.NONE
+                            showToast("菜单位置已保存，随时可在菜单中重新调整")
+                        }
+                    },
+                    onCancel = if (settings.browserMenuCalibrated) {
+                        { activeOverlay = BrowserOverlay.MENU }
+                    } else null
+                )
+            }
         }
 
         // Chapter analysis & batch download sheet
         val analysis = analysisResult
         if (analysis != null) {
+            WatchOverlayEntrance(
+                entranceKey = "browser_analysis_${analysis.pageUrl}",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2113,11 +2163,18 @@ fun WebBookBrowserScreen(
                     )
                 }
             }
+            }
         }
 
         // Download progress overlay
         if (isDownloading) {
             val p = downloadProgress
+            WatchOverlayEntrance(
+                entranceKey = "browser_dl_progress",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2155,11 +2212,18 @@ fun WebBookBrowserScreen(
                     )
                 }
             }
+            }
         }
 
         // Saved book confirmation banner
         val readyBookId = savedBookId
         if (readyBookId != null && !isDownloading) {
+            WatchOverlayEntrance(
+                entranceKey = "browser_saved_$readyBookId",
+                applyScale = (webView == null),
+                lowSpec = lowSpec,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2200,6 +2264,7 @@ fun WebBookBrowserScreen(
                         )
                     }
                 }
+            }
             }
         }
     }
