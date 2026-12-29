@@ -1045,6 +1045,57 @@ class NativeWebEngineTest {
         }
     }
 
+    @Test
+    fun downloadAllDirectoryChapters_bypassesOld150CapAndStreamsAllChaptersToTxt() = runBlocking {
+        val outDir = tempFolder.newFolder("all_chapters_stream")
+        val totalChapters = 180
+
+        val (serverSocket, running, serverThread) = startTestHttpServer { _, path, _, _, _, send ->
+            if (path.startsWith("/ch/")) {
+                val idx = path.removePrefix("/ch/").toIntOrNull() ?: 1
+                send(
+                    "200 OK",
+                    emptyList(),
+                    "<html><head><title>第${idx}章 章节正文</title></head><body><article><p>这是第${idx}章的完整流式抓取测试正文，山川湖海风声渐起，少年仗剑远行踏破重重迷雾。</p></article></body></html>"
+                )
+            } else {
+                send("404 Not Found", emptyList(), "404")
+            }
+        }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            val chapters = (1..totalChapters).map { i ->
+                WebChapterLink(index = i - 1, title = "第${i}章 风起青萍", url = "$base/ch/$i")
+            }
+            assertEquals(totalChapters, WebBookExtractor.resolveTargetChapters(chapters, WebBookExtractor.DOWNLOAD_ALL_CHAPTERS).size)
+            assertEquals(20, WebBookExtractor.resolveTargetChapters(chapters, 20).size)
+
+            val result = WebBookExtractor.downloadChaptersAsTxt(
+                title = "长篇全本测试",
+                sourceUrl = "$base/toc",
+                summaryHint = "",
+                chapters = chapters,
+                maxChapters = WebBookExtractor.DOWNLOAD_ALL_CHAPTERS,
+                destDir = outDir,
+                politeDelayMs = 0L
+            )
+            assertEquals(totalChapters, result.savedChapters)
+            assertEquals(0, result.skippedChapters)
+            assertTrue(result.file.exists())
+            val fullTxt = result.file.readText(StandardCharsets.UTF_8)
+            assertTrue(fullTxt.contains("这是第1章的完整流式抓取测试正文"))
+            assertTrue("Must bypass old 150-chapter cap", fullTxt.contains("这是第151章的完整流式抓取测试正文"))
+            assertTrue("Must include final chapter 180", fullTxt.contains("这是第180章的完整流式抓取测试正文"))
+            // Verify temporary streaming file was cleaned up
+            assertTrue(outDir.listFiles()?.none { it.name.endsWith(".body.tmp") } == true)
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1_000)
+        }
+    }
+
     private fun parseQueryParams(raw: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         raw.split('&').forEach { pair ->

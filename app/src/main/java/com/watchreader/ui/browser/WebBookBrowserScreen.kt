@@ -592,11 +592,16 @@ fun WebBookBrowserScreen(
 
     fun startChapterDownload(analysis: WebPageAnalysis, maxCount: Int) {
         if (isDownloading) return
+        val totalTarget = if (maxCount <= 0) {
+            minOf(analysis.detectedChapters.size, WebBookExtractor.MAX_BATCH_CHAPTERS)
+        } else {
+            minOf(maxCount, analysis.detectedChapters.size)
+        }
         isDownloading = true
         cancelFlag.set(false)
         savedBanner = null
         savedBookId = null
-        downloadProgress = WebDownloadProgress(0, minOf(maxCount, analysis.detectedChapters.size), "准备抓取...", 0)
+        downloadProgress = WebDownloadProgress(0, totalTarget, "准备抓取...", 0)
 
         scope.launch {
             runCatching {
@@ -1684,7 +1689,9 @@ fun WebBookBrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = shapeSpec.listHeaderInsetDp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1712,25 +1719,35 @@ fun WebBookBrowserScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    val totalDetected = analysis.detectedChapters.size
                     Text(
-                        text = "检测到目录章节：${analysis.detectedChapters.size} 章",
+                        text = "检测到目录章节：$totalDetected 章",
                         color = WatchPalette.AccentBlue,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
-                    if (analysis.detectedChapters.isNotEmpty()) {
+                    if (totalDetected > 0) {
                         CompactActionPill(
-                            text = "下载前 20 章并分章",
+                            text = "直接下载全部目录（共 $totalDetected 章）",
                             accent = true,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { startChapterDownload(analysis, 20) }
+                            onClick = { startChapterDownload(analysis, WebBookExtractor.DOWNLOAD_ALL_CHAPTERS) }
                         )
-                        CompactActionPill(
-                            text = "下载前 50 章并分章",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { startChapterDownload(analysis, 50) }
-                        )
-                        if (analysis.detectedChapters.size > 50) {
+                        if (totalDetected > 20) {
+                            CompactActionPill(
+                                text = "下载前 20 章并分章",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { startChapterDownload(analysis, 20) }
+                            )
+                        }
+                        if (totalDetected > 50) {
+                            CompactActionPill(
+                                text = "下载前 50 章并分章",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { startChapterDownload(analysis, 50) }
+                            )
+                        }
+                        if (totalDetected > 120) {
                             CompactActionPill(
                                 text = "下载前 120 章并分章",
                                 modifier = Modifier.fillMaxWidth(),
@@ -1742,8 +1759,38 @@ fun WebBookBrowserScreen(
                         text = "仅保存当前页正文为 TXT",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
+                            val currentAnalysis = analysis
                             analysisResult = null
-                            analyzeCurrentPage(saveSingleImmediately = true)
+                            if (currentAnalysis.singlePageCharCount >= 30) {
+                                scope.launch {
+                                    isExtracting = true
+                                    runCatching {
+                                        val file = withContext(Dispatchers.IO) {
+                                            WebBookExtractor.saveSinglePageAsTxt(currentAnalysis, booksDir)
+                                        }
+                                        val imported = bookRepository.importLocalFile(file)
+                                        BrowserDownloadHistoryStore.upsert(
+                                            BrowserDownloadRecord(
+                                                fileName = file.name,
+                                                url = currentAnalysis.pageUrl,
+                                                localPath = file.absolutePath,
+                                                extension = "txt",
+                                                sizeBytes = file.length(),
+                                                status = BrowserDownloadStatus.SUCCESS,
+                                                importedBookId = imported.id,
+                                                note = "网页正文抓取入架（${imported.totalChapters}章）"
+                                            )
+                                        )
+                                        savedBookId = imported.id
+                                        savedBanner = "已存为离线书《${imported.title}》（${imported.totalChapters}章）"
+                                    }.onFailure { err ->
+                                        showToast(err.message ?: "网页保存失败", danger = true)
+                                    }
+                                    isExtracting = false
+                                }
+                            } else {
+                                analyzeCurrentPage(saveSingleImmediately = true)
+                            }
                         }
                     )
                 }

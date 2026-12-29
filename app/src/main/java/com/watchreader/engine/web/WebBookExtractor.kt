@@ -76,7 +76,8 @@ data class WebDownloadResult(
  */
 object WebBookExtractor {
 
-    const val MAX_BATCH_CHAPTERS = 150
+    const val MAX_BATCH_CHAPTERS = 10_000
+    const val DOWNLOAD_ALL_CHAPTERS = 0
     private const val POLITE_DELAY_MS = 220L
 
     private val CHAPTER_TITLE_REGEX = Regex(
@@ -384,6 +385,23 @@ object WebBookExtractor {
         return file
     }
 
+    /**
+     * Resolves the chapter slice to download: `maxChapters <= 0` ([DOWNLOAD_ALL_CHAPTERS]) selects
+     * ALL detected directory chapters (up to [MAX_BATCH_CHAPTERS] safety cap).
+     */
+    internal fun resolveTargetChapters(
+        chapters: List<WebChapterLink>,
+        maxChapters: Int
+    ): List<WebChapterLink> {
+        if (chapters.isEmpty()) return emptyList()
+        val limit = if (maxChapters <= 0) {
+            minOf(chapters.size, MAX_BATCH_CHAPTERS)
+        } else {
+            maxChapters.coerceIn(1, MAX_BATCH_CHAPTERS)
+        }
+        return chapters.take(limit)
+    }
+
     suspend fun downloadChaptersAsTxt(
         title: String,
         sourceUrl: String,
@@ -393,125 +411,143 @@ object WebBookExtractor {
         destDir: File,
         sourceId: Long = 0L,
         extraHeaders: Map<String, String> = emptyMap(),
+        politeDelayMs: Long = POLITE_DELAY_MS,
         isCancelled: () -> Boolean = { false },
         onProgress: (WebDownloadProgress) -> Unit = {}
     ): WebDownloadResult = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim().ifBlank { "网页连载" }
-        val targetList = chapters.take(maxChapters.coerceIn(1, MAX_BATCH_CHAPTERS))
+        val targetList = resolveTargetChapters(chapters, maxChapters)
         if (targetList.isEmpty()) {
             throw IllegalStateException("未识别到可下载的章节目录")
         }
 
-        val collected = mutableListOf<Pair<String, String>>()
+        destDir.mkdirs()
+        // Stream chapters directly to a temp file so downloading 1,000+ chapters stays < 64 KB RAM on watches
+        val tempBodyFile = File(destDir, ".webdl_${System.nanoTime()}.body.tmp")
+        var savedCount = 0
+        var firstChapterSnippet = ""
         var skipped = 0
         var stoppedReason: String? = null
 
-        for ((idx, ch) in targetList.withIndex()) {
-            if (isCancelled()) {
-                stoppedReason = "已手动停止，保留已抓取章节"
-                break
+        try {
+            tempBodyFile.bufferedWriter(StandardCharsets.UTF_8).use { bodyWriter ->
+                for ((idx, ch) in targetList.withIndex()) {
+                    if (isCancelled()) {
+                        stoppedReason = "已手动停止，保留已抓取章节"
+                        break
+                    }
+                    onProgress(
+                        WebDownloadProgress(
+                            completed = idx,
+                            total = targetList.size,
+                            currentTitle = ch.title,
+                            succeeded = savedCount
+                        )
+                    )
+
+                    val fetched = runCatching {
+                        fetchFollowingRedirects(
+                            url = ch.url,
+                            refererUrl = sourceUrl,
+                            sourceId = sourceId,
+                            extraHeaders = extraHeaders,
+                            maxMetaRedirects = 1
+                        )
+                    }.getOrNull()
+                    if (fetched == null) {
+                        skipped++
+                    } else if (fetched.code == 401 || fetched.code == 403 || fetched.code == 429) {
+                        stoppedReason = "抓取至「${ch.title}」时遇到 HTTP ${fetched.code} 访问限制，已自动停止"
+                        break
+                    } else if (fetched.code !in 200..299 || fetched.bodyText.isBlank()) {
+                        skipped++
+                    } else {
+                        val finalChUrl = fetched.finalUrl.ifBlank { ch.url }
+                        val doc = Jsoup.parse(fetched.bodyText, finalChUrl)
+                        if (isLikelyChallengePage(doc, fetched.bodyText.lowercase())) {
+                            stoppedReason = "抓取至「${ch.title}」时检测到人机校验页面，已自动停止"
+                            break
+                        }
+                        val standardText = extractMainReadableText(doc)
+                        val text = if (standardText.length >= 20) {
+                            standardText
+                        } else {
+                            val deep = extractDeepChapterContent(fetched.bodyText, finalChUrl, aggressive = false)
+                            if (deep.length > standardText.length) deep else standardText
+                        }
+                        val paywallReason = com.watchreader.engine.source.PaywallDetector.detectReason(
+                            fetched.code, finalChUrl, text
+                        )
+                        if (paywallReason != null) {
+                            stoppedReason = "抓取至「${ch.title}」时遇到付费墙，已自动停止"
+                            break
+                        }
+                        if (text.length >= 20) {
+                            savedCount++
+                            if (firstChapterSnippet.isEmpty()) {
+                                firstChapterSnippet = text.replace("\n", " ").take(130)
+                            }
+                            val normalizedHeading = ensureChapterHeading(savedCount, ch.title)
+                            bodyWriter.write(normalizedHeading)
+                            bodyWriter.write("\n\n")
+                            bodyWriter.write(text)
+                            bodyWriter.write("\n\n")
+                        } else {
+                            skipped++
+                        }
+                    }
+
+                    onProgress(
+                        WebDownloadProgress(
+                            completed = idx + 1,
+                            total = targetList.size,
+                            currentTitle = ch.title,
+                            succeeded = savedCount
+                        )
+                    )
+                    if (politeDelayMs > 0L && idx + 1 < targetList.size) {
+                        delay(politeDelayMs)
+                    }
+                }
             }
-            onProgress(
-                WebDownloadProgress(
-                    completed = idx,
-                    total = targetList.size,
-                    currentTitle = ch.title,
-                    succeeded = collected.size
-                )
-            )
 
-            val fetched = runCatching {
-                fetchFollowingRedirects(
-                    url = ch.url,
-                    refererUrl = sourceUrl,
-                    sourceId = sourceId,
-                    extraHeaders = extraHeaders,
-                    maxMetaRedirects = 1
-                )
-            }.getOrNull()
-            if (fetched == null) {
-                skipped++
-            } else if (fetched.code == 401 || fetched.code == 403 || fetched.code == 429) {
-                stoppedReason = "抓取至「${ch.title}」时遇到 HTTP ${fetched.code} 访问限制，已自动停止"
-                break
-            } else if (fetched.code !in 200..299 || fetched.bodyText.isBlank()) {
-                skipped++
-            } else {
-                val finalChUrl = fetched.finalUrl.ifBlank { ch.url }
-                val doc = Jsoup.parse(fetched.bodyText, finalChUrl)
-                if (isLikelyChallengePage(doc, fetched.bodyText.lowercase())) {
-                    stoppedReason = "抓取至「${ch.title}」时检测到人机校验页面，已自动停止"
-                    break
-                }
-                val standardText = extractMainReadableText(doc)
-                val text = if (standardText.length >= 20) {
-                    standardText
-                } else {
-                    val deep = extractDeepChapterContent(fetched.bodyText, finalChUrl, aggressive = false)
-                    if (deep.length > standardText.length) deep else standardText
-                }
-                val paywallReason = com.watchreader.engine.source.PaywallDetector.detectReason(
-                    fetched.code, finalChUrl, text
-                )
-                if (paywallReason != null) {
-                    stoppedReason = "抓取至「${ch.title}」时遇到付费墙，已自动停止"
-                    break
-                }
-                if (text.length >= 20) {
-                    collected.add(ch.title to text)
-                } else {
-                    skipped++
-                }
+            if (savedCount == 0) {
+                throw IllegalStateException(stoppedReason ?: "未能从目录链接中提取到正文内容，可能目标站点依赖登录或动态加密")
             }
 
-            onProgress(
-                WebDownloadProgress(
-                    completed = idx + 1,
-                    total = targetList.size,
-                    currentTitle = ch.title,
-                    succeeded = collected.size
+            val effectiveSummary = summaryHint.ifBlank { firstChapterSnippet }
+            val file = buildSafeTxtFile(destDir, cleanTitle)
+            file.parentFile?.mkdirs()
+            file.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+                writer.write(
+                    buildHeaderBlock(
+                        title = cleanTitle,
+                        sourceUrl = sourceUrl,
+                        summary = effectiveSummary,
+                        chapterCount = savedCount
+                    )
                 )
-            )
-            if (idx + 1 < targetList.size) {
-                delay(POLITE_DELAY_MS)
-            }
-        }
-
-        if (collected.isEmpty()) {
-            throw IllegalStateException(stoppedReason ?: "未能从目录链接中提取到正文内容，可能目标站点依赖登录或动态加密")
-        }
-
-        val effectiveSummary = summaryHint.ifBlank {
-            collected.first().second.replace("\n", " ").take(130)
-        }
-        val file = buildSafeTxtFile(destDir, cleanTitle)
-        file.parentFile?.mkdirs()
-        file.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
-            writer.write(
-                buildHeaderBlock(
-                    title = cleanTitle,
-                    sourceUrl = sourceUrl,
-                    summary = effectiveSummary,
-                    chapterCount = collected.size
-                )
-            )
-            writer.write("\n\n")
-            collected.forEachIndexed { idx, (rawChTitle, content) ->
-                val normalizedHeading = ensureChapterHeading(idx + 1, rawChTitle)
-                writer.write(normalizedHeading)
                 writer.write("\n\n")
-                writer.write(content)
-                writer.write("\n\n")
+                tempBodyFile.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                    val buf = CharArray(8192)
+                    while (true) {
+                        val n = reader.read(buf)
+                        if (n <= 0) break
+                        writer.write(buf, 0, n)
+                    }
+                }
             }
-        }
 
-        WebDownloadResult(
-            file = file,
-            title = cleanTitle,
-            savedChapters = collected.size,
-            skippedChapters = skipped,
-            stoppedReason = stoppedReason
-        )
+            WebDownloadResult(
+                file = file,
+                title = cleanTitle,
+                savedChapters = savedCount,
+                skippedChapters = skipped,
+                stoppedReason = stoppedReason
+            )
+        } finally {
+            runCatching { tempBodyFile.delete() }
+        }
     }
 
     internal fun detectChapterLinks(doc: Document, pageUrl: String): List<WebChapterLink> {
