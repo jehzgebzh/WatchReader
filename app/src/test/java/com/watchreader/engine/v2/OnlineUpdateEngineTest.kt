@@ -350,6 +350,80 @@ class OnlineUpdateEngineTest {
         }
     }
 
+    @Test
+    fun huaweiWatch_emptyArchiveSignersPassesWhenSha256AndManifestSignerMatch() {
+        val officialCert = "ef5829bfe0525f94d570fc917f9372079df029fb6a9771ba5f0b98040e83fdd1"
+
+        // Huawei HarmonyOS getPackageArchiveInfo returned null signingInfo -> archiveSigners empty,
+        // but APK file SHA-256 was cryptographically verified AND manifest.signerSha256 matches installed app
+        val okDecision = WatchUpdateManager.verifyArchiveSignersDecision(
+            installedSigners = setOf(officialCert),
+            archiveSigners = emptySet(),
+            manifestSignerSha256 = officialCert,
+            fileSha256Verified = true
+        )
+        assertEquals("Huawei Watch verified SHA-256 + matching manifest signer must pass", null, okDecision)
+
+        // If manifest signer mismatches installed cert, MUST reject
+        val badManifest = WatchUpdateManager.verifyArchiveSignersDecision(
+            installedSigners = setOf(officialCert),
+            archiveSigners = emptySet(),
+            manifestSignerSha256 = "0000000000000000000000000000000000000000000000000000000000000000",
+            fileSha256Verified = true
+        )
+        assertTrue("Mismatched manifest signer must reject", badManifest != null && badManifest.contains("拒绝安装"))
+
+        // If file SHA-256 was not verified, MUST reject
+        val unverifiedFile = WatchUpdateManager.verifyArchiveSignersDecision(
+            installedSigners = setOf(officialCert),
+            archiveSigners = emptySet(),
+            manifestSignerSha256 = officialCert,
+            fileSha256Verified = false
+        )
+        assertTrue("Unverified file must reject", unverifiedFile != null)
+    }
+
+    @Test
+    fun huaweiWatch_realSignerMismatchStillRejectedWithShortFingerprintDiagnostic() {
+        val officialCert = "ef5829bfe0525f94d570fc917f9372079df029fb6a9771ba5f0b98040e83fdd1"
+        val debugCert = "deadbeef111122223333444455556666777788889999aaaabbbbccccddddeeee"
+
+        val match = WatchUpdateManager.verifyArchiveSignersDecision(
+            installedSigners = setOf(officialCert),
+            archiveSigners = setOf(officialCert.uppercase()),
+            manifestSignerSha256 = officialCert,
+            fileSha256Verified = true
+        )
+        assertEquals(null, match)
+
+        val mismatch = WatchUpdateManager.verifyArchiveSignersDecision(
+            installedSigners = setOf(debugCert),
+            archiveSigners = setOf(officialCert),
+            manifestSignerSha256 = officialCert,
+            fileSha256Verified = true
+        )
+        assertTrue("Mismatch must include archive short fingerprint", mismatch.orEmpty().contains("ef5829bf"))
+        assertTrue("Mismatch must include installed short fingerprint", mismatch.orEmpty().contains("deadbeef"))
+    }
+
+    @Test
+    fun extractSignerSha256sFromApkJar_handlesUnsignedAndVerifiesRealSignedApk() {
+        // Unsigned file returns empty cleanly without throwing
+        val unsignedFile = tempFolder.newFile("not_an_apk.bin").apply { writeText("plain") }
+        assertTrue(WatchUpdateManager.extractSignerSha256sFromApkJar(unsignedFile).isEmpty())
+
+        // If a signed release APK exists in releases/ota/, prove pure-Java JarFile extracts exact official cert
+        val otaDir = File("..", "releases/ota")
+        val signedApk = otaDir.listFiles()?.firstOrNull { it.name.endsWith("-signed.apk") }
+        if (signedApk != null && signedApk.exists()) {
+            val certs = WatchUpdateManager.extractSignerSha256sFromApkJar(signedApk)
+            assertTrue(
+                "JarFile must extract official cert ef5829bf... from ${signedApk.name}, got $certs",
+                "ef5829bfe0525f94d570fc917f9372079df029fb6a9771ba5f0b98040e83fdd1" in certs
+            )
+        }
+    }
+
     private fun postJson(urlStr: String, json: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"

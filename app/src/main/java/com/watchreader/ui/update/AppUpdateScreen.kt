@@ -254,13 +254,15 @@ fun AppUpdateScreen(
                         if (updateState.stage != UpdateStage.UP_TO_DATE) {
                             Spacer(modifier = Modifier.height(5.dp))
                             val mb = if (remote.sizeBytes > 0L) {
-                                String.format("%.2f MB", remote.sizeBytes / (1024.0 * 1024.0))
+                                String.format("%.2fMB", remote.sizeBytes / (1024.0 * 1024.0))
                             } else "未知大小"
                             Text(
-                                text = "新版本：v${remote.versionName} (code ${remote.versionCode}) · $mb",
+                                text = "新版本：v${remote.versionName} (c${remote.versionCode}) · $mb",
                                 color = WatchPalette.AccentBlue,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (remote.changelog.isNotBlank()) {
@@ -331,6 +333,15 @@ fun AppUpdateScreen(
                                         WatchUpdateManager.startDownloadVerifyAndInstall(context, remote)
                                     }
                                 )
+                                if (WatchUpdateManager.hasReadyVerifiedApk(context) &&
+                                    (updateState.stage == UpdateStage.FAILED || updateState.stage == UpdateStage.WAITING_INSTALL_CONFIRM)
+                                ) {
+                                    CompactActionPill(
+                                        text = "切换系统安装器重试",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { WatchUpdateManager.retryInstallWithAlternateStrategy(context) }
+                                    )
+                                }
                                 if (updateState.stage == UpdateStage.PAUSED || updateState.downloadedBytes > 0L) {
                                     CompactActionPill(
                                         text = "取消并清理临时文件",
