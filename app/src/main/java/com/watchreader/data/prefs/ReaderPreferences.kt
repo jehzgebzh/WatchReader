@@ -25,6 +25,35 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
+enum class BrowserEngineMode(val id: String, val label: String) {
+    AUTO("auto", "自动选择"),
+    BUILTIN_NATIVE("builtin_native", "自带原生浏览器"),
+    SYSTEM_WEBVIEW("system_webview", "系统 WebView");
+
+    companion object {
+        fun fromId(raw: String?): BrowserEngineMode {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) } ?: AUTO
+        }
+
+        /**
+         * Resolves the effective browser engine at runtime:
+         * - [BUILTIN_NATIVE] always runs WatchReader's zero-WebView native browser without initializing WebView.
+         * - [AUTO] / [SYSTEM_WEBVIEW] uses system WebView when active, or safely falls back to [BUILTIN_NATIVE]
+         *   on watches where system WebView is stripped (e.g. Huawei Watch 4 HarmonyOS 4).
+         */
+        fun resolveEffective(
+            preferred: BrowserEngineMode,
+            isSystemWebViewReady: Boolean
+        ): BrowserEngineMode {
+            return when (preferred) {
+                BUILTIN_NATIVE -> BUILTIN_NATIVE
+                AUTO, SYSTEM_WEBVIEW -> if (isSystemWebViewReady) SYSTEM_WEBVIEW else BUILTIN_NATIVE
+            }
+        }
+    }
+}
+
 @Immutable
 data class CustomLinkMemo(
     val id: String = UUID.randomUUID().toString(),
@@ -79,7 +108,9 @@ data class ReaderSettings(
     // v3.0.0 Baroutiao Stage 3 settings: 466x466 round margin tuning + auto-preload next chapters
     val roundMarginMode: String = RoundMarginMode.BALANCED.id,
     val autoPreloadNextChapter: Boolean = true,
-    val autoPreloadChapterCount: Int = ReaderPreferences.DEFAULT_AUTO_PRELOAD_CHAPTERS
+    val autoPreloadChapterCount: Int = ReaderPreferences.DEFAULT_AUTO_PRELOAD_CHAPTERS,
+    // v3.2.5 browser engine mode: AUTO / BUILTIN_NATIVE (WatchReader built-in zero-WebView) / SYSTEM_WEBVIEW
+    val browserEngineMode: String = BrowserEngineMode.AUTO.id
 ) {
     fun applyCrownDirection(delta: Float): Float = if (invertCrownDirection) -delta else delta
 
@@ -177,6 +208,7 @@ class ReaderPreferences(private val context: Context) {
         val ROUND_MARGIN_MODE = stringPreferencesKey("round_margin_mode_v3")
         val AUTO_PRELOAD_NEXT_CHAPTER = booleanPreferencesKey("auto_preload_next_chapter_v3")
         val AUTO_PRELOAD_CHAPTER_COUNT = intPreferencesKey("auto_preload_chapter_count_v3")
+        val BROWSER_ENGINE_MODE = stringPreferencesKey("browser_engine_mode_v3")
     }
 
     private val gson = Gson()
@@ -234,7 +266,8 @@ class ReaderPreferences(private val context: Context) {
             roundMarginMode = prefs[Keys.ROUND_MARGIN_MODE] ?: RoundMarginMode.BALANCED.id,
             autoPreloadNextChapter = prefs[Keys.AUTO_PRELOAD_NEXT_CHAPTER] ?: true,
             autoPreloadChapterCount = (prefs[Keys.AUTO_PRELOAD_CHAPTER_COUNT] ?: DEFAULT_AUTO_PRELOAD_CHAPTERS)
-                .coerceIn(MIN_AUTO_PRELOAD_CHAPTERS, MAX_AUTO_PRELOAD_CHAPTERS)
+                .coerceIn(MIN_AUTO_PRELOAD_CHAPTERS, MAX_AUTO_PRELOAD_CHAPTERS),
+            browserEngineMode = BrowserEngineMode.fromId(prefs[Keys.BROWSER_ENGINE_MODE]).id
         )
     }.distinctUntilChanged()
 
@@ -409,6 +442,10 @@ class ReaderPreferences(private val context: Context) {
 
     suspend fun updateWebViewDownloadUrl(url: String) {
         context.readerDataStore.edit { it[Keys.WEBVIEW_DOWNLOAD_URL] = url.trim().take(512) }
+    }
+
+    suspend fun updateBrowserEngineMode(mode: BrowserEngineMode) {
+        context.readerDataStore.edit { it[Keys.BROWSER_ENGINE_MODE] = mode.id }
     }
 
     suspend fun getWebViewDownloadUrlSnapshot(): String {

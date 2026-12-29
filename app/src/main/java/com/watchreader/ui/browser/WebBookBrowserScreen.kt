@@ -1,7 +1,9 @@
 package com.watchreader.ui.browser
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -70,6 +72,7 @@ import com.watchreader.ui.components.Text
 import com.watchreader.ui.components.WatchOverlayEntrance
 import com.watchreader.ui.components.WatchToastBanner
 import com.google.gson.Gson
+import com.watchreader.data.prefs.BrowserEngineMode
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
@@ -201,10 +204,11 @@ fun WebBookBrowserScreen(
     }
     val gson = remember { Gson() }
 
-    // Trigger centered calibrator on first launch of Browser (#3)
+    // Trigger centered calibrator on first launch of System WebView Browser (#3)
     var firstLaunchChecked by remember { mutableStateOf(false) }
-    LaunchedEffect(settings.browserMenuCalibrated) {
-        if (!firstLaunchChecked) {
+    LaunchedEffect(settings.browserMenuCalibrated, settings.browserEngineMode) {
+        val usingNative = BrowserEngineMode.fromId(settings.browserEngineMode) == BrowserEngineMode.BUILTIN_NATIVE
+        if (!firstLaunchChecked && !usingNative && webViewRef.value != null) {
             firstLaunchChecked = true
             if (!settings.browserMenuCalibrated) {
                 activeOverlay = BrowserOverlay.CALIBRATOR
@@ -223,6 +227,20 @@ fun WebBookBrowserScreen(
     fun showToast(msg: String, danger: Boolean = false) {
         statusNotice = msg
         isNoticeDanger = danger
+    }
+
+    fun openInExternalSystemBrowser(rawUrl: String) {
+        val target = WebBookExtractor.normalizeInputUrl(rawUrl)
+        val launched = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            showToast("当前手表未安装外部系统浏览器，请使用内置浏览器浏览", danger = true)
+        }
     }
 
     fun downloadBrowserFile(
@@ -276,20 +294,30 @@ fun WebBookBrowserScreen(
         showToast("已开始下载：$fileName（支持暂停与断点续传）")
     }
 
-    // Create WebView safely once; short-circuit immediately if WebViewHealthManager already proved
-    // HarmonyOS/ROM has no activated system WebView provider (zero wasted main-thread IPC/crash),
-    // and report any unexpected runtime init crash back to WebViewHealthManager to eliminate false positives.
-    val webView = remember(context) {
-        val knownStatus = WebViewHealthManager.statusFlow.value
-        if (knownStatus is WebViewHealthStatus.Missing) {
-            webViewInitError = knownStatus.reason
+    val preferredEngineMode = BrowserEngineMode.fromId(settings.browserEngineMode)
+    val webViewHealthStatus by WebViewHealthManager.statusFlow.collectAsStateWithLifecycle()
+    val systemWebViewBlockedByHealth = when (val st = webViewHealthStatus) {
+        is WebViewHealthStatus.Missing -> true
+        is WebViewHealthStatus.Unusable -> st.isWhitelistBlocked || !st.disabledPackageName.isNullOrBlank()
+        else -> false
+    }
+    val preferBuiltinNative = preferredEngineMode == BrowserEngineMode.BUILTIN_NATIVE
+
+    // Create WebView safely only when user did NOT choose Built-in Native Browser and system WebView is usable;
+    // skipping WebView allocation in Built-in Native mode saves 40-80 MB RAM on smartwatches.
+    val webView = remember(context, preferBuiltinNative, systemWebViewBlockedByHealth) {
+        if (preferBuiltinNative) {
+            webViewInitError = null
             null
-        } else if (knownStatus is WebViewHealthStatus.Unusable &&
-            (knownStatus.isWhitelistBlocked || !knownStatus.disabledPackageName.isNullOrBlank())
-        ) {
-            webViewInitError = knownStatus.reason
+        } else if (systemWebViewBlockedByHealth) {
+            webViewInitError = when (val st = webViewHealthStatus) {
+                is WebViewHealthStatus.Missing -> st.reason
+                is WebViewHealthStatus.Unusable -> st.reason
+                else -> "当前手表未激活可用的系统 WebView 组件"
+            }
             null
         } else {
+            webViewInitError = null
             runCatching {
                 WebView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(
@@ -647,7 +675,7 @@ fun WebBookBrowserScreen(
             .fillMaxSize()
             .background(WatchPalette.PureBlack)
     ) {
-        if (webViewInitError != null || webView == null) {
+        if (preferBuiltinNative || webViewInitError != null || webView == null) {
             NativeWebBrowserView(
                 currentUrl = currentUrl,
                 sourceId = sourceId,
@@ -657,7 +685,11 @@ fun WebBookBrowserScreen(
                 isExtracting = isExtracting,
                 downloadsCount = downloads.size,
                 historyCount = history.size,
-                webViewNotice = webViewInitError ?: "系统未激活 WebView（适配华为 Watch 4 鸿蒙 4）",
+                webViewNotice = if (preferBuiltinNative) {
+                    "已手动启用腕阅自带原生浏览器（免 WebView · 省内存流畅）"
+                } else {
+                    webViewInitError ?: "系统未激活 WebView（适配华为 Watch 4 鸿蒙 4）"
+                },
                 isOverlayOpen = activeOverlay != BrowserOverlay.NONE || analysisResult != null || savedBookId != null,
                 statusNotice = statusNotice,
                 isNoticeDanger = isNoticeDanger,
@@ -710,6 +742,15 @@ fun WebBookBrowserScreen(
                 onOpenProactiveDownload = { activeOverlay = BrowserOverlay.PROACTIVE_DOWNLOAD },
                 onOpenHistory = { activeOverlay = BrowserOverlay.HISTORY },
                 onOpenWifiAssistant = onOpenWifiAssistant,
+                canSwitchToSystemWebView = !systemWebViewBlockedByHealth && webViewInitError == null,
+                onSwitchToSystemWebView = {
+                    scope.launch {
+                        readerPreferences.updateBrowserEngineMode(BrowserEngineMode.SYSTEM_WEBVIEW)
+                        showToast("已切换为系统 WebView 浏览器")
+                    }
+                },
+                onOpenInExternalBrowser = { targetUrl -> openInExternalSystemBrowser(targetUrl) },
+                onOpenBrowserSettings = onOpenBrowserSettings,
                 onShowToast = { msg, danger -> showToast(msg, danger = danger) },
                 onBack = onBack
             )
@@ -970,6 +1011,27 @@ fun WebBookBrowserScreen(
                                 wv.reload()
                             }
                             activeOverlay = BrowserOverlay.NONE
+                        }
+                    )
+                    CompactActionPill(
+                        text = "切换为自带原生浏览器（免 WebView）",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            activeOverlay = BrowserOverlay.NONE
+                            scope.launch {
+                                readerPreferences.updateBrowserEngineMode(BrowserEngineMode.BUILTIN_NATIVE)
+                                showToast("已切换为腕阅自带原生浏览器")
+                            }
+                        }
+                    )
+                    CompactActionPill(
+                        text = "用手表系统自带浏览器打开当前页",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val target = webViewRef.value?.url?.takeIf { it.isNotBlank() } ?: currentUrl
+                            activeOverlay = BrowserOverlay.NONE
+                            openInExternalSystemBrowser(target)
                         }
                     )
                     CompactActionPill(

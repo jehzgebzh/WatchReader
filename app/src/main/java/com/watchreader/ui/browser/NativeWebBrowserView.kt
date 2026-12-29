@@ -98,6 +98,10 @@ internal fun NativeWebBrowserView(
     onOpenProactiveDownload: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenWifiAssistant: () -> Unit,
+    canSwitchToSystemWebView: Boolean = false,
+    onSwitchToSystemWebView: () -> Unit = {},
+    onOpenInExternalBrowser: (String) -> Unit = {},
+    onOpenBrowserSettings: () -> Unit = {},
     onShowToast: (String, Boolean) -> Unit,
     onBack: () -> Unit
 ) {
@@ -521,6 +525,33 @@ internal fun NativeWebBrowserView(
                         onClick = onOpenHistory
                     )
                 }
+                Spacer(modifier = Modifier.height(5.dp))
+                CompactActionPill(
+                    text = "用手表系统自带浏览器打开当前页",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val target = doc?.url?.ifBlank { urlInput } ?: urlInput
+                        onOpenInExternalBrowser(WebBookExtractor.normalizeInputUrl(target))
+                    }
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                CompactActionPill(
+                    text = if (canSwitchToSystemWebView) "切换为系统 WebView 浏览器" else "系统 WebView 未激活（当前自带模式）",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (canSwitchToSystemWebView) {
+                            onSwitchToSystemWebView()
+                        } else {
+                            onShowToast(webViewNotice.ifBlank { "当前手表未激活系统 WebView，已保持自带原生浏览器" }, false)
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                CompactActionPill(
+                    text = "浏览器设置",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenBrowserSettings
+                )
                 Spacer(modifier = Modifier.height(5.dp))
                 CompactActionPill(
                     text = "用手机 Wi-Fi 助手转书 / 传 Cookie",

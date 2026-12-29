@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.watchreader.ui.components.Text
 import com.watchreader.ui.components.WatchOverlayEntrance
+import com.watchreader.data.prefs.BrowserEngineMode
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.prefs.ReaderSettings
 import com.watchreader.data.repo.BookRepository
@@ -116,7 +117,9 @@ fun BrowserSettingsScreen(
         ) {
             item(key = "header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = shapeSpec.listHeaderInsetDp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -127,6 +130,47 @@ fun BrowserSettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     CompactActionPill(text = "返回", onClick = onBack)
+                }
+            }
+
+            item(key = "browser_engine_mode") {
+                val activeEngineMode = BrowserEngineMode.fromId(settings.browserEngineMode)
+                IosTactileCard(accentGlow = WatchPalette.AccentGreen, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "浏览器内核选项",
+                        color = WatchPalette.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "可直接选用腕阅自带原生浏览器（免 WebView、省内存、支持多引擎搜书），或按系统情况使用 WebView",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(
+                            BrowserEngineMode.BUILTIN_NATIVE to "自带原生浏览器（免 WebView 轻量）",
+                            BrowserEngineMode.AUTO to "自动选择（默认）",
+                            BrowserEngineMode.SYSTEM_WEBVIEW to "系统 WebView（完整网页渲染）"
+                        ).forEach { (mode, label) ->
+                            val isSelected = activeEngineMode == mode
+                            CompactActionPill(
+                                text = if (isSelected) "$label ✓" else label,
+                                accent = isSelected,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    scope.launch {
+                                        readerPreferences.updateBrowserEngineMode(mode)
+                                        statusBanner = "已切换为：${mode.label}"
+                                        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

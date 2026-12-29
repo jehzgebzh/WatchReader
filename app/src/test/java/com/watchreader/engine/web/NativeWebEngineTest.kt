@@ -2,6 +2,7 @@ package com.watchreader.engine.web
 
 import com.watchreader.data.db.BookEntity
 import com.watchreader.data.db.BookSourceEntity
+import com.watchreader.data.prefs.BrowserEngineMode
 import com.watchreader.engine.source.SourceCookieStore
 import com.watchreader.server.LanNetworkInfo
 import com.watchreader.server.LanNetworkKind
@@ -1094,6 +1095,41 @@ class NativeWebEngineTest {
             runCatching { serverSocket.close() }
             serverThread.join(1_000)
         }
+    }
+
+    @Test
+    fun browserEngineModeResolution_honorsBuiltinNativeAndSafeFallback() {
+        assertEquals(BrowserEngineMode.BUILTIN_NATIVE, BrowserEngineMode.fromId("builtin_native"))
+        assertEquals(BrowserEngineMode.SYSTEM_WEBVIEW, BrowserEngineMode.fromId("system_webview"))
+        assertEquals(BrowserEngineMode.AUTO, BrowserEngineMode.fromId("unknown_value"))
+        assertEquals(BrowserEngineMode.AUTO, BrowserEngineMode.fromId(null))
+
+        // Choosing Built-in Native Browser ALWAYS uses zero-WebView engine even when system WebView is available
+        assertEquals(
+            BrowserEngineMode.BUILTIN_NATIVE,
+            BrowserEngineMode.resolveEffective(BrowserEngineMode.BUILTIN_NATIVE, isSystemWebViewReady = true)
+        )
+        assertEquals(
+            BrowserEngineMode.BUILTIN_NATIVE,
+            BrowserEngineMode.resolveEffective(BrowserEngineMode.BUILTIN_NATIVE, isSystemWebViewReady = false)
+        )
+        // AUTO / SYSTEM_WEBVIEW use WebView when ready and safely fall back to Built-in Native on HarmonyOS 4
+        assertEquals(
+            BrowserEngineMode.SYSTEM_WEBVIEW,
+            BrowserEngineMode.resolveEffective(BrowserEngineMode.AUTO, isSystemWebViewReady = true)
+        )
+        assertEquals(
+            BrowserEngineMode.BUILTIN_NATIVE,
+            BrowserEngineMode.resolveEffective(BrowserEngineMode.AUTO, isSystemWebViewReady = false)
+        )
+        assertEquals(
+            BrowserEngineMode.SYSTEM_WEBVIEW,
+            BrowserEngineMode.resolveEffective(BrowserEngineMode.SYSTEM_WEBVIEW, isSystemWebViewReady = true)
+        )
+        assertEquals(
+            BrowserEngineMode.BUILTIN_NATIVE,
+            BrowserEngineMode.resolveEffective(BrowserEngineMode.SYSTEM_WEBVIEW, isSystemWebViewReady = false)
+        )
     }
 
     private fun parseQueryParams(raw: String): Map<String, String> {
