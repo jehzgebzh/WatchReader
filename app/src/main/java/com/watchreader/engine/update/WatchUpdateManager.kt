@@ -102,10 +102,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.2.0（华为 Watch 4 无 WebView 彻底解法：零 WebView 原生网页渲染器 + 表单搜索/登录 + Wi-Fi 助手同步 Cookie）\n" +
-            "• 全新零 WebView 原生网页引擎（NativeWebEngine + NativeWebBrowserView）：彻底不依赖系统 WebView 服务，在华为 Watch 4 最新鸿蒙 4 上直接用原生 Compose 渲染网页标题、分段正文、按需下采样插图、智能上下页/目录翻页与站内可点击链接，包体仍保持 ~2.3MB 轻量 60fps\n" +
-            "• 原生网页 <form> 表单搜索与登录：自动识别网页搜索框与登录表单（含隐藏 CSRF 字段），支持 GET/POST 直接提交与域名级 Cookie 持久化，无需 WebView 即可在小说网站内直接搜书、翻页与直链下载\n" +
-            "• 补齐书源免 WebView 双通道登录：书源登录弹窗支持「免 WebView 探测表单直登并抓 Cookie」；Wi-Fi 无线助手新增「同步书源 Cookie」接口与手机端网页入口，复杂 JS/滑块网站在手机登录后一键同步 Cookie 给手表即可生效\n" +
+        "v3.2.1（零 WebView Cookie 引擎深度加固：RFC 6265 路径/过期解析 + 302 跳转携 Cookie + 重启持久化）\n" +
+            "• 补齐 RFC 6265 Set-Cookie 完整解析：精准解析 302 重定向链每一跳的 Path、缺省路径、Domain、Max-Age 与 Expires（Max-Age 优先，Max-Age=0 或过去时间自动撤销旧凭证，严防路径越权携带）\n" +
+            "• 修复 302 登录后跳转需鉴权页面的 401 缺陷：单次请求重定向链内实时自动传递刚收到的 Set-Cookie，无 CSRF 隐藏字段与多跳登录均一次通过\n" +
+            "• 补齐手表端零 WebView 浏览器 Cookie 磁盘持久化：冷启动自动恢复有效登录态并清理过期项，同时优化表单登录汇总路径限定 VIP Cookie 保存至书源\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**
