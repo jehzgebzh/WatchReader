@@ -56,7 +56,7 @@ import com.watchreader.ui.wifi.WifiTransferScreen
 private sealed interface WatchRoute {
     data object Home : WatchRoute
     data object Bookshelf : WatchRoute
-    data class Reader(val bookId: Long) : WatchRoute
+    data class Reader(val bookId: Long, val openTocOnStart: Boolean = false) : WatchRoute
     data object OnlineSearch : WatchRoute
     data class WebBrowser(
         val initialUrl: String = "",
@@ -225,6 +225,7 @@ fun WatchReaderNavHost(
                         onActivePageChanged = { savedHomePageIndex = it },
                         onOpenBookshelf = { navigate(WatchRoute.Bookshelf) },
                         onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
+                        onOpenBookToc = { bookId -> navigate(WatchRoute.Reader(bookId, openTocOnStart = true)) },
                         onOpenOnlineSearch = { navigate(WatchRoute.OnlineSearch) },
                         onOpenWebBrowser = { navigate(WatchRoute.WebBrowser()) },
                         onOpenSources = { navigate(WatchRoute.Sources) },
@@ -245,6 +246,7 @@ fun WatchReaderNavHost(
                         bookRepository = bookRepository,
                         readerPreferences = readerPreferences,
                         onOpenBook = { bookId -> navigate(WatchRoute.Reader(bookId)) },
+                        onOpenBookToc = { bookId -> navigate(WatchRoute.Reader(bookId, openTocOnStart = true)) },
                         onOpenOnlineSearch = { navigate(WatchRoute.OnlineSearch) },
                         onOpenLocalFiles = { navigate(WatchRoute.LocalFiles) },
                         onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) },
@@ -313,6 +315,7 @@ fun WatchReaderNavHost(
                         sourceRepository = sourceRepository,
                         onlineSearchEngine = onlineSearchEngine,
                         readerPreferences = readerPreferences,
+                        openTocOnStart = route.openTocOnStart,
                         onBackToShelf = { popBackStack() },
                         onOpenCalibration = { navigate(WatchRoute.Calibration) },
                         onOpenCacheQueue = { navigate(WatchRoute.OnlineCacheQueue) },

@@ -97,11 +97,10 @@ object WatchUpdateManager {
      * show expandable/collapsible release notes even before fetching remote latest.json.
      */
     const val CURRENT_VERSION_CHANGELOG =
-        "v3.1.4（修复华为手表 OTA 下载校验误报签名不一致 Bug）\n" +
-            "• 修复华为手表（HarmonyOS / EMUI）OTA 校验误报：修复系统 getPackageArchiveInfo 对 .staged 后缀与 GET_SIGNING_CERTIFICATES 返回空证书导致的「安装包签名证书与当前应用不一致」误判\n" +
-            "• 四重证书提取机制：暂存文件统一采用 .apk 后缀，依次合并读取 signingInfo.apkContentsSigners、signingCertificateHistory、传统 signatures 及纯 Java JarFile V1 证书，彻底摆脱华为 ROM PackageManager 兼容缺陷\n" +
-            "• 已校验安装包秒级复用与华为安装器切换兜底：重试不再重复下载 2MB 安装包，并在更新页提供「切换系统安装器重试」按钮\n" +
-            "• 133/133 单元测试与 lintVitalRelease 全部通过（0 警告）\n" +
+        "v3.1.6（完善在线/本地书架空目录与加载失败时的选章容错与回归测试）\n" +
+            "• 消除空目录/加载失败假死：为选章器补齐 isLoadingToc 与 tocErrorMessage 状态管理，在线书目录拉取失败或为空时明确展示原因并提供一键「重新刷新在线目录」「在线换源」；本地书分章为空或失败时直接提供「重新智能分章」恢复，不再卡在加载中\n" +
+            "• 全链路自由选章（在线书架 + 本地书架）：支持搜章名、输章号直跳、首章/当前/50%/末章/正倒序/±10/±100 快跳与防竞态切章\n" +
+            "• 补齐在线与本地空目录、加载失败、恢复重试与空列表边界全套单元测试，139/139 测试与 lintVitalRelease 全部通过（0 警告）\n" +
             "⚠️ 声明：不可商用！！！纯为爱发电！！！"
 
     /**

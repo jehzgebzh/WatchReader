@@ -154,6 +154,7 @@ fun HomeHubScreen(
     onActivePageChanged: (Int) -> Unit = {},
     onOpenBookshelf: () -> Unit,
     onOpenBook: (Long) -> Unit,
+    onOpenBookToc: (Long) -> Unit = onOpenBook,
     onOpenOnlineSearch: () -> Unit,
     onOpenWebBrowser: () -> Unit,
     onOpenSources: () -> Unit,
@@ -408,6 +409,7 @@ fun HomeHubScreen(
                     },
                     onOpenBookshelf = onOpenBookshelf,
                     onOpenBook = onOpenBook,
+                    onOpenBookToc = onOpenBookToc,
                     onOpenOnlineSearch = onOpenOnlineSearch,
                     onOpenWebBrowser = onOpenWebBrowser,
                     onOpenSources = onOpenSources,
@@ -522,6 +524,7 @@ private fun HorizontalHomePageScaffold(
     onJumpToPage: (Int) -> Unit,
     onOpenBookshelf: () -> Unit,
     onOpenBook: (Long) -> Unit,
+    onOpenBookToc: (Long) -> Unit,
     onOpenOnlineSearch: () -> Unit,
     onOpenWebBrowser: () -> Unit,
     onOpenSources: () -> Unit,
@@ -604,6 +607,7 @@ private fun HorizontalHomePageScaffold(
                         webViewStatus = webViewStatus,
                         webViewInstallProgress = webViewInstallProgress,
                         onOpenBook = onOpenBook,
+                        onOpenBookToc = onOpenBookToc,
                         onOpenBookshelf = onOpenBookshelf,
                         onOpenOnlineSearch = onOpenOnlineSearch,
                         onOpenAppUpdate = onOpenAppUpdate,
@@ -828,6 +832,7 @@ private fun StandaloneReadingHomePage(
     webViewStatus: WebViewHealthStatus,
     webViewInstallProgress: WebViewInstallProgress,
     onOpenBook: (Long) -> Unit,
+    onOpenBookToc: (Long) -> Unit,
     onOpenBookshelf: () -> Unit,
     onOpenOnlineSearch: () -> Unit,
     onOpenAppUpdate: () -> Unit,
@@ -907,12 +912,31 @@ private fun StandaloneReadingHomePage(
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "第 ${recentBook.currentChapterIndex + 1} / ${recentBook.totalChapters.coerceAtLeast(1)} 章",
-                    color = WatchPalette.TextSecondary,
-                    fontSize = 10.sp,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "第 ${recentBook.currentChapterIndex + 1} / ${recentBook.totalChapters.coerceAtLeast(1)} 章",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "选章 ›",
+                        color = WatchPalette.AccentGreen,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(StatusChipShape)
+                            .background(WatchPalette.AccentGreen.copy(alpha = 0.16f))
+                            .clickable { onOpenBookToc(recentBook.id) }
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 IosProgressBar(
                     progress = recentBook.progressPercent / 100f,

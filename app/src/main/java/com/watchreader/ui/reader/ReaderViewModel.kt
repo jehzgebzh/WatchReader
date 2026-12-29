@@ -14,6 +14,7 @@ import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.engine.source.SearchFilterMode
 import com.watchreader.engine.source.SourceType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +41,9 @@ data class ReaderUiState(
     val chapterChangeToken: Int = 0,
     val isLoading: Boolean = true,
     val isForceLoading: Boolean = false,
+    val isLoadingToc: Boolean = false,
     val errorMessage: String? = null,
+    val tocErrorMessage: String? = null,
     val actionNotice: String? = null,
     val isSearchingAltSources: Boolean = false,
     val alternativeSources: List<OnlineBookResult> = emptyList()
@@ -74,6 +77,38 @@ data class ReaderUiState(
             errorMessage = if (chapterText.isBlank()) reason.ifBlank { errorMessage ?: "本章正文为空" } else errorMessage
         )
     }
+
+    /**
+     * Pure TOC loading / loaded / failure state transitions (100% JVM unit-testable):
+     * guarantees `isLoadingToc` never sticks true and surfaces exact errors when TOC is empty/failed.
+     */
+    fun withTocLoading(): ReaderUiState = copy(
+        isLoadingToc = true,
+        tocErrorMessage = null
+    )
+
+    fun withTocLoaded(
+        loadedChapters: List<ChapterEntity>,
+        isOnlineBook: Boolean
+    ): ReaderUiState {
+        val emptyHint = if (loadedChapters.isEmpty()) {
+            if (isOnlineBook) "当前书源暂未解析到章节目录，请刷新目录或换源"
+            else "当前本地书籍暂未解析到章节，请点击「重新智能分章」"
+        } else {
+            null
+        }
+        return copy(
+            chapters = loadedChapters,
+            totalChaptersCount = loadedChapters.size,
+            isLoadingToc = false,
+            tocErrorMessage = emptyHint
+        )
+    }
+
+    fun withTocLoadFailure(reason: String): ReaderUiState = copy(
+        isLoadingToc = false,
+        tocErrorMessage = reason.ifBlank { "章节目录加载失败，请重试" }
+    )
 }
 
 class ReaderViewModel(
@@ -86,6 +121,7 @@ class ReaderViewModel(
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
     private val isCheckingRescuedCache = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var chapterLoadJob: Job? = null
 
     init {
         loadBook()
@@ -138,7 +174,21 @@ class ReaderViewModel(
                 val all = bookRepository.getChapters(bookId)
                 preloadedChapters = all
                 if (all.isEmpty()) {
-                    _uiState.update { it.copy(book = book, isLoading = false, errorMessage = "未解析到有效章节") }
+                    _uiState.update {
+                        it.copy(
+                            book = book,
+                            chapters = emptyList(),
+                            totalChaptersCount = 0,
+                            isLoading = false,
+                            isLoadingToc = false,
+                            errorMessage = "未解析到有效章节",
+                            tocErrorMessage = if (book.isOnlineBook) {
+                                "当前书源暂未解析到章节目录，请刷新目录或换源"
+                            } else {
+                                "当前本地书籍暂未解析到章节，请点击「重新智能分章」"
+                            }
+                        )
+                    }
                     return@launch
                 }
                 activeChapter = all[startIdx.coerceIn(0, all.lastIndex)]
@@ -168,13 +218,17 @@ class ReaderViewModel(
                     // Load full TOC list asynchronously in background if not already loaded
                     if (preloadedChapters == null) {
                         launch {
-                            val all = bookRepository.getChapters(bookId)
-                            _uiState.update {
-                                it.copy(
-                                    chapters = all,
-                                    totalChaptersCount = all.size.coerceAtLeast(it.totalChaptersCount)
-                                )
-                            }
+                            runCatching { bookRepository.getChapters(bookId) }
+                                .onSuccess { all ->
+                                    _uiState.update {
+                                        it.withTocLoaded(all, isOnlineBook = book.isOnlineBook)
+                                    }
+                                }
+                                .onFailure { err ->
+                                    _uiState.update {
+                                        it.withTocLoadFailure("目录读取失败：${err.message ?: "存储异常"}")
+                                    }
+                                }
                         }
                     }
                 }
@@ -197,11 +251,60 @@ class ReaderViewModel(
         }
     }
 
+    /**
+     * Ensures the full TOC list is loaded in memory (for both online and local books) whenever
+     * the user opens the Chapter Picker. Handles empty DB TOCs and load failures gracefully
+     * without leaving a stuck loading spinner.
+     */
+    fun ensureChaptersLoaded() {
+        val state = _uiState.value
+        if (state.isLoadingToc) return
+        if (state.chapters.isNotEmpty() && state.chapters.size >= state.totalChaptersCount) return
+        viewModelScope.launch {
+            _uiState.update { it.withTocLoading() }
+            val book = _uiState.value.book ?: runCatching { bookRepository.getBook(bookId) }.getOrNull()
+            if (book == null) {
+                _uiState.update { it.withTocLoadFailure("书籍不存在或已被移出书架") }
+                return@launch
+            }
+            val dbChaptersResult = runCatching { bookRepository.getChapters(bookId) }
+            val dbChapters = dbChaptersResult.getOrNull()
+            if (dbChapters == null) {
+                val err = dbChaptersResult.exceptionOrNull()
+                _uiState.update {
+                    it.withTocLoadFailure("章节目录读取失败：${err?.message ?: "数据库异常"}")
+                }
+                return@launch
+            }
+            if (dbChapters.isNotEmpty()) {
+                _uiState.update { it.withTocLoaded(dbChapters, isOnlineBook = book.isOnlineBook) }
+                return@launch
+            }
+            // DB has 0 chapters: for online books try refreshing TOC automatically; for local books show re-split hint
+            if (book.isOnlineBook) {
+                runCatching { bookRepository.refreshOnlineBookToc(book.id) }
+                    .onSuccess {
+                        val refreshed = runCatching { bookRepository.getChapters(book.id) }.getOrDefault(emptyList())
+                        _uiState.update { it.withTocLoaded(refreshed, isOnlineBook = true) }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.withTocLoadFailure("在线目录加载失败：${err.message ?: "网络或书源规则异常"}")
+                        }
+                    }
+            } else {
+                _uiState.update { it.withTocLoaded(emptyList(), isOnlineBook = false) }
+            }
+        }
+    }
+
     fun goToChapter(index: Int, landing: ChapterLanding = ChapterLanding.START) {
         val state = _uiState.value
         val book = state.book ?: return
-        viewModelScope.launch {
-            val chapter = state.chapters.getOrNull(index)
+        chapterLoadJob?.cancel()
+        chapterLoadJob = viewModelScope.launch {
+            val chapter = state.chapters.firstOrNull { it.chapterIndex == index }
+                ?: state.chapters.getOrNull(index)
                 ?: bookRepository.getChapterAtIndex(book.id, index)
                 ?: return@launch
             val cleanChapterUrl = extractCleanHttpChapterUrl(book, chapter)
@@ -396,16 +499,20 @@ class ReaderViewModel(
     fun reSplitLocalChapters() {
         val book = _uiState.value.book ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(actionNotice = "正在智能再次分章...") }
+            _uiState.update { it.withTocLoading().copy(actionNotice = "正在智能再次分章...") }
             runCatching { bookRepository.reSplitBookChapters(book.id) }
                 .onSuccess { res ->
+                    val updated = runCatching { bookRepository.getChapters(book.id) }.getOrDefault(emptyList())
                     _uiState.update {
-                        it.copy(actionNotice = "再次分章完成（共 ${res.totalChapters} 章，已定位第 ${res.preservedChapterIndex + 1} 章）")
+                        it.withTocLoaded(updated, isOnlineBook = false).copy(
+                            actionNotice = "再次分章完成（共 ${res.totalChapters} 章，已定位第 ${res.preservedChapterIndex + 1} 章）"
+                        )
                     }
                     loadBook()
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(actionNotice = "再次分章失败：${err.message ?: "文件异常"}") }
+                    val msg = "再次分章失败：${err.message ?: "文件异常"}"
+                    _uiState.update { it.withTocLoadFailure(msg).copy(actionNotice = msg) }
                 }
         }
     }
@@ -414,20 +521,20 @@ class ReaderViewModel(
         val book = _uiState.value.book ?: return
         if (!book.isOnlineBook) return
         viewModelScope.launch {
-            _uiState.update { it.copy(actionNotice = "正在刷新目录...") }
+            _uiState.update { it.withTocLoading().copy(actionNotice = "正在刷新目录...") }
             runCatching { bookRepository.refreshOnlineBookToc(book.id) }
                 .onSuccess { count ->
-                    val updatedChapters = bookRepository.getChapters(book.id)
+                    val updatedChapters = runCatching { bookRepository.getChapters(book.id) }.getOrDefault(emptyList())
                     _uiState.update {
-                        it.copy(
-                            chapters = updatedChapters,
-                            totalChaptersCount = updatedChapters.size,
-                            actionNotice = "目录已更新（共 $count 章）"
+                        it.withTocLoaded(updatedChapters, isOnlineBook = true).copy(
+                            actionNotice = if (updatedChapters.isNotEmpty()) "目录已更新（共 $count 章）"
+                            else "书源未返回有效章节，请尝试换源"
                         )
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(actionNotice = "刷新失败：${err.message ?: "网络异常"}") }
+                    val msg = "在线目录刷新失败：${err.message ?: "网络异常"}"
+                    _uiState.update { it.withTocLoadFailure(msg).copy(actionNotice = msg) }
                 }
         }
     }

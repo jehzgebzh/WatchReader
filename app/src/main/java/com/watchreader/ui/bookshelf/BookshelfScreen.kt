@@ -91,6 +91,7 @@ fun BookshelfScreen(
     bookRepository: BookRepository,
     readerPreferences: ReaderPreferences,
     onOpenBook: (Long) -> Unit,
+    onOpenBookToc: (Long) -> Unit = onOpenBook,
     onOpenOnlineSearch: () -> Unit,
     onOpenLocalFiles: () -> Unit,
     onOpenCacheQueue: () -> Unit,
@@ -325,6 +326,7 @@ fun BookshelfScreen(
                     BookItemCard(
                         book = book,
                         onClick = { onOpenBook(book.id) },
+                        onOpenTocClick = { onOpenBookToc(book.id) },
                         onLongClick = { pendingManageBook = book },
                         onManageClick = { pendingManageBook = book }
                     )
@@ -373,10 +375,20 @@ fun BookshelfScreen(
                         fontSize = 10.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    CompactActionPill(
+                        text = "自由选择想看章节（${targetBook.totalChapters.coerceAtLeast(1)}章）›",
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val id = targetBook.id
+                            pendingManageBook = null
+                            onOpenBookToc(id)
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
                     if (targetBook.isOnlineBook) {
                         CompactActionPill(
                             text = "整本加入后台缓存队列（断点续传）",
-                            accent = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 scope.launch {
@@ -456,6 +468,7 @@ private val BookCardShape = RoundedCornerShape(14.dp)
 private fun BookItemCard(
     book: BookEntity,
     onClick: () -> Unit,
+    onOpenTocClick: () -> Unit,
     onLongClick: () -> Unit,
     onManageClick: () -> Unit
 ) {
@@ -529,11 +542,22 @@ private fun BookItemCard(
             color = if (book.isOnlineBook) WatchPalette.AccentGreen else WatchPalette.AccentBlue
         )
         Spacer(modifier = Modifier.height(6.dp))
-        CompactActionPill(
-            text = "再次分章 / 管理",
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            onClick = onManageClick
-        )
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            CompactActionPill(
+                text = "选章节",
+                accent = true,
+                modifier = Modifier.weight(1f),
+                onClick = onOpenTocClick
+            )
+            CompactActionPill(
+                text = "管理/分章",
+                modifier = Modifier.weight(1f),
+                onClick = onManageClick
+            )
+        }
     }
 }
 

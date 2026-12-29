@@ -106,6 +106,7 @@ fun ReaderScreen(
     sourceRepository: SourceRepository,
     onlineSearchEngine: OnlineSearchEngine,
     readerPreferences: ReaderPreferences,
+    openTocOnStart: Boolean = false,
     onBackToShelf: () -> Unit,
     onOpenCalibration: () -> Unit,
     onOpenCacheQueue: () -> Unit,
@@ -134,8 +135,16 @@ fun ReaderScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var activeOverlay by remember { mutableStateOf(ReaderOverlay.NONE) }
+    var activeOverlay by remember(bookId, openTocOnStart) {
+        mutableStateOf(if (openTocOnStart) ReaderOverlay.TOC else ReaderOverlay.NONE)
+    }
     val latestOverlay by rememberUpdatedState(activeOverlay)
+
+    LaunchedEffect(activeOverlay, bookId) {
+        if (activeOverlay == ReaderOverlay.TOC) {
+            viewModel.ensureChaptersLoaded()
+        }
+    }
 
     var currentPageIndex by remember { mutableIntStateOf(0) }
     val currentCharOffsetRef = remember { IntArray(1) }
@@ -414,8 +423,16 @@ fun ReaderScreen(
                             )
                         }
                         CompactActionPill(
-                            text = "重试加载本章",
+                            text = "自由选章 / 切换其他章节",
                             accent = book?.isOnlineBook != true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                viewModel.ensureChaptersLoaded()
+                                activeOverlay = ReaderOverlay.TOC
+                            }
+                        )
+                        CompactActionPill(
+                            text = "重试加载本章",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { viewModel.retryCurrentChapter() }
                         )
@@ -460,7 +477,7 @@ fun ReaderScreen(
                             bottom = shapeSpec.readerBottomDp
                         )
                 ) {
-                    // Top status bar: chapter title + isolated clock/battery leaf (zero full-screen recompose on tick!)
+                    // Top status bar: 1-tap chapter title opens Free Chapter Picker + isolated clock/battery leaf
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -470,12 +487,17 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = uiState.currentChapterTitle,
+                            text = uiState.currentChapterTitle.ifBlank { "选择章节" },
                             color = WatchPalette.TextSecondary,
                             fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    viewModel.ensureChaptersLoaded()
+                                    activeOverlay = ReaderOverlay.TOC
+                                }
                         )
                         ReaderClockAndBatteryText(
                             context = context,
@@ -781,10 +803,22 @@ fun ReaderScreen(
                                 fontSize = 9.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        viewModel.ensureChaptersLoaded()
+                                        activeOverlay = ReaderOverlay.TOC
+                                    }
                             )
                         } else {
-                            Box(modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        viewModel.ensureChaptersLoaded()
+                                        activeOverlay = ReaderOverlay.TOC
+                                    }
+                            ) {
                                 ScrollListProgressText(
                                     listState = scrollListState,
                                     paragraphCount = scrollParagraphs.size.coerceAtLeast(1),
@@ -794,6 +828,20 @@ fun ReaderScreen(
                                 )
                             }
                         }
+                        Text(
+                            text = "选章",
+                            color = WatchPalette.AccentGreen,
+                            fontSize = 9.5.sp,
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(WatchPalette.SurfaceDark)
+                                .clickable {
+                                    viewModel.ensureChaptersLoaded()
+                                    activeOverlay = ReaderOverlay.TOC
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
                         Text(
                             text = "${settings.crownMode.shortLabel}⇄",
                             color = WatchPalette.AccentBlue,
@@ -883,7 +931,20 @@ fun ReaderScreen(
                         viewModel.searchAlternativeSources()
                         activeOverlay = ReaderOverlay.SWITCH_SOURCE
                     },
-                    onOpenToc = { activeOverlay = ReaderOverlay.TOC },
+                    onOpenToc = {
+                        viewModel.ensureChaptersLoaded()
+                        activeOverlay = ReaderOverlay.TOC
+                    },
+                    onPrevChapter = {
+                        activeOverlay = ReaderOverlay.NONE
+                        viewModel.prevChapter(landAtEnd = false)
+                    },
+                    onNextChapter = {
+                        activeOverlay = ReaderOverlay.NONE
+                        viewModel.nextChapter()
+                    },
+                    hasPrevChapter = uiState.currentChapterIndex > 0,
+                    hasNextChapter = uiState.currentChapterIndex + 1 < maxOf(uiState.chapters.size, uiState.totalChaptersCount),
                     onOpenSettings = { activeOverlay = ReaderOverlay.SETTINGS },
                     onOpenScrollSensitivity = { activeOverlay = ReaderOverlay.SCROLL_SENSITIVITY },
                     onOpenCalibration = {
@@ -909,15 +970,25 @@ fun ReaderScreen(
                     crownScrollSpeed = settings.crownScrollSpeed,
                     shapeSpec = shapeSpec,
                     isLocalBook = uiState.book?.isOnlineBook == false,
-                    onReSplitChapters = {
-                        viewModel.reSplitLocalChapters()
-                        activeOverlay = ReaderOverlay.QUICK_MENU
-                    },
+                    isLoadingToc = uiState.isLoadingToc,
+                    tocErrorMessage = uiState.tocErrorMessage,
+                    onRefreshToc = if (uiState.book?.isOnlineBook == true) {
+                        { viewModel.refreshOnlineToc() }
+                    } else null,
+                    onSwitchSource = if (uiState.book?.isOnlineBook == true) {
+                        {
+                            viewModel.searchAlternativeSources()
+                            activeOverlay = ReaderOverlay.SWITCH_SOURCE
+                        }
+                    } else null,
+                    onReSplitChapters = if (uiState.book?.isOnlineBook == false) {
+                        { viewModel.reSplitLocalChapters() }
+                    } else null,
                     onSelectChapter = { idx ->
                         viewModel.goToChapter(idx, ChapterLanding.START)
                         activeOverlay = ReaderOverlay.NONE
                     },
-                    onDismiss = { activeOverlay = ReaderOverlay.QUICK_MENU }
+                    onDismiss = { activeOverlay = ReaderOverlay.NONE }
                 )
             }
 

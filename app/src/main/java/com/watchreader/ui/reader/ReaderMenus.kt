@@ -1,6 +1,7 @@
 package com.watchreader.ui.reader
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,18 +18,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import com.watchreader.ui.components.Text
 import com.watchreader.data.db.ChapterEntity
 import com.watchreader.data.prefs.ReaderSettings
@@ -66,6 +79,10 @@ fun ReaderQuickMenuOverlay(
     onOpenCacheQueue: () -> Unit = {},
     onOpenSwitchSource: () -> Unit,
     onOpenToc: () -> Unit,
+    onPrevChapter: () -> Unit = {},
+    onNextChapter: () -> Unit = {},
+    hasPrevChapter: Boolean = false,
+    hasNextChapter: Boolean = false,
     onOpenSettings: () -> Unit,
     onOpenScrollSensitivity: () -> Unit,
     onOpenCalibration: () -> Unit,
@@ -111,9 +128,38 @@ fun ReaderQuickMenuOverlay(
                 modifier = Modifier.padding(horizontal = shapeSpec.listHeaderInsetDp)
             )
 
+            // Primary chapter selection entry right at the top for both online and local books
+            CompactActionPill(
+                text = "自由选章 / 章节目录 ($chapterCount 章) ›",
+                accent = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onOpenToc
+            )
+
+            if (hasPrevChapter || hasNextChapter) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (hasPrevChapter) {
+                        CompactActionPill(
+                            text = "‹ 上一章",
+                            modifier = Modifier.weight(1f),
+                            onClick = onPrevChapter
+                        )
+                    }
+                    if (hasNextChapter) {
+                        CompactActionPill(
+                            text = "下一章 ›",
+                            modifier = Modifier.weight(1f),
+                            onClick = onNextChapter
+                        )
+                    }
+                }
+            }
+
             CompactActionPill(
                 text = "阅读模式：${currentMode.displayName} ⇄",
-                accent = true,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onToggleCrownMode
             )
@@ -192,11 +238,6 @@ fun ReaderQuickMenuOverlay(
             }
 
             CompactActionPill(
-                text = "章节目录 ($chapterCount 章)",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onOpenToc
-            )
-            CompactActionPill(
                 text = "排版与表冠设置",
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onOpenSettings
@@ -228,6 +269,10 @@ fun ReaderQuickMenuOverlay(
     }
 }
 
+private val TocSearchShape = RoundedCornerShape(10.dp)
+private val TocRowShape = RoundedCornerShape(9.dp)
+private val TocChipShape = RoundedCornerShape(8.dp)
+
 @Composable
 fun ReaderTocOverlay(
     chapters: List<ChapterEntity>,
@@ -235,18 +280,43 @@ fun ReaderTocOverlay(
     invertCrownDirection: Boolean,
     crownScrollSpeed: Float,
     isLocalBook: Boolean = false,
+    isLoadingToc: Boolean = false,
+    tocErrorMessage: String? = null,
+    onRefreshToc: (() -> Unit)? = null,
+    onSwitchSource: (() -> Unit)? = null,
     onReSplitChapters: (() -> Unit)? = null,
     onSelectChapter: (Int) -> Unit,
     onDismiss: () -> Unit,
     shapeSpec: com.watchreader.ui.theme.ScreenShapeSpec = rememberScreenShapeSpec()
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
     val latestInvert by rememberUpdatedState(invertCrownDirection)
     val latestSpeed by rememberUpdatedState(crownScrollSpeed)
 
-    LaunchedEffect(currentChapterIndex) {
-        if (currentChapterIndex in chapters.indices) {
-            listState.scrollToItem(currentChapterIndex)
+    var searchQuery by remember { mutableStateOf("") }
+    var reverseOrder by remember { mutableStateOf(false) }
+
+    val displayedChapters = remember(chapters, searchQuery, reverseOrder) {
+        ChapterPickerHelper.filterAndSortChapters(
+            chapters = chapters,
+            rawQuery = searchQuery,
+            reverseOrder = reverseOrder
+        )
+    }
+    val directJumpIndex = remember(searchQuery, chapters.size) {
+        ChapterPickerHelper.parseDirectChapterIndex(searchQuery, chapters.size)
+    }
+    val directJumpChapter = remember(directJumpIndex, chapters) {
+        directJumpIndex?.let { idx -> chapters.firstOrNull { it.chapterIndex == idx } ?: chapters.getOrNull(idx) }
+    }
+
+    // Center initial viewport cleanly on the currently active chapter
+    LaunchedEffect(chapters.size, currentChapterIndex) {
+        if (chapters.isNotEmpty() && searchQuery.isBlank()) {
+            val pos = ChapterPickerHelper.findDisplayPosition(displayedChapters, currentChapterIndex)
+            listState.scrollToItem(pos)
         }
     }
 
@@ -257,6 +327,23 @@ fun ReaderTocOverlay(
             },
             onFrameDelta = { delta -> listState.dispatchRawDelta(delta) }
         )
+    }
+
+    fun scrollToChapterIndex(targetIdx: Int) {
+        val pos = ChapterPickerHelper.findDisplayPosition(displayedChapters, targetIdx)
+        scope.launch { listState.scrollToItem(pos) }
+    }
+
+    fun stepVisibleViewport(delta: Int) {
+        if (displayedChapters.isEmpty()) return
+        val firstVis = listState.firstVisibleItemIndex.coerceIn(0, displayedChapters.lastIndex)
+        val curChIdx = displayedChapters[firstVis].chapterIndex
+        val nextChIdx = ChapterPickerHelper.computeSteppedChapterIndex(
+            currentIndex = curChIdx,
+            delta = if (reverseOrder) -delta else delta,
+            totalChapters = chapters.size
+        )
+        scrollToChapterIndex(nextChIdx)
     }
 
     Column(
@@ -270,60 +357,342 @@ fun ReaderTocOverlay(
                 bottom = if (shapeSpec.isRound) shapeSpec.listVerticalEdgeDp else shapeSpec.readerBottomDp
             )
     ) {
+        // Header row safely contracted inside round dial top chord
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = shapeSpec.listHeaderInsetDp)
-                .padding(bottom = 6.dp),
+                .padding(bottom = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "目录 (${chapters.size}章)",
+                text = "选章 (${chapters.size}章)",
                 color = WatchPalette.TextPrimary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (onReSplitChapters != null) {
-                    CompactActionPill(text = "重分章", accent = true, onClick = onReSplitChapters)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isLocalBook && onReSplitChapters != null) {
+                    CompactActionPill(text = "重分章", onClick = onReSplitChapters)
+                } else if (!isLocalBook && onRefreshToc != null) {
+                    CompactActionPill(text = "刷新", onClick = onRefreshToc)
                 }
                 CompactActionPill(text = "返回", onClick = onDismiss)
             }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+        // Search / Direct chapter-number jump input (works identically for online & local books)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(TocSearchShape)
+                .background(WatchPalette.SurfaceDark)
+                .border(0.75.dp, WatchPalette.BevelBorderFlat, TocSearchShape)
+                .padding(horizontal = 8.dp, vertical = 5.5.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(chapters, key = { it.chapterIndex }) { chapter ->
-                val isCurrent = chapter.chapterIndex == currentChapterIndex
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isCurrent) WatchPalette.AccentBlue.copy(alpha = 0.2f)
-                            else WatchPalette.SurfaceDark
-                        )
-                        .clickable { onSelectChapter(chapter.chapterIndex) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                ) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (searchQuery.isEmpty()) {
                     Text(
-                        text = chapter.title,
-                        color = if (isCurrent) WatchPalette.AccentBlue else WatchPalette.TextPrimary,
-                        fontSize = 12.sp,
+                        text = "搜章名或输章号直跳（如 100）",
+                        color = WatchPalette.TextSecondary,
+                        fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = WatchPalette.TextPrimary, fontSize = 11.5.sp),
+                    cursorBrush = SolidColor(WatchPalette.AccentBlue),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            keyboardController?.hide()
+                            directJumpChapter?.let { onSelectChapter(it.chapterIndex) }
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                Text(
+                    text = "清空",
+                    color = WatchPalette.AccentBlue,
+                    fontSize = 9.5.sp,
+                    modifier = Modifier
+                        .clickable { searchQuery = "" }
+                        .padding(start = 6.dp)
+                )
             }
         }
+
+        // Instant 1-tap direct jump pill whenever user typed a chapter number
+        if (directJumpChapter != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            CompactActionPill(
+                text = "直跳第 ${directJumpChapter.chapterIndex + 1} 章：${directJumpChapter.title}",
+                accent = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    keyboardController?.hide()
+                    onSelectChapter(directJumpChapter.chapterIndex)
+                }
+            )
+        }
+
+        // Quick-jump toolbar (zero typing needed on tiny watch screens!)
+        if (chapters.size > 1) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TocMiniChip(
+                    text = "首章",
+                    modifier = Modifier.weight(1f),
+                    onClick = { scrollToChapterIndex(0) }
+                )
+                TocMiniChip(
+                    text = "当前",
+                    accent = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { scrollToChapterIndex(currentChapterIndex) }
+                )
+                TocMiniChip(
+                    text = "50%",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        scrollToChapterIndex(
+                            ChapterPickerHelper.computePercentChapterIndex(0.5f, chapters.size)
+                        )
+                    }
+                )
+                TocMiniChip(
+                    text = "末章",
+                    modifier = Modifier.weight(1f),
+                    onClick = { scrollToChapterIndex(chapters.lastIndex) }
+                )
+                TocMiniChip(
+                    text = if (reverseOrder) "倒序" else "正序",
+                    accent = reverseOrder,
+                    modifier = Modifier.weight(1.1f),
+                    onClick = { reverseOrder = !reverseOrder }
+                )
+            }
+            if (chapters.size >= 25 && searchQuery.isBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (chapters.size >= 120) {
+                        TocMiniChip(text = "-100", modifier = Modifier.weight(1f)) { stepVisibleViewport(-100) }
+                    }
+                    TocMiniChip(text = "-10", modifier = Modifier.weight(1f)) { stepVisibleViewport(-10) }
+                    TocMiniChip(text = "+10", modifier = Modifier.weight(1f)) { stepVisibleViewport(10) }
+                    if (chapters.size >= 120) {
+                        TocMiniChip(text = "+100", modifier = Modifier.weight(1f)) { stepVisibleViewport(100) }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(5.dp))
+
+        val displayState = ChapterPickerHelper.resolveTocDisplayState(
+            totalChapters = chapters.size,
+            displayedCount = displayedChapters.size,
+            isLoadingToc = isLoadingToc,
+            tocErrorMessage = tocErrorMessage,
+            rawQuery = searchQuery
+        )
+
+        if (displayState != TocDisplayState.CONTENT) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                when (displayState) {
+                    TocDisplayState.LOADING -> {
+                        Text(
+                            text = if (isLocalBook) "正在解析本地章节目录..." else "正在加载在线章节目录...",
+                            color = WatchPalette.TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+
+                    TocDisplayState.ERROR, TocDisplayState.EMPTY_BOOK_TOC -> {
+                        val isErr = displayState == TocDisplayState.ERROR
+                        val msg = tocErrorMessage?.takeIf { it.isNotBlank() } ?: if (isLocalBook) {
+                            "当前本地书籍暂未解析到章节，可尝试重新智能分章"
+                        } else {
+                            "当前书源暂未解析到章节目录，可尝试刷新目录或换源"
+                        }
+                        Text(
+                            text = msg,
+                            color = if (isErr) WatchPalette.DangerRed else WatchPalette.AccentAmber,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (isLocalBook) {
+                            if (onReSplitChapters != null) {
+                                CompactActionPill(
+                                    text = "重新智能分章",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = onReSplitChapters
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                            }
+                        } else {
+                            if (onRefreshToc != null) {
+                                CompactActionPill(
+                                    text = "重新刷新在线目录",
+                                    accent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = onRefreshToc
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                            }
+                            if (onSwitchSource != null) {
+                                CompactActionPill(
+                                    text = "在线换源",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = onSwitchSource
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                            }
+                        }
+                        CompactActionPill(
+                            text = "返回阅读",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onDismiss
+                        )
+                    }
+
+                    TocDisplayState.EMPTY_SEARCH_RESULT -> {
+                        Text(
+                            text = "未找到匹配「$searchQuery」的章节",
+                            color = WatchPalette.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Spacer(modifier = Modifier.height(7.dp))
+                        CompactActionPill(
+                            text = "清空搜索条件",
+                            accent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { searchQuery = "" }
+                        )
+                    }
+
+                    TocDisplayState.CONTENT -> Unit
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.5.dp)
+            ) {
+                items(
+                    items = displayedChapters,
+                    key = { it.chapterIndex },
+                    contentType = { "toc_row" }
+                ) { chapter ->
+                    val isCurrent = chapter.chapterIndex == currentChapterIndex
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(TocRowShape)
+                            .background(
+                                if (isCurrent) WatchPalette.AccentBlue.copy(alpha = 0.22f)
+                                else WatchPalette.CardSurfaceFlat
+                            )
+                            .border(
+                                width = 0.7.dp,
+                                color = if (isCurrent) WatchPalette.AccentBlue.copy(alpha = 0.55f) else WatchPalette.BevelBorderFlat,
+                                shape = TocRowShape
+                            )
+                            .clickable {
+                                keyboardController?.hide()
+                                onSelectChapter(chapter.chapterIndex)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${chapter.chapterIndex + 1}. ",
+                            color = if (isCurrent) WatchPalette.AccentBlue else WatchPalette.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = chapter.title,
+                            color = if (isCurrent) WatchPalette.AccentBlue else WatchPalette.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isCurrent) {
+                            Text(
+                                text = "当前",
+                                color = WatchPalette.AccentBlue,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TocMiniChip(
+    text: String,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(TocChipShape)
+            .background(if (accent) WatchPalette.AccentBlue.copy(alpha = 0.22f) else WatchPalette.SurfaceDark)
+            .border(
+                0.7.dp,
+                if (accent) WatchPalette.AccentBlue.copy(alpha = 0.55f) else WatchPalette.BevelBorderFlat,
+                TocChipShape
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (accent) WatchPalette.AccentBlue else WatchPalette.TextPrimary,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
