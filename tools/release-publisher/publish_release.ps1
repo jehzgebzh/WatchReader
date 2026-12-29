@@ -328,9 +328,12 @@ Copy-Item -Force $ApkPath $otaApkPath
 $archiveApkPath = Join-Path $repoRoot "releases\WatchReader-v$actualVerName-signed.apk"
 Copy-Item -Force $ApkPath $archiveApkPath
 if ($CopyToDesktop) {
-    $desktopApk = Join-Path ([Environment]::GetFolderPath('Desktop')) $releaseApkName
+    $desktopAppDir = Join-Path ([Environment]::GetFolderPath('Desktop')) "应用"
+    if (-not (Test-Path $desktopAppDir)) { New-Item -ItemType Directory -Force -Path $desktopAppDir | Out-Null }
+    $desktopApkName = "v${actualVerName}_code${actualVerCode}_WatchReader-signed.apk"
+    $desktopApk = Join-Path $desktopAppDir $desktopApkName
     Copy-Item -Force $ApkPath $desktopApk
-    Write-Host "  已同步至电脑桌面：$desktopApk"
+    Write-Host "  已同步至电脑桌面\应用（按版本号排列）：$desktopApk"
 }
 
 # Compute final apkUrl in manifest
