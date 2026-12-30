@@ -35,13 +35,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.device.WatchPerfProfile
+import com.watchreader.ui.theme.LocalWatchHapticsEnabled
 import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 
@@ -73,14 +77,18 @@ fun Modifier.watchTactileScale(
 }
 
 /**
- * Attaches tactile GPU press scaling and click handling without drawing unclipped debug overlays.
+ * Attaches tactile GPU press scaling, optional haptic tick, and click handling without unclipped overlays.
  */
 fun Modifier.watchTactilePress(
     enabled: Boolean = true,
     lowSpec: Boolean = WatchPerfProfile.current.isLowSpecSmoothMode,
+    hapticFeedback: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
+    val hapticsEnabled = LocalWatchHapticsEnabled.current
+    val context = LocalContext.current
+    val view = LocalView.current
     this
         .watchTactileScale(
             interactionSource = interactionSource,
@@ -91,7 +99,12 @@ fun Modifier.watchTactilePress(
             interactionSource = interactionSource,
             indication = null,
             enabled = enabled,
-            onClick = onClick
+            onClick = {
+                if (hapticFeedback && hapticsEnabled) {
+                    CrownHaptics.tickTap(context, view)
+                }
+                onClick()
+            }
         )
 }
 
@@ -253,6 +266,9 @@ fun IosCapsuleSwitch(
         label = "ios_switch_thumb"
     )
     val density = LocalDensity.current
+    val hapticsEnabled = LocalWatchHapticsEnabled.current
+    val context = LocalContext.current
+    val view = LocalView.current
     val startPx = remember(density) { with(density) { 2.dp.toPx() } }
     val endPx = remember(density) { with(density) { 18.dp.toPx() } }
 
@@ -268,7 +284,12 @@ fun IosCapsuleSwitch(
                 )
             }
             .border(0.6.dp, Color(0x33FFFFFF), CircleShape)
-            .clickable { onCheckedChange(!checked) },
+            .clickable {
+                if (hapticsEnabled) {
+                    CrownHaptics.tickTap(context, view)
+                }
+                onCheckedChange(!checked)
+            },
         contentAlignment = Alignment.CenterStart
     ) {
         Box(

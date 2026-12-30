@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -182,6 +183,7 @@ fun HomeHubScreen(
     onOpenCacheQueue: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val books by bookRepository.observeBooks().collectAsStateWithLifecycle(initialValue = emptyList())
     val enabledSourceCount by sourceRepository.observeEnabledSourceCount().collectAsStateWithLifecycle(initialValue = 0)
     val persistedSettings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -252,6 +254,7 @@ fun HomeHubScreen(
         pageCount = { HOME_PAGES.size }
     )
     var crownTargetPage by remember { mutableIntStateOf(clampedInitial) }
+    var lastHapticPage by remember { mutableIntStateOf(clampedInitial) }
     val crownStepper = remember { HomeCrownPagerStepper() }
 
     LaunchedEffect(settings.crownPageThreshold) {
@@ -265,6 +268,12 @@ fun HomeHubScreen(
             .collect { settled ->
                 crownTargetPage = settled
                 latestOnPageChanged(settled)
+                if (settled != lastHapticPage) {
+                    lastHapticPage = settled
+                    if (latestSettings.crownHapticsEnabled) {
+                        CrownHaptics.tickPageTurn(context, view)
+                    }
+                }
             }
     }
 
@@ -284,8 +293,9 @@ fun HomeHubScreen(
                 )
                 if (nextPage != null) {
                     crownTargetPage = nextPage
+                    lastHapticPage = nextPage
                     latestOnPageChanged(nextPage)
-                    if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                    if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context, view)
                     scrollAnimJob?.cancel()
                     scrollAnimJob = launch {
                         pagerState.animateScrollToPage(

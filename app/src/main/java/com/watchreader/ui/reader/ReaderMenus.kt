@@ -864,8 +864,9 @@ fun ReaderSettingsOverlay(
         )
 
         CompactActionPill(
-            text = if (settings.crownHapticsEnabled) "翻页震动反馈：已开启" else "翻页震动反馈：已关闭",
+            text = if (settings.crownHapticsEnabled) "震动反馈（翻页/按键）：已开启" else "震动反馈（翻页/按键）：已关闭",
             accent = settings.crownHapticsEnabled,
+            hapticFeedback = false,
             modifier = Modifier.fillMaxWidth(),
             onClick = { onUpdateHaptics(!settings.crownHapticsEnabled) }
         )

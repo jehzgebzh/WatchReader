@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,6 +72,8 @@ fun CrownCalibrationScreen(
     val settings by readerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val latestSettings by rememberUpdatedState(settings)
     val context = LocalContext.current
+    val view = LocalView.current
+    val hapticDiagnosis = remember(context) { CrownHaptics.diagnose(context) }
     val shapeSpec = rememberScreenShapeSpec(settings)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -103,7 +106,7 @@ fun CrownCalibrationScreen(
             CrownEventBus.hardwareKeys.collect { keyEvt ->
                 lastChannel = "${keyEvt.keyLabel} (${if (keyEvt.action == HardwareKeyAction.NEXT_PAGE) "下翻" else "上翻"})"
                 testTriggerCount++
-                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context, view)
             }
         }
     }
@@ -128,7 +131,7 @@ fun CrownCalibrationScreen(
                 if (nowCrossings > prevCrossings) {
                     testTriggerCount++
                     if (s.crownHapticsEnabled) {
-                        CrownHaptics.tickPageTurn(context)
+                        CrownHaptics.tickPageTurn(context, view)
                     }
                 }
             }
@@ -250,13 +253,66 @@ fun CrownCalibrationScreen(
             }
         )
         CompactActionPill(
-            text = "测试线性马达震动",
-            accent = true,
+            text = if (settings.crownHapticsEnabled) "全局震动反馈：已开启（点此关闭）" else "全局震动反馈：已关闭（点此开启）",
+            accent = settings.crownHapticsEnabled,
+            hapticFeedback = false,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                CrownHaptics.tickPageTurn(context)
-                savedBanner = "已发送线性马达震动脉冲"
+                val next = !settings.crownHapticsEnabled
+                CrownHaptics.setGlobalEnabled(next)
+                if (next) CrownHaptics.tickPageTurn(context, view, force = true)
+                scope.launch {
+                    readerPreferences.updateCrownHaptics(next)
+                    savedBanner = if (next) "已开启全局震动反馈" else "已关闭全局震动反馈（全应用静音）"
+                }
             }
+        )
+        CompactActionPill(
+            text = "测试标准翻页震动",
+            accent = true,
+            hapticFeedback = false,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                CrownHaptics.tickPageTurn(context, view, force = true)
+                savedBanner = if (settings.crownHapticsEnabled) {
+                    "已发送标准翻页震动脉冲"
+                } else {
+                    "已发送硬件测试脉冲（全局开关当前为关闭）"
+                }
+            }
+        )
+        CompactActionPill(
+            text = "测试强力穿透震动（MEDIA）",
+            hapticFeedback = false,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                CrownHaptics.tickStrongTest(context, view)
+                savedBanner = if (settings.crownHapticsEnabled) {
+                    "已发送强力穿透震动脉冲"
+                } else {
+                    "已发送强力硬件测试（全局开关当前为关闭）"
+                }
+            }
+        )
+        CompactActionPill(
+            text = "测试窗口触感（View 通道）",
+            hapticFeedback = false,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                val ok = CrownHaptics.triggerViewHaptic(context, view)
+                savedBanner = if (ok) {
+                    "已触发 View 触感通道"
+                } else {
+                    "当前系统未响应 View 触感通道（已走 Vibrator 通道）"
+                }
+            }
+        )
+        Text(
+            text = hapticDiagnosis,
+            color = WatchPalette.TextSecondary,
+            fontSize = 9.5.sp,
+            lineHeight = 13.sp,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
         Row(

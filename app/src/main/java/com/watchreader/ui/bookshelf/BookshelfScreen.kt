@@ -576,6 +576,7 @@ fun CompactActionPill(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
     danger: Boolean = false,
+    hapticFeedback: Boolean = true,
     onClick: () -> Unit
 ) {
     val textColor = when {
@@ -590,7 +591,7 @@ fun CompactActionPill(
     }
     Box(
         modifier = modifier
-            .watchTactilePress(onClick = onClick)
+            .watchTactilePress(hapticFeedback = hapticFeedback, onClick = onClick)
             .clip(SharedPillShape)
             .background(flatColor)
             .border(0.8.dp, WatchPalette.BevelBorderFlat, SharedPillShape)

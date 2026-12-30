@@ -61,6 +61,7 @@ object WatchPalette {
 }
 
 val LocalWatchContentColor = compositionLocalOf { WatchPalette.TextPrimary }
+val LocalWatchHapticsEnabled = compositionLocalOf { true }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

@@ -40,11 +40,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.watchreader.data.prefs.ReaderPreferences
 import com.watchreader.data.repo.BookRepository
 import com.watchreader.data.repo.SourceRepository
 import com.watchreader.engine.crown.CrownEventBus
+import com.watchreader.engine.crown.CrownHaptics
 import com.watchreader.engine.device.WatchPerfProfile
 import com.watchreader.engine.source.OnlineSearchEngine
 import com.watchreader.ui.bookshelf.BookshelfScreen
@@ -61,6 +63,7 @@ import com.watchreader.ui.reader.ReaderScreen
 import com.watchreader.ui.search.OnlineSearchScreen
 import com.watchreader.ui.sources.SourceManagerScreen
 import com.watchreader.ui.storage.StorageManagerScreen
+import com.watchreader.ui.theme.LocalWatchHapticsEnabled
 import com.watchreader.ui.theme.WatchMotion
 import com.watchreader.ui.theme.WatchPalette
 import com.watchreader.ui.update.AppUpdateScreen
@@ -68,6 +71,8 @@ import com.watchreader.ui.webview.WebViewDownloadScreen
 import com.watchreader.ui.wifi.WifiTransferScreen
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -135,6 +140,14 @@ fun WatchReaderNavHost(
     val currentRoute = (currentEntry.route as? WatchRoute) ?: WatchRoute.Home
     val canGoBack = backStack.size > 1
     val lowSpec = WatchPerfProfile.current.isLowSpecSmoothMode
+    val hapticsEnabled by remember(readerPreferences) {
+        readerPreferences.settingsFlow
+            .map { it.crownHapticsEnabled }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = true)
+    LaunchedEffect(hapticsEnabled) {
+        CrownHaptics.setGlobalEnabled(hapticsEnabled)
+    }
     val scope = rememberCoroutineScope()
     val transition = updateTransition(targetState = currentEntry, label = "watch_nav_transition")
 
@@ -210,6 +223,7 @@ fun WatchReaderNavHost(
     val density = LocalDensity.current
     val edgeZonePx = with(density) { 36.dp.toPx() }
 
+    CompositionLocalProvider(LocalWatchHapticsEnabled provides hapticsEnabled) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -498,5 +512,6 @@ fun WatchReaderNavHost(
                 }
             }
         }
+    }
     }
 }

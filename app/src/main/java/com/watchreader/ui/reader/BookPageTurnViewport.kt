@@ -63,6 +63,7 @@ class BookPageTurnController(
     private var onCommitPrev: () -> Unit = {}
     private var canTurnNext: () -> Boolean = { true }
     private var canTurnPrev: () -> Boolean = { true }
+    private var onTurnFeedback: () -> Unit = {}
 
     /**
      * Draw-phase-only progress getter (read exclusively inside graphicsLayer / drawWithContent).
@@ -74,12 +75,14 @@ class BookPageTurnController(
         canNext: () -> Boolean,
         canPrev: () -> Boolean,
         commitNext: () -> Unit,
-        commitPrev: () -> Unit
+        commitPrev: () -> Unit,
+        onFeedback: () -> Unit = {}
     ) {
         canTurnNext = canNext
         canTurnPrev = canPrev
         onCommitNext = commitNext
         onCommitPrev = commitPrev
+        onTurnFeedback = onFeedback
     }
 
     /**
@@ -170,6 +173,7 @@ class BookPageTurnController(
     ) {
         animatingJob?.cancel()
         activeDirection = direction
+        onTurnFeedback()
         val baseMs = BookPageTurnPhysics.resolveTurnDurationMs(lowSpec)
         animatingJob = scope.launch {
             progressAnim.snapTo(initialProgress.coerceIn(0f, 1f))

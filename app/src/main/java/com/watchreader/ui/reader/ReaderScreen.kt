@@ -281,7 +281,7 @@ fun ReaderScreen(
         flushProgressNow()
         crownAccumulator.reset()
         crownProgressState.floatValue = 0f
-        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+        if (latestSettings.crownHapticsEnabled) CrownHaptics.tickPageTurn(context, view)
         scope.launch { readerPreferences.updateCrownMode(nextMode) }
     }
 
@@ -301,14 +301,13 @@ fun ReaderScreen(
                 val s = latestSettings
                 when (s.crownMode) {
                     CrownMode.PAGE_TURN -> {
-                        if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
                         when (keyEvent.action) {
                             HardwareKeyAction.NEXT_PAGE -> pageCallbacks.onNext()
                             HardwareKeyAction.PREV_PAGE -> pageCallbacks.onPrev()
                         }
                     }
                     CrownMode.SCROLL -> {
-                        if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
+                        if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context, view)
                         val stepPx = with(density) { 120.dp.toPx() }
                         val delta = if (keyEvent.action == HardwareKeyAction.NEXT_PAGE) stepPx else -stepPx
                         scrollListState.dispatchRawDelta(delta)
@@ -323,6 +322,7 @@ fun ReaderScreen(
     // - PAGE_TURN mode processes ticks immediately with zero allocation via CrownTurnAccumulator
     LaunchedEffect(lifecycleOwner, scrollListState, settings.crownMode) {
         var resetBarJob: Job? = null
+        var scrollDetentAccum = 0f
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (settings.crownMode == CrownMode.SCROLL) {
                 CrownEventBus.collectCoalescedScrollDeltas(
@@ -335,6 +335,13 @@ fun ReaderScreen(
                     },
                     onFrameDelta = { delta ->
                         scrollListState.dispatchRawDelta(delta)
+                        scrollDetentAccum += delta
+                        if (abs(scrollDetentAccum) >= 95f) {
+                            scrollDetentAccum %= 95f
+                            if (latestSettings.crownHapticsEnabled) {
+                                CrownHaptics.tickScrollDetent(context, view)
+                            }
+                        }
                     }
                 )
             } else {
@@ -347,11 +354,9 @@ fun ReaderScreen(
                     resetBarJob?.cancel()
                     when (result.action) {
                         CrownPageAction.NEXT_PAGE -> {
-                            if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
                             pageCallbacks.onNext()
                         }
                         CrownPageAction.PREV_PAGE -> {
-                            if (s.crownHapticsEnabled) CrownHaptics.tickPageTurn(context)
                             pageCallbacks.onPrev()
                         }
                         CrownPageAction.NONE -> {
@@ -680,6 +685,11 @@ fun ReaderScreen(
                                         } else if (latestHasPrevCh) {
                                             viewModel.prevChapter(landAtEnd = true)
                                         }
+                                    }
+                                },
+                                onFeedback = {
+                                    if (latestSettings.crownHapticsEnabled) {
+                                        CrownHaptics.tickPageTurn(context, view)
                                     }
                                 }
                             )
@@ -1053,7 +1063,8 @@ fun ReaderScreen(
                                 scope.launch { readerPreferences.updateInvertCrownDirection(inv) }
                             },
                             onUpdateHaptics = { h ->
-                                if (h) CrownHaptics.tickPageTurn(context)
+                                CrownHaptics.setGlobalEnabled(h)
+                                if (h) CrownHaptics.tickPageTurn(context, view, force = true)
                                 scope.launch { readerPreferences.updateCrownHaptics(h) }
                             },
                             onUpdateKeepScreenOn = { k -> scope.launch { readerPreferences.updateKeepScreenOn(k) } },

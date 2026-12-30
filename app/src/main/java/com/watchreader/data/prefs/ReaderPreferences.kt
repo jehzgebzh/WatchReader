@@ -309,6 +309,7 @@ class ReaderPreferences(private val context: Context) {
     }
 
     suspend fun updateCrownHaptics(enabled: Boolean) {
+        com.watchreader.engine.crown.CrownHaptics.setGlobalEnabled(enabled)
         context.readerDataStore.edit { it[Keys.CROWN_HAPTICS] = enabled }
     }
 
